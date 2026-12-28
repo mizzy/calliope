@@ -71,6 +71,37 @@ fn set_number(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 #[test]
+fn v1_layout_matches_golden_bytes() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "dictionary00.txt",
+        "うえ\t1\t0\t33\tUV\nい\t0\t1\t22\t試作\na\t1\t0\t-4660\txy\na\t0\t1\t257\tZ\n",
+    );
+    fixture.write("dictionary09.txt", "");
+    let bytes = fixture.bytes();
+
+    // v1の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
+    let header: [u8; 36] = [
+        b'C', b'L', b'P', b'E', b'D', b'I', b'C', b'T', 1, 0, 0, 0, // バージョン
+        3, 0, 0, 0, // 読み数
+        4, 0, 0, 0, // 候補数
+        10, 0, 0, 0, // 読み文字列のバイト数
+        11, 0, 0, 0, // 表記文字列のバイト数
+        2, 0, 0, 0, // 品詞数
+        6, 0, 0, 0, // 最長読みのバイト数
+    ];
+    assert_eq!(&bytes[..36], &header);
+
+    // 最初の読みはaで、候補は2件。
+    let reading: [u8; 16] = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
+    assert_eq!(&bytes[36..52], &reading);
+
+    // 読み索引3件の直後。表記xy、lid=1、rid=0、cost=-4660。
+    let entry: [u8; 14] = [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xcc, 0xed];
+    assert_eq!(&bytes[84..98], &entry);
+}
+
+#[test]
 fn round_trip_preserves_entries_and_exact_matching() {
     let fixture = Fixture::new();
     let dict = fixture.load();
@@ -297,6 +328,21 @@ fn unsorted_readings_and_uncovered_strings_are_rejected() {
     let mut corrupt = bytes.clone();
     set_number(&mut corrupt, HEADER_SIZE + READING_SIZE, 0);
     fixture.reject(&corrupt);
+}
+
+#[test]
+fn equal_adjacent_readings_are_rejected() {
+    let fixture = Fixture::new();
+    fixture.write("dictionary00.txt", "あ\t0\t1\t10\tX\nい\t1\t0\t20\tY\n");
+    fixture.write("dictionary09.txt", "");
+    let mut bytes = fixture.bytes();
+    assert!(Dictionary::load(fixture.output()).is_ok());
+    let strings_start =
+        HEADER_SIZE + number(&bytes, 12) * READING_SIZE + number(&bytes, 16) * ENTRY_SIZE;
+    assert_eq!(&bytes[strings_start..strings_start + 6], "あい".as_bytes());
+    // 索引範囲、文字列領域の長さ、文字境界を維持し、隣接する読みだけを同じにする。
+    bytes[strings_start + 3..strings_start + 6].copy_from_slice("あ".as_bytes());
+    fixture.reject(&bytes);
 }
 
 #[test]
