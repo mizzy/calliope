@@ -328,7 +328,10 @@ fn validate_pos_classes(classes: &[PosClass]) -> Result<u16, DictError> {
     Ok(id)
 }
 
-fn read_pos_classes(source_dir: &Path, dimension: usize) -> Result<Vec<PosClass>, DictError> {
+fn read_pos_classes(
+    source_dir: &Path,
+    dimension: usize,
+) -> Result<(Vec<PosClass>, u16), DictError> {
     let path = source_dir.join("id.def");
     let mut classes = vec![None; dimension];
     let mut last_line = 0;
@@ -401,8 +404,9 @@ fn read_pos_classes(source_dir: &Path, dimension: usize) -> Result<Vec<PosClass>
             class.ok_or_else(|| source_error(&path, last_line + 1, format!("Missing POS id {id}")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    validate_pos_classes(&classes).map_err(|error| source_error(&path, last_line + 1, error))?;
-    Ok(classes)
+    let general_noun_id = validate_pos_classes(&classes)
+        .map_err(|error| source_error(&path, last_line + 1, error))?;
+    Ok((classes, general_noun_id))
 }
 
 fn checked_text(text: &str, offset: u32, len: u32) -> Result<&str, DictError> {
@@ -485,8 +489,7 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
             "Missing connection costs or dimension",
         ));
     }
-    let pos_classes = read_pos_classes(source_dir, dimension)?;
-    let general_noun_id = validate_pos_classes(&pos_classes)?;
+    let (pos_classes, general_noun_id) = read_pos_classes(source_dir, dimension)?;
 
     let mut grouped = BTreeMap::<String, Vec<(String, u16, u16, i16)>>::new();
     let mut skipped = 0;

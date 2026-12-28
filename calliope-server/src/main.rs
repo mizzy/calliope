@@ -99,7 +99,7 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
             return Some(error_response(
                 id.clone(),
                 -32602,
-                "Invalid params: reading must have at most 200 scalars, boundaries must be increasing interior scalar offsets, limit must be 1..=100",
+                "Invalid params: reading, boundaries or limit",
             ));
         };
         let Some(dictionary) = dictionary else {

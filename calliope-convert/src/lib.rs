@@ -10,7 +10,7 @@ use std::rc::Rc;
 
 pub const MAX_READING_SCALARS: usize = 200;
 pub const DEFAULT_LIMIT: usize = 10;
-pub const MAX_LIMIT: usize = 100;
+const MAX_LIMIT: usize = 100;
 /// 例文中の実語より十分高いコスト。すべての位置に1文字の未知語を置き、経路を保証する。
 pub const UNKNOWN_WORD_COST: i64 = 1_000_000;
 
