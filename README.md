@@ -80,8 +80,8 @@ JSON-RPCの`convert`で呼びます。
 |---|---|
 |`reading`|読み。200文字（Unicodeスカラー値）まで|
 |`limit`|候補の数の上限。1〜100。省略すると10|
-|`boundaries`|文節の区切りの位置。読みの先頭から数えた文字数（Unicodeスカラー値で数える）を、小さい順に並べた配列。同じ値、0、読みの長さは入れられない。空の配列は、全体で1文節の意味。省略すると、区切りはサーバーが決める|
-|`resegment_tail`|真偽値。省略するとfalse。trueにすると、`boundaries`の最後の位置より後ろを1文節にせず、サーバーが区切る。`boundaries`を省略してtrueにはできない|
+|`boundaries`|文節の区切りの位置。読みの先頭から数えた文字数（Unicodeスカラー値で数える）を、小さい順に並べた配列。同じ値、0、読みの長さは入れられない。空の配列は、全体で1文節の意味（`resegment_tail`がtrueのときを除く）。省略すると、区切りはサーバーが決める|
+|`resegment_tail`|真偽値。省略するとfalse。trueにすると、`boundaries`の最後の位置より後ろを1文節にせず、サーバーが区切る。`boundaries`が空の配列なら、全体をサーバーが区切る（省略したときと同じ）。`boundaries`を省略してtrueにはできない|
 
 結果の`candidates`は文全体の候補（IMEは使っていません）、`segments`は文節ごとの読み（`reading`）と候補（`candidates`）です。
 

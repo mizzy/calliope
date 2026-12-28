@@ -96,7 +96,6 @@ private struct SegmentSelection: Equatable {
 
     var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
     var candidateSelection: CandidateSelection { segments[focusedIndex].selection }
-    var focusedReadingLength: Int { segments[focusedIndex].reading.unicodeScalars.count }
     var focusedRange: NSRange {
         NSRange(
             location: segments[..<focusedIndex].reduce(0) { $0 + $1.selection.selectedCandidate.utf16.count },
@@ -117,21 +116,21 @@ private struct SegmentSelection: Equatable {
         segments[focusedIndex].selection.select(at: index)
     }
 
-    func resize(by offset: Int) -> Segmentation? {
-        let length = focusedReadingLength + offset
+    func resize(by offset: Int) -> (segmentation: Segmentation, focusedLength: Int)? {
+        let focusedLength = segments[focusedIndex].reading.unicodeScalars.count + offset
         var boundaries: [Int] = []
         var start = 0
         for segment in segments[..<focusedIndex] {
             start += segment.reading.unicodeScalars.count
             boundaries.append(start)
         }
-        let end = start + length
-        guard length >= 1, end <= reading.unicodeScalars.count else { return nil }
+        let end = start + focusedLength
+        guard focusedLength >= 1, end <= reading.unicodeScalars.count else { return nil }
         if end < reading.unicodeScalars.count {
             boundaries.append(end)
-            return .resegmentTail(boundaries)
+            return (.resegmentTail(boundaries), focusedLength)
         }
-        return .exact(boundaries)
+        return (.exact(boundaries), focusedLength)
     }
 
     func replacingTail(with segments: [ConversionSegment], focusedLength: Int) -> Self? {
@@ -173,8 +172,9 @@ public struct InputSession {
     public var stateKind: String {
         switch state {
         case .composing: return "composing"
-        case .converting, .resizing: return "converting"
+        case .converting: return "converting"
         case .selecting: return "selecting"
+        case .resizing: return "resizing"
         }
     }
 
@@ -242,11 +242,13 @@ public struct InputSession {
         case (.selecting(let selection), .left(shift: true)),
              (.selecting(let selection), .right(shift: true)):
             let offset = key == .left(shift: true) ? -1 : 1
-            if let segmentation = selection.resize(by: offset) {
+            if let resized = selection.resize(by: offset) {
                 nextRequestID += 1
-                state = .resizing(previous: selection, requestID: nextRequestID, focusedLength: selection.focusedReadingLength + offset)
+                state = .resizing(
+                    previous: selection, requestID: nextRequestID, focusedLength: resized.focusedLength
+                )
                 effect = .requestConversion(
-                    id: nextRequestID, reading: selection.reading, segmentation: segmentation
+                    id: nextRequestID, reading: selection.reading, segmentation: resized.segmentation
                 )
             }
         case (_, .space(shift: true)):

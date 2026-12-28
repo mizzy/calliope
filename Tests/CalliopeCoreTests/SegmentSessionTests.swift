@@ -228,12 +228,43 @@ struct SegmentSessionTests {
         let request = try request(result)
         #expect(request.reading == "かないえそら")
         #expect(request.segmentation == .resegmentTail(boundaries))
+        #expect(session.stateKind == "resizing")
         #expect(result.handled)
         #expect(result.update.commit == nil)
         #expect(!result.update.refreshMarkedText)
         #expect(session.markedText == "仮名家空")
         #expect(session.focusedSegmentRange == range)
         #expect(session.candidateSelection != nil)
+    }
+
+    @Test(arguments: [
+        (Key.left(shift: true), Segmentation.resegmentTail([2, 3]), ["かな", "い", "😀そ"]),
+        (.right(shift: true), .exact([2]), ["かな", "い😀そ"]),
+    ])
+    func resizeResponseMustMatchRequestedFocusedLength(key: Key, segmentation: Segmentation, readings: [String]) throws {
+        for matchesRequest in [true, false] {
+            var session = try selecting(input: "kanai😀so", segments: [
+                ConversionSegment(reading: "かな", candidates: ["仮名"]),
+                ConversionSegment(reading: "い😀", candidates: ["家"]),
+                ConversionSegment(reading: "そ", candidates: ["祖"]),
+            ])
+            _ = session.handle(.right(shift: false))
+            let request = try request(session.handle(key))
+            #expect(request.segmentation == segmentation)
+            let responseReadings = matchesRequest ? readings : ["かな", "い😀", "そ"]
+            let response = ConversionResult(segments: responseReadings.map {
+                ConversionSegment(reading: $0, candidates: ["新" + $0])
+            })
+            #expect(session.receiveConversion(id: request.id, result: .success(response)) != nil)
+            #expect(session.stateKind == "selecting")
+            if matchesRequest {
+                #expect(session.markedText == "仮名" + readings.dropFirst().map { "新" + $0 }.joined())
+                #expect(session.candidateSelection?.candidates == ["新" + readings[1], readings[1]])
+            } else {
+                #expect(session.markedText == "仮名家祖")
+                #expect(session.candidateSelection?.candidates == ["家", "い😀"])
+            }
+        }
     }
 
     @Test(arguments: [false, true])
@@ -244,6 +275,7 @@ struct SegmentSessionTests {
         if hasPrefix { _ = session.handle(.right(shift: false)) }
         let request = try request(session.handle(.right(shift: true)))
         #expect(request.segmentation == .exact(hasPrefix ? [2] : []))
+        #expect(session.stateKind == "resizing")
         let response = (hasPrefix ? [ConversionSegment(reading: "かな", candidates: ["別候補"])] : [])
             + [ConversionSegment(reading: "いえそ", candidates: ["家祖"])]
         _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(segments: response)))
