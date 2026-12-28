@@ -33,7 +33,6 @@ public enum InputEffect: Equatable, Sendable {
 public struct InputUpdate: Sendable {
     public let commit: String?
     public let refreshMarkedText: Bool
-    public let candidateListChanged: Bool
 }
 
 public struct KeyResult: Sendable {
@@ -58,8 +57,8 @@ public struct CandidateSelection: Equatable, Sendable {
         index = (index + offset + candidates.count) % candidates.count
     }
 
-    fileprivate mutating func select(_ candidate: String) -> Bool {
-        guard let index = candidates.firstIndex(of: candidate) else { return false }
+    fileprivate mutating func select(at index: Int) -> Bool {
+        guard candidates.indices.contains(index) else { return false }
         self.index = index
         return true
     }
@@ -102,7 +101,6 @@ public struct InputSession {
 
     public mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
-        let previousCandidates = candidateSelection?.candidates
         var handled = true
         var commit: String? = nil
         var effect: InputEffect? = nil
@@ -152,7 +150,7 @@ public struct InputSession {
         }
         return KeyResult(
             handled: handled, effect: effect,
-            update: update(commit: commit, before: before, previousCandidates: previousCandidates)
+            update: update(commit: commit, before: before)
         )
     }
 
@@ -162,7 +160,6 @@ public struct InputSession {
             return nil
         }
         let before = markedText
-        let previousCandidates = candidateSelection?.candidates
         switch result {
         case .success(let conversion):
             if let selection = CandidateSelection(reading: reading, candidates: conversion.candidates) {
@@ -173,11 +170,11 @@ public struct InputSession {
         case .failure:
             state = .composing(RomajiConverter(composed: reading))
         }
-        return update(before: before, previousCandidates: previousCandidates)
+        return update(before: before)
     }
 
-    public mutating func selectCandidate(_ candidate: String) -> InputUpdate? {
-        guard case .selecting(let reading, var selection) = state, selection.select(candidate) else {
+    public mutating func selectCandidate(at index: Int) -> InputUpdate? {
+        guard case .selecting(let reading, var selection) = state, selection.select(at: index) else {
             return nil
         }
         state = .selecting(reading: reading, selection: selection)
@@ -199,12 +196,11 @@ public struct InputSession {
         }
     }
 
-    private func update(commit: String? = nil, before: String, previousCandidates: [String]?) -> InputUpdate {
+    private func update(commit: String? = nil, before: String) -> InputUpdate {
         InputUpdate(
             commit: commit,
             // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
-            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty),
-            candidateListChanged: candidateSelection?.candidates != previousCandidates
+            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty)
         )
     }
 }

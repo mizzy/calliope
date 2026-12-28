@@ -36,7 +36,7 @@ class CalliopeInputController: IMKInputController {
 
     override func commitComposition(_ sender: Any!) {
         let update = session.commitComposition()
-        updateCandidateWindow(update)
+        candidateWindow.hide(ifOwnedBy: self)
         guard let client = (sender as? IMKTextInput) ?? client() else { return }
         updateClient(update, client: client)
     }
@@ -44,25 +44,6 @@ class CalliopeInputController: IMKInputController {
     override func deactivateServer(_ sender: Any!) {
         commitComposition(sender)
         super.deactivateServer(sender)
-    }
-
-    override func candidates(_ sender: Any!) -> [Any]! {
-        session.candidateSelection?.candidates ?? []
-    }
-
-    override func candidateSelected(_ candidateString: NSAttributedString!) {
-        let index = candidateIndex(candidateString)
-        candidateLogger.notice("event=candidateSelected index=\(index, privacy: .public)")
-        guard let candidateString, let client = client() else { return }
-        if let update = session.selectCandidate(candidateString.string) {
-            updateClient(update, client: client)
-        }
-    }
-
-    override func candidateSelectionChanged(_ candidateString: NSAttributedString!) {
-        let index = candidateIndex(candidateString)
-        let selectedIndex = session.candidateSelection?.index ?? -1
-        candidateLogger.notice("event=candidateSelectionChanged index=\(index, privacy: .public) selected_index=\(selectedIndex, privacy: .public)")
     }
 
     private func updateClient(_ update: InputUpdate, client: IMKTextInput) {
@@ -81,39 +62,33 @@ class CalliopeInputController: IMKInputController {
                 replacementRange: replacementRange
             )
         }
-        updateCandidateWindow(update)
+        updateCandidateWindow(client: client)
     }
 
-    private func updateCandidateWindow(_ update: InputUpdate) {
+    private func updateCandidateWindow(client: IMKTextInput) {
         guard session.candidateSelection != nil else {
-            hideCandidateWindow()
+            candidateWindow.hide(ifOwnedBy: self)
             return
         }
-        if update.candidateListChanged {
-            candidateLogger.notice("event=window action=update")
-            candidateWindow.update()
-            candidateLogger.notice("event=window action=show")
-            candidateWindow.show(kIMKLocateCandidatesBelowHint)
+        var rect = NSRect.zero
+        // インデックスは未確定領域からの相対位置。0で先頭にそろえる。
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        if rect.isEmpty {
+            rect = NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 1, height: 1))
         }
-        // パネル操作中の同期コールバックに備え、現在の選択を読み直す。
+        // クライアントへの問い合わせ中に状態が変わった場合も、現在の選択に従う。
         guard let selection = session.candidateSelection else {
-            hideCandidateWindow()
+            candidateWindow.hide(ifOwnedBy: self)
             return
         }
-        let identifier = candidateWindow.candidateStringIdentifier(selection.selectedCandidate)
-        candidateLogger.notice("event=window action=candidateStringIdentifier identifier=\(identifier, privacy: .public)")
-        let selected = candidateWindow.selectCandidate(withIdentifier: identifier)
-        candidateLogger.notice("event=window action=selectCandidate result=\(selected, privacy: .public)")
-    }
-
-    private func hideCandidateWindow() {
-        candidateLogger.notice("event=window action=hide")
-        candidateWindow.hide()
-    }
-
-    private func candidateIndex(_ candidateString: NSAttributedString?) -> Int {
-        guard let candidateString else { return -1 }
-        return session.candidateSelection?.candidates.firstIndex(of: candidateString.string) ?? -1
+        candidateWindow.owner = self
+        candidateWindow.onSelect = { [weak self] index in
+            guard let self, candidateWindow.owner === self else { return }
+            if let update = self.session.selectCandidate(at: index) {
+                self.updateClient(update, client: client)
+            }
+        }
+        candidateWindow.show(candidates: selection.candidates, selectedIndex: selection.index, near: rect)
     }
 
     private func keyKind(_ key: Key) -> String {

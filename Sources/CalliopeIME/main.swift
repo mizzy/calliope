@@ -22,14 +22,7 @@ guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdent
 }
 
 // 候補パネルもアプリで1つだけ保持し、選択位置は各controllerのsessionに従わせる。
-let candidateWindow: IMKCandidates = {
-    guard let window = IMKCandidates(server: server, panelType: kIMKSingleColumnScrollingCandidatePanel) else {
-        NSLog("Calliope: failed to create the candidate window.")
-        exit(1)
-    }
-    window.setAttributes([IMKCandidatesSendServerKeyEventFirst: true])
-    return window
-}()
+let candidateWindow = CandidatePanel()
 
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),

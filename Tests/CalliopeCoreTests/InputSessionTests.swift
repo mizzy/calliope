@@ -10,7 +10,6 @@ struct InputSessionTests {
             #expect(result.handled)
             #expect(result.update.commit == nil)
             #expect(result.update.refreshMarkedText)
-            #expect(!result.update.candidateListChanged)
         }
         #expect(session.markedText == "かな")
         let result = session.handle(.enter)
@@ -164,12 +163,10 @@ struct InputSessionTests {
         let update: InputUpdate = session.commitComposition()
         #expect(update.commit == expected)
         #expect(update.refreshMarkedText)
-        #expect(!update.candidateListChanged)
         #expect(session.markedText.isEmpty)
         let secondUpdate: InputUpdate = session.commitComposition()
         #expect(secondUpdate.commit == nil)
         #expect(!secondUpdate.refreshMarkedText)
-        #expect(!secondUpdate.candidateListChanged)
     }
 
     private func type(_ input: String, into session: inout InputSession) {
