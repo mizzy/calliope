@@ -1,0 +1,36 @@
+name: Release
+
+# Pushing a tag vX.Y.Z is the only way a release is published.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version in Info.plist
+        run: |
+          version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" Info.plist)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match Info.plist version $version"
+            exit 1
+          fi
+      - run: make test
+      - run: make bundle
+      - name: Package
+        run: |
+          ditto -c -k --keepParent out/Calliope.app Calliope.zip
+          shasum -a 256 Calliope.zip > Calliope.zip.sha256
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" Calliope.zip Calliope.zip.sha256 \
+            --title "$GITHUB_REF_NAME" \
+            --notes-file .github/release-notes.md \
+            --generate-notes
