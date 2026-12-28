@@ -102,9 +102,9 @@ struct Lattice<'a> {
     ending: Vec<Vec<usize>>,
 }
 
-fn full_width_symbol(surface: &str) -> Option<&'static str> {
+fn full_width_symbol(reading: &str) -> Option<&'static str> {
     const SYMBOLS: &str = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
-    let index = match surface.as_bytes() {
+    let index = match reading.as_bytes() {
         [symbol @ b'!'..=b'/'] => *symbol - b'!',
         [symbol @ b':'..=b'@'] => *symbol - b':' + 15,
         [symbol @ b'['..=b'`'] => *symbol - b'[' + 22,
@@ -299,7 +299,7 @@ impl<'a> Lattice<'a> {
             has_converted_symbol |= node.half_width_surface.is_some();
         }
         let mut candidates = vec![best];
-        // ponytail:全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
+        // ponytail: 全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
         if has_converted_symbol && limit >= 2 {
             candidates.push(half_width);
         }
@@ -437,25 +437,29 @@ mod tests {
 
     #[test]
     fn full_width_symbol_maps_all_32_ascii_symbols() {
-        let half_width = r##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##;
-        let full_width = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
-        assert_eq!(half_width.chars().count(), 32);
-        assert_eq!(full_width.chars().count(), 32);
-        for (symbol, expected) in half_width.chars().zip(full_width.chars()) {
+        let symbols: Vec<_> = ('!'..='~').filter(char::is_ascii_punctuation).collect();
+        assert_eq!(symbols.len(), 32);
+        for symbol in symbols {
+            let expected = if symbol == '~' {
+                '\u{301C}'
+            } else {
+                char::from_u32(u32::from(symbol) + 0xFEE0).unwrap()
+            };
             assert_eq!(
                 full_width_symbol(&symbol.to_string()),
-                Some(expected.to_string().as_str())
+                Some(expected.to_string().as_str()),
+                "reading={symbol}"
             );
         }
     }
 
     #[test]
-    fn full_width_symbol_rejects_letters_digits_and_other_surfaces() {
+    fn full_width_symbol_rejects_letters_digits_and_other_readings() {
         for symbol in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars() {
             assert_eq!(full_width_symbol(&symbol.to_string()), None);
         }
-        for surface in ["", " ", "\t", "\n", "\u{7f}", "？", "〜", "あ", "!?"] {
-            assert_eq!(full_width_symbol(surface), None);
+        for reading in ["", " ", "\t", "\n", "\u{7f}", "？", "〜", "あ", "!?"] {
+            assert_eq!(full_width_symbol(reading), None);
         }
     }
 }

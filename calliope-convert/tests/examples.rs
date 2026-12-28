@@ -218,6 +218,26 @@ fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let dictionary = Dictionary::load(path).unwrap();
+    let symbols: Vec<_> = ('!'..='~').filter(char::is_ascii_punctuation).collect();
+    assert_eq!(symbols.len(), 32);
+    let mut misses = Vec::new();
+    for symbol in symbols {
+        let reading = symbol.to_string();
+        let full_width = if symbol == '~' {
+            '\u{301C}'
+        } else {
+            char::from_u32(u32::from(symbol) + 0xFEE0).unwrap()
+        };
+        let expected = [full_width.to_string(), reading.clone()];
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(&reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        if result.candidates.get(..2) != Some(expected.as_slice()) {
+            misses.push((reading, expected, result.candidates));
+        }
+    }
+    assert!(misses.is_empty(), "期待と異なる記号候補: {misses:#?}");
     let examples: &[(&str, &[&str])] = &[
         (
             "きょうはいいてんきですか?",
