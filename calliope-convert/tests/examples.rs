@@ -173,6 +173,27 @@ fn real_dictionary_bunsetsu_readings() {
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_sentence_ending_question_mark_segment_candidates() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let result = convert(
+        &dictionary,
+        &ConversionRequest::new(
+            "きょうはいいてんきですか？",
+            Segmentation::Automatic,
+            DEFAULT_LIMIT,
+        )
+        .unwrap(),
+    );
+    let segment = result.segments.last().unwrap();
+    assert_eq!(segment.reading, "？");
+    let expected = ["？".to_string(), "?".to_string()];
+    assert_eq!(segment.candidates.get(..2), Some(expected.as_slice()));
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
 fn real_dictionary_examples_and_known_misses() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
