@@ -54,6 +54,28 @@ struct InputSessionTests {
         #expect(session.markedText == "き")
     }
 
+    @Test
+    func appendAfterBackspaceResumesTrailingRomaji() {
+        var session = InputSession()
+        type("chokp", into: &session)
+        #expect(session.markedText == "ちょkp")
+        let deleted = session.handle(.backspace)
+        #expect(deleted.handled)
+        #expect(deleted.update.commit == nil)
+        #expect(deleted.update.refreshMarkedText)
+        #expect(session.markedText == "ちょk")
+        let appended = session.handle(.character("u"))
+        #expect(appended.handled)
+        #expect(appended.update.commit == nil)
+        #expect(appended.update.refreshMarkedText)
+        #expect(session.markedText == "ちょく")
+        let committed = session.handle(.enter)
+        #expect(committed.handled)
+        #expect(committed.update.commit == "ちょく")
+        #expect(committed.update.refreshMarkedText)
+        #expect(session.markedText.isEmpty)
+    }
+
     @Test(arguments: [("kan", "かん"), ("n", "ん"), ("ky", "ky"), ("kony", "こんy")])
     func enterFlushesPending(input: String, expected: String) {
         var session = InputSession()

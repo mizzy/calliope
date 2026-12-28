@@ -18,8 +18,8 @@ struct RomajiConverter {
         let input = String(trailingRomaji) + pending + String(character)
         composed.removeLast(trailingRomaji.count)
         pending = ""
-        for character in input {
-            appendToPending(character)
+        for inputCharacter in input {
+            appendToPending(inputCharacter)
         }
     }
 
@@ -31,7 +31,8 @@ struct RomajiConverter {
                 pending = ""
                 return
             }
-            if Self.isIncompleteRomaji(pending) { return }
+            if RomajiTable.prefixes.contains(pending)
+                || (pending != Self.sokuonCluster && Self.sokuonCluster.hasPrefix(pending)) { return }
 
             let next = pending.dropFirst().first
             // A rejected n-prefix resolves to ん before retrying its suffix.
@@ -59,10 +60,5 @@ struct RomajiConverter {
         let text = composed + (pending.hasPrefix("n") ? "ん" + String(pending.dropFirst()) : pending)
         self = Self()
         return text
-    }
-
-    private static func isIncompleteRomaji(_ romaji: String) -> Bool {
-        RomajiTable.prefixes.contains(romaji)
-            || (romaji != sokuonCluster && sokuonCluster.hasPrefix(romaji))
     }
 }
