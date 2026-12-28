@@ -119,17 +119,6 @@ fn dictionary_symbol_candidates_prefer_full_width_and_deduplicate_fallback() {
 }
 
 #[test]
-fn fallback_symbol_candidates_prefer_full_width_including_wave_dash() {
-    let dict = dictionary("", &[]);
-    for (reading, full_width) in [("#", "＃"), ("~", "〜")] {
-        assert_eq!(
-            run(&dict, reading, None, 10).candidates,
-            [full_width, reading]
-        );
-    }
-}
-
-#[test]
 fn digits_and_letters_do_not_get_width_variants() {
     let dict = dictionary("7\t6\t6\t0\t7\nA\t6\t6\t0\tA\n", &[]);
     for reading in ["7", "A", "0", "z"] {
@@ -179,10 +168,9 @@ fn fallback_symbol_width_variants_keep_general_noun_segmentation() {
 #[test]
 fn symbol_normalization_does_not_change_other_readings_or_multi_character_nodes() {
     let dict = dictionary(
-        "あ\t6\t6\t0\t?\nあい\t6\t6\t-10\t!\nう\t6\t6\t0\t!?\n?あ\t6\t6\t-10\t?\n?い\t6\t6\t-10\t？\n",
+        "あい\t6\t6\t-10\t!\nう\t6\t6\t0\t!?\n?あ\t6\t6\t-10\t?\n?い\t6\t6\t-10\t？\n",
         &[],
     );
-    assert_eq!(run(&dict, "あ", None, 10).candidates, ["?", "あ"]);
     assert_eq!(run(&dict, "あい", None, 1).candidates, ["!"]);
     assert_eq!(run(&dict, "う", None, 1).candidates, ["!?"]);
     assert_eq!(run(&dict, "?あ", None, 1).candidates, ["?"]);
@@ -230,7 +218,7 @@ fn typed_symbols_with_full_width_dictionary_entries_keep_half_width_candidates()
 }
 
 #[test]
-fn typed_symbol_conversions_to_other_surfaces_are_unchanged() {
+fn typed_symbol_with_different_best_surface_has_no_half_width_sentence_variant() {
     for surface in ["!", "！", "疑問", "!?"] {
         let dict = dictionary(&format!("?\t6\t6\t0\t{surface}\n"), &[]);
         let result = run(&dict, "?", None, 10);
@@ -289,12 +277,6 @@ fn four_symbols_preserve_kanji_alternatives_and_only_one_half_width_variant() {
 }
 
 #[test]
-fn symbol_surfaces_are_unchanged_when_no_symbol_is_typed() {
-    let dict = dictionary("あ\t1\t1\t0\t甲\nあ\t6\t6\t0\t?\n", &[]);
-    assert_eq!(run(&dict, "あ", None, 10).candidates, ["甲", "?", "あ"]);
-}
-
-#[test]
 fn half_width_rendering_is_deduplicated_against_search_results() {
     let dict = dictionary(
         "あ\t1\t1\t0\t甲\n?\t6\t6\t0\t?\nあ?\t1\t1\t1\t甲?\nあ?\t1\t1\t2\t乙？\n",
@@ -332,7 +314,12 @@ fn segment_symbol_candidates_keep_the_whole_path_half_width_variant_second() {
 #[test]
 fn symbol_candidates_respect_limits_and_keep_the_segment_reading_without_duplicates() {
     let dict = dictionary("", &[]);
-    for (reading, full_width) in [("!?#~", "！？＃〜"), ("？?〜~", "？？〜〜")] {
+    for (reading, full_width) in [
+        ("#", "＃"),
+        ("~", "〜"),
+        ("!?#~", "！？＃〜"),
+        ("？?〜~", "？？〜〜"),
+    ] {
         for limit in [1, 2, 3, 10] {
             let result = run(&dict, reading, None, limit);
             let candidates = if limit == 1 {

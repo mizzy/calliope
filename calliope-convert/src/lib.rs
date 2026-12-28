@@ -89,7 +89,6 @@ struct Node<'a> {
     start: usize,
     end: usize,
     surface: &'a str,
-    half_width_surface: Option<&'a str>,
     lid: u16,
     rid: u16,
     cost: i64,
@@ -98,6 +97,7 @@ struct Node<'a> {
 
 struct Lattice<'a> {
     dictionary: &'a Dictionary,
+    reading: &'a str,
     nodes: Vec<Node<'a>>,
     ending: Vec<Vec<usize>>,
 }
@@ -128,6 +128,7 @@ impl<'a> Lattice<'a> {
     fn new(dictionary: &'a Dictionary, request: &ConversionRequest<'a>) -> Self {
         let mut lattice = Self {
             dictionary,
+            reading: request.reading,
             nodes: Vec::new(),
             ending: vec![Vec::new(); request.reading.len() + 1],
         };
@@ -140,43 +141,33 @@ impl<'a> Lattice<'a> {
                     cuts[cuts.partition_point(|&cut| cut <= start)]
                 });
             for (len, entry) in dictionary.common_prefixes(&request.reading[start..end]) {
-                lattice.push(
-                    Node {
-                        start,
-                        end: start + len,
-                        surface: entry.surface,
-                        half_width_surface: None,
-                        lid: entry.lid,
-                        rid: entry.rid,
-                        cost: i64::from(entry.cost),
-                        best_cost: 0,
-                    },
-                    &request.reading[start..start + len],
-                );
-            }
-            lattice.push(
-                Node {
+                lattice.push(Node {
                     start,
-                    end: next,
-                    surface: &request.reading[start..next],
-                    half_width_surface: None,
-                    lid: dictionary.general_noun_id(),
-                    rid: dictionary.general_noun_id(),
-                    cost: UNKNOWN_WORD_COST,
+                    end: start + len,
+                    surface: entry.surface,
+                    lid: entry.lid,
+                    rid: entry.rid,
+                    cost: i64::from(entry.cost),
                     best_cost: 0,
-                },
-                &request.reading[start..next],
-            );
+                });
+            }
+            lattice.push(Node {
+                start,
+                end: next,
+                surface: &request.reading[start..next],
+                lid: dictionary.general_noun_id(),
+                rid: dictionary.general_noun_id(),
+                cost: UNKNOWN_WORD_COST,
+                best_cost: 0,
+            });
         }
         lattice
     }
 
-    fn push(&mut self, mut node: Node<'a>, reading: &'a str) {
-        // 読みにあるASCII記号と同じ記号の全角・半角表記だけを正規化する。
-        if let Some(symbol) = full_width_symbol(reading)
-            .filter(|&symbol| node.surface == reading || node.surface == symbol)
-        {
-            node.half_width_surface = Some(reading);
+    fn push(&mut self, mut node: Node<'a>) {
+        let reading = &self.reading[node.start..node.end];
+        // 読みと同じASCII記号だけを全角に置き換える。
+        if let Some(symbol) = full_width_symbol(reading).filter(|_| node.surface == reading) {
             node.surface = symbol;
         }
         // 前向きViterbi。各ノードまでの最小コストを後ろ向きA*の完全なヒューリスティックにする。
@@ -283,32 +274,35 @@ impl<'a> Lattice<'a> {
         results
     }
 
-    fn candidates(
+    fn candidates<'s>(
         &self,
         best_nodes: impl Iterator<Item = usize>,
-        paths: &[Path],
+        surfaces: impl Iterator<Item = &'s str>,
         limit: usize,
     ) -> Vec<String> {
         let mut best = String::new();
         let mut half_width = String::new();
-        let mut has_converted_symbol = false;
         for index in best_nodes {
             let node = &self.nodes[index];
+            let reading = &self.reading[node.start..node.end];
             best.push_str(node.surface);
-            half_width.push_str(node.half_width_surface.unwrap_or(node.surface));
-            has_converted_symbol |= node.half_width_surface.is_some();
+            half_width.push_str(if full_width_symbol(reading) == Some(node.surface) {
+                reading
+            } else {
+                node.surface
+            });
         }
         let mut candidates = vec![best];
         // ponytail: 全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
-        if has_converted_symbol && limit >= 2 {
+        if limit >= 2 && half_width != candidates[0] {
             candidates.push(half_width);
         }
-        for path in paths {
+        for surface in surfaces {
             if candidates.len() == limit {
                 break;
             }
-            if !candidates.contains(&path.surface) {
-                candidates.push(path.surface.clone());
+            if !candidates.iter().any(|candidate| candidate == surface) {
+                candidates.push(surface.to_owned());
             }
         }
         candidates
@@ -379,7 +373,11 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
     let lattice = Lattice::new(dictionary, request);
     let paths = lattice.nbest(request.limit);
     let best = &paths[0];
-    let candidates = lattice.candidates(best.nodes.iter().copied(), &paths, request.limit);
+    let candidates = lattice.candidates(
+        best.nodes.iter().copied(),
+        paths.iter().map(|path| path.surface.as_str()),
+        request.limit,
+    );
     let cuts = request.forced_cuts.clone().unwrap_or_else(|| {
         let mut cuts = vec![0];
         for pair in best.nodes.windows(2) {
@@ -410,7 +408,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
                     let node = &lattice.nodes[index];
                     node.start >= range[0] && node.end <= range[1]
                 }),
-                &segment_paths,
+                segment_paths.iter().map(|path| path.surface.as_str()),
                 request.limit,
             );
             if request.limit >= 2 && !candidates.iter().any(|surface| surface == reading) {
