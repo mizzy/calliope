@@ -24,6 +24,7 @@ class CalliopeInputController: IMKInputController {
 
     override func commitComposition(_ sender: Any!) {
         let update = session.commitComposition()
+        updateCandidateWindow(update)
         guard let client = (sender as? IMKTextInput) ?? client() else { return }
         updateClient(update, client: client)
     }
@@ -71,12 +72,17 @@ class CalliopeInputController: IMKInputController {
     }
 
     private func updateCandidateWindow(_ update: InputUpdate) {
-        guard let selection = session.candidateSelection else {
+        guard session.candidateSelection != nil else {
             candidateWindow.hide()
             return
         }
         if update.candidateListChanged { candidateWindow.update() }
         candidateWindow.show(kIMKLocateCandidatesBelowHint)
+        // update()やshow()の同期コールバックで選択が変わることがある。
+        guard let selection = session.candidateSelection else {
+            candidateWindow.hide()
+            return
+        }
         let identifier = candidateWindow.candidateStringIdentifier(selection.selectedCandidate)
         if !candidateWindow.selectCandidate(withIdentifier: identifier) {
             NSLog("Calliope: failed to select candidate identifier %ld", identifier)
