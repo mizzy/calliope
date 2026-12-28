@@ -159,6 +159,13 @@ struct RomajiConverterTests {
         ("n''", ["n", "ん", "ん＇"]),
         ("kza", ["k", "kz", "kざ"]),
         ("kstu", ["k", "ks", "kst", "ksつ"]),
+        ("nyp", ["n", "ny", "んyp"]),
+        ("nypa", ["n", "ny", "んyp", "んyぱ"]),
+        ("kkyp", ["k", "っk", "っky", "っkyp"]),
+        ("xtsp", ["x", "xt", "xts", "xtsp"]),
+        ("ttcha", ["t", "っt", "っtc", "っっch", "っっちゃ"]),
+        ("nka", ["n", "んk", "んか"]),
+        ("kna", ["k", "kn", "kな"]),
         ("xka", ["x", "xk", "ゕ"]),
         ("shka", ["s", "sh", "shk", "shか"]),
         ("kya!", ["k", "ky", "きゃ", "きゃ！"]),
@@ -195,27 +202,32 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
-        ("shy", "shy", "sh", "a", "しゃ"),
-        ("chy", "chy", "ch", "o", "ちょ"),
-        ("tsy", "tsy", "ts", "u", "つ"),
-        ("xty", "xty", "xt", "u", "っ"),
-        ("thy", "thy", "th", "a", "てゃ"),
-        ("dhy", "dhy", "dh", "o", "でょ"),
-        ("chokp", "ちょkp", "ちょk", "u", "ちょく"),
-        ("kyp", "kyp", "ky", "o", "きょ"),
-        ("kkp", "っkp", "っk", "a", "っか"),
-        ("kstp", "kstp", "kst", "u", "ksつ"),
-        ("np", "んp", "ん", "a", "んあ"),
-        ("tcp", "tcp", "tc", "hi", "っち"),
+        ("shy", "shy", ["sh"], "a", "しゃ"),
+        ("shyp", "shyp", ["shy", "sh"], "i", "し"),
+        ("chy", "chy", ["ch"], "o", "ちょ"),
+        ("tsy", "tsy", ["ts"], "u", "つ"),
+        ("xty", "xty", ["xt"], "u", "っ"),
+        ("thy", "thy", ["th"], "a", "てゃ"),
+        ("dhy", "dhy", ["dh"], "o", "でょ"),
+        ("chokp", "ちょkp", ["ちょk"], "u", "ちょく"),
+        ("kyp", "kyp", ["ky"], "o", "きょ"),
+        ("kp", "kp", ["k"], "k", "っk"),
+        ("kkp", "っkp", ["っk"], "a", "っか"),
+        ("kstp", "kstp", ["kst"], "u", "ksつ"),
+        ("np", "んp", ["ん"], "a", "んあ"),
+        ("nyp", "んyp", ["んy"], "a", "んや"),
+        ("tcp", "tcp", ["tc"], "hi", "っち"),
     ])
     func appendAfterBackspaceResumesTrailingRomaji(
-        input: String, marked: String, deleted: String, continuation: String, expected: String
+        input: String, marked: String, deleted: [String], continuation: String, expected: String
     ) {
         var converter = RomajiConverter()
         input.forEach { converter.append($0) }
         #expect(converter.markedText == marked)
-        converter.backspace()
-        #expect(converter.markedText == deleted)
+        for text in deleted {
+            converter.backspace()
+            #expect(converter.markedText == text)
+        }
         continuation.forEach { converter.append($0) }
         #expect(converter.markedText == expected)
         #expect(converter.flush() == expected)
