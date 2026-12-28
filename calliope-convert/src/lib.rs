@@ -3,7 +3,6 @@
 //! 全文・文節とも候補数はlimit件まで。limitが2以上なら文節の読み自体も候補に含める。
 
 use calliope_dict::{Dictionary, PosClass};
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt;
@@ -89,7 +88,8 @@ pub struct Segment {
 struct Node<'a> {
     start: usize,
     end: usize,
-    surface: Cow<'a, str>,
+    surface: &'a str,
+    half_width_surface: Option<&'a str>,
     lid: u16,
     rid: u16,
     cost: i64,
@@ -102,12 +102,18 @@ struct Lattice<'a> {
     ending: Vec<Vec<usize>>,
 }
 
-fn full_width_symbol(surface: &str) -> Option<char> {
-    match surface.as_bytes() {
-        [b'~'] => Some('〜'),
-        [symbol] if symbol.is_ascii_punctuation() => char::from_u32(u32::from(*symbol) + 0xFEE0),
-        _ => None,
-    }
+fn full_width_symbol(surface: &str) -> Option<&'static str> {
+    const SYMBOLS: &str = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
+    let index = match surface.as_bytes() {
+        [symbol @ b'!'..=b'/'] => *symbol - b'!',
+        [symbol @ b':'..=b'@'] => *symbol - b':' + 15,
+        [symbol @ b'['..=b'`'] => *symbol - b'[' + 22,
+        [symbol @ b'{'..=b'~'] => *symbol - b'{' + 28,
+        _ => return None,
+    };
+    // 全角記号はすべてUTF-8で3バイト。末尾の~には波ダッシュを使う。
+    let start = usize::from(index) * 3;
+    Some(&SYMBOLS[start..start + 3])
 }
 
 fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
@@ -134,11 +140,12 @@ impl<'a> Lattice<'a> {
                     cuts[cuts.partition_point(|&cut| cut <= start)]
                 });
             for (len, entry) in dictionary.common_prefixes(&request.reading[start..end]) {
-                lattice.push_with_symbol_variant(
+                lattice.push(
                     Node {
                         start,
                         end: start + len,
-                        surface: Cow::Borrowed(entry.surface),
+                        surface: entry.surface,
+                        half_width_surface: None,
                         lid: entry.lid,
                         rid: entry.rid,
                         cost: i64::from(entry.cost),
@@ -147,11 +154,12 @@ impl<'a> Lattice<'a> {
                     next,
                 );
             }
-            lattice.push_with_symbol_variant(
+            lattice.push(
                 Node {
                     start,
                     end: next,
-                    surface: Cow::Borrowed(&request.reading[start..next]),
+                    surface: &request.reading[start..next],
+                    half_width_surface: None,
                     lid: dictionary.general_noun_id(),
                     rid: dictionary.general_noun_id(),
                     cost: UNKNOWN_WORD_COST,
@@ -163,20 +171,12 @@ impl<'a> Lattice<'a> {
         lattice
     }
 
-    fn push_with_symbol_variant(&mut self, node: Node<'a>, character_end: usize) {
-        if let Some(symbol) = full_width_symbol(&node.surface).filter(|_| node.end == character_end)
+    fn push(&mut self, mut node: Node<'a>, character_end: usize) {
+        if let Some(symbol) = full_width_symbol(node.surface).filter(|_| node.end == character_end)
         {
-            // ponytail:記号がk個ある文では2^k通りの全角・半角がlimit件の全文候補枠を取り合う。文節ごとの候補選択（#15）が改善先。
-            self.push(Node {
-                surface: Cow::Owned(symbol.to_string()),
-                cost: node.cost - 1,
-                ..node
-            });
+            node.half_width_surface = Some(node.surface);
+            node.surface = symbol;
         }
-        self.push(node);
-    }
-
-    fn push(&mut self, mut node: Node<'a>) {
         // 前向きViterbi。各ノードまでの最小コストを後ろ向きA*の完全なヒューリスティックにする。
         let prefix = if node.start == 0 {
             connection(self.dictionary, 0, node.lid)
@@ -280,6 +280,37 @@ impl<'a> Lattice<'a> {
         }
         results
     }
+
+    fn candidates(
+        &self,
+        best_nodes: impl Iterator<Item = usize>,
+        paths: &[Path],
+        limit: usize,
+    ) -> Vec<String> {
+        let mut best = String::new();
+        let mut half_width = String::new();
+        let mut has_converted_symbol = false;
+        for index in best_nodes {
+            let node = &self.nodes[index];
+            best.push_str(node.surface);
+            half_width.push_str(node.half_width_surface.unwrap_or(node.surface));
+            has_converted_symbol |= node.half_width_surface.is_some();
+        }
+        let mut candidates = vec![best];
+        // ponytail:全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
+        if has_converted_symbol && limit >= 2 {
+            candidates.push(half_width);
+        }
+        for path in paths {
+            if candidates.len() == limit {
+                break;
+            }
+            if !candidates.contains(&path.surface) {
+                candidates.push(path.surface.clone());
+            }
+        }
+        candidates
+    }
 }
 
 struct Path {
@@ -346,6 +377,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
     let lattice = Lattice::new(dictionary, request);
     let paths = lattice.nbest(request.limit);
     let best = &paths[0];
+    let candidates = lattice.candidates(best.nodes.iter().copied(), &paths, request.limit);
     let cuts = request.forced_cuts.clone().unwrap_or_else(|| {
         let mut cuts = vec![0];
         for pair in best.nodes.windows(2) {
@@ -367,25 +399,18 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
         .windows(2)
         .map(|range| {
             let reading = &request.reading[range[0]..range[1]];
-            let chosen = best
-                .nodes
-                .iter()
-                .map(|&index| &lattice.nodes[index])
-                .filter(|node| node.start >= range[0] && node.end <= range[1])
-                .map(|node| node.surface.as_ref())
-                .collect::<String>();
-            let mut candidates = vec![chosen];
             // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
             let segment_request = ConversionRequest::new(reading, None, request.limit)
                 .expect("検証済みの読みの部分列");
-            for path in Lattice::new(dictionary, &segment_request).nbest(request.limit) {
-                if candidates.len() == request.limit {
-                    break;
-                }
-                if !candidates.contains(&path.surface) {
-                    candidates.push(path.surface);
-                }
-            }
+            let segment_paths = Lattice::new(dictionary, &segment_request).nbest(request.limit);
+            let mut candidates = lattice.candidates(
+                best.nodes.iter().copied().filter(|&index| {
+                    let node = &lattice.nodes[index];
+                    node.start >= range[0] && node.end <= range[1]
+                }),
+                &segment_paths,
+                request.limit,
+            );
             if request.limit >= 2 && !candidates.iter().any(|surface| surface == reading) {
                 if candidates.len() == request.limit {
                     candidates.pop();
@@ -399,7 +424,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
         })
         .collect();
     Conversion {
-        candidates: paths.into_iter().map(|path| path.surface).collect(),
+        candidates,
         segments,
     }
 }
@@ -415,7 +440,10 @@ mod tests {
         assert_eq!(half_width.chars().count(), 32);
         assert_eq!(full_width.chars().count(), 32);
         for (symbol, expected) in half_width.chars().zip(full_width.chars()) {
-            assert_eq!(full_width_symbol(&symbol.to_string()), Some(expected));
+            assert_eq!(
+                full_width_symbol(&symbol.to_string()),
+                Some(expected.to_string().as_str())
+            );
         }
     }
 

@@ -185,6 +185,127 @@ fn symbol_width_variants_require_one_reading_character_and_one_surface_character
 }
 
 #[test]
+fn four_symbols_preserve_kanji_alternatives_and_only_one_half_width_variant() {
+    let alternatives = ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬"];
+    let mut words = alternatives
+        .iter()
+        .enumerate()
+        .map(|(index, surface)| format!("あ\t1\t1\t{}\t{surface}\n", index * 10))
+        .collect::<String>();
+    words.push_str("!\t6\t6\t0\t!\n?\t6\t6\t0\t?\n");
+    let dict = dictionary(&words, &[]);
+    let mut expected = vec!["甲！？＃〜".to_owned(), "甲!?#~".to_owned()];
+    expected.extend(
+        alternatives[1..]
+            .iter()
+            .map(|surface| format!("{surface}！？＃〜")),
+    );
+    for boundaries in [None, Some(&[][..])] {
+        let result = run(&dict, "あ!?#~", boundaries, 10);
+        assert_eq!(result.candidates, expected);
+        assert_eq!(
+            result
+                .candidates
+                .iter()
+                .filter(|surface| surface.chars().any(|ch| ch.is_ascii_punctuation()))
+                .count(),
+            1
+        );
+        let kanji: std::collections::HashSet<_> = result
+            .candidates
+            .iter()
+            .map(|surface| surface.chars().next().unwrap())
+            .collect();
+        assert_eq!(kanji.len(), 9);
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.candidates[0].as_str())
+                .collect::<String>(),
+            result.candidates[0]
+        );
+        if boundaries.is_some() {
+            let mut segment_expected = expected[..9].to_vec();
+            segment_expected.push("あ!?#~".to_owned());
+            assert_eq!(result.segments[0].candidates, segment_expected);
+        }
+    }
+}
+
+#[test]
+fn symbol_normalization_keeps_costs_and_adds_half_width_only_for_the_best_path() {
+    let dict = dictionary("あ\t1\t1\t0\t甲\nあ\t6\t6\t0\t?\n", &[]);
+    assert_eq!(run(&dict, "あ", None, 10).candidates, ["甲", "？", "あ"]);
+}
+
+#[test]
+fn half_width_rendering_is_deduplicated_against_search_results() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\t甲\n?\t6\t6\t0\t?\nあ?\t1\t1\t1\t甲?\nあ?\t1\t1\t2\t乙？\n",
+        &[],
+    );
+    assert_eq!(
+        run(&dict, "あ?", None, 4).candidates,
+        ["甲？", "甲?", "乙？", "あ？"]
+    );
+}
+
+#[test]
+fn segment_symbol_candidates_keep_the_whole_path_half_width_variant_second() {
+    let dict = dictionary(
+        "?\t6\t6\t0\t?\nあ\t1\t1\t0\t甲\nあ\t2\t2\t10\t乙\nい\t3\t3\t0\t伊\n",
+        &[(1, 3, 100), (2, 3, -100)],
+    );
+    let result = run(&dict, "?あい", Some(&[2]), 4);
+    assert_eq!(&result.candidates[..3], ["？乙伊", "?乙伊", "？甲伊"]);
+    assert_eq!(result.segments[0].reading, "?あ");
+    assert_eq!(
+        result.segments[0].candidates,
+        ["？乙", "?乙", "？甲", "?あ"]
+    );
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.candidates[0].as_str())
+            .collect::<String>(),
+        result.candidates[0]
+    );
+}
+
+#[test]
+fn symbol_candidates_respect_limits_and_keep_the_segment_reading_without_duplicates() {
+    let dict = dictionary("", &[]);
+    for (reading, full_width) in [("!?#~", "！？＃〜"), ("？?〜~", "？？〜〜")] {
+        for limit in [1, 2, 3, 10] {
+            let result = run(&dict, reading, None, limit);
+            let candidates = if limit == 1 {
+                vec![full_width]
+            } else {
+                vec![full_width, reading]
+            };
+            assert_eq!(result.candidates, candidates);
+            assert_eq!(result.segments[0].candidates, candidates);
+        }
+    }
+
+    let dict = dictionary("あ\t1\t1\t0\t甲\n", &[]);
+    for (limit, segment_expected) in [
+        (1, vec!["甲！？"]),
+        (2, vec!["甲！？", "あ!?"]),
+        (3, vec!["甲！？", "甲!?", "あ!?"]),
+    ] {
+        let result = run(&dict, "あ!?", Some(&[]), limit);
+        assert_eq!(result.candidates[0], "甲！？");
+        if limit >= 2 {
+            assert_eq!(result.candidates[1], "甲!?");
+        }
+        assert_eq!(result.segments[0].candidates, segment_expected);
+    }
+}
+
+#[test]
 fn empty_reading_has_neither_candidates_nor_segments() {
     let dict = dictionary("", &[]);
     let result = run(&dict, "", Some(&[]), 10);
