@@ -84,17 +84,37 @@ const SEGMENT_EXAMPLES: &[(&str, &[&str])] = &[
         "わたしのなまえはなかのです",
         &["わたしの", "なまえは", "なかのです"],
     ),
-    // 簡易規則の限界として「いい」は分けない。
-    (
-        "きょうはいいてんきですね",
-        &["きょうは", "いいてんきですね"],
-    ),
     (
         "にほんごをにゅうりょくする",
         &["にほんごを", "にゅうりょくする"],
     ),
     ("でんしゃにのります", &["でんしゃに", "のります"]),
     ("わたしはがくせいです", &["わたしは", "がくせいです"]),
+    ("すんでいます", &["すんでいます"]),
+    ("たべてくる", &["たべてくる"]),
+    ("まってください", &["まってください"]),
+    ("たべそうです", &["たべそうです"]),
+    ("きかいかする", &["きかいかする"]),
+    ("みてごらん", &["みてごらん"]),
+    (
+        "さんさつのほんをかいました",
+        &["さんさつの", "ほんを", "かいました"],
+    ),
+    ("おちゃをのみます", &["おちゃを", "のみます"]),
+];
+
+// 期待する区切りと実際の区切りを分け、簡易規則の限界も固定する。
+const KNOWN_SEGMENT_MISSES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "きょうはいいてんきですね",
+        &["きょうは", "いい", "てんきですね"],
+        &["きょうは", "いいてんきですね"],
+    ),
+    (
+        "にゅうりょくできる",
+        &["にゅうりょくできる"],
+        &["にゅうりょく", "できる"],
+    ),
 ];
 
 #[test]
@@ -119,6 +139,22 @@ fn real_dictionary_bunsetsu_readings() {
         }
     }
     assert!(misses.is_empty(), "期待と異なる文節: {misses:#?}");
+    for &(reading, expected, actual) in KNOWN_SEGMENT_MISSES {
+        assert_ne!(expected, actual);
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            actual,
+            "reading={reading}, expected={expected:?}"
+        );
+    }
 }
 
 #[test]

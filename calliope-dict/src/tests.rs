@@ -81,11 +81,11 @@ fn v2_layout_matches_golden_bytes() {
     fixture.write("dictionary09.txt", "");
     fixture.write(
         "connection_single_column.txt",
-        &format!("4\n0\n-7\n13\n32767\n{}", "0\n".repeat(12)),
+        &format!("5\n0\n-7\n13\n32767\n{}", "0\n".repeat(21)),
     );
     fixture.write(
         "id.def",
-        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,サ変接続,*,*,*,*,*\n3 動詞,自立,*,*,サ変・スル,基本形,*\n",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,サ変接続,*,*,*,*,*\n3 動詞,自立,*,*,サ変・スル,基本形,*\n4 名詞,接尾,サ変接続,*,*,*,化\n",
     );
     let bytes = fixture.bytes();
 
@@ -96,7 +96,7 @@ fn v2_layout_matches_golden_bytes() {
         4, 0, 0, 0, // 候補数
         10, 0, 0, 0, // 読み文字列のバイト数
         11, 0, 0, 0, // 表記文字列のバイト数
-        4, 0, 0, 0, // 品詞数
+        5, 0, 0, 0, // 品詞数
         6, 0, 0, 0, // 最長読みのバイト数
     ];
     assert_eq!(&bytes[..36], &header);
@@ -108,11 +108,11 @@ fn v2_layout_matches_golden_bytes() {
     // 読み索引3件の直後。表記xy、lid=1、rid=0、cost=-4660。
     let entry: [u8; 14] = [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xcc, 0xed];
     assert_eq!(&bytes[84..98], &entry);
-    assert_eq!(bytes.len(), 197);
+    assert_eq!(bytes.len(), 216);
     assert_eq!(&bytes[161..169], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f]);
-    assert_eq!(&bytes[169..193], &[0; 24]);
-    // 行列の直後。0=BOS/EOS、1=一般名詞、7=サ変名詞、8=する動詞。
-    assert_eq!(&bytes[193..], &[0, 1, 7, 8]);
+    assert_eq!(&bytes[169..211], &[0; 42]);
+    // 行列の直後。0=BOS/EOS、1=一般名詞、7=サ変名詞、8=する動詞、9=サ変接尾辞。
+    assert_eq!(&bytes[211..], &[0, 1, 7, 8, 9]);
 }
 
 #[test]
@@ -130,6 +130,8 @@ fn sahen_and_suru_classes_use_subcategory_and_conjugation_type() {
         ("動詞,接尾,*,*,サ変・スル,基本形,*", 5, false),
         ("形容詞,自立,*,*,サ変・スル,基本形,*", 3, false),
         ("名詞,一般,*,*,サ変・スル,*,*", 2, true),
+        ("名詞,接尾,サ変接続,*,*,*,化", 9, false),
+        ("名詞,接尾,一般,*,*,*,たち", 5, false),
     ];
     let dimension = categories.len();
     fixture.write(
@@ -254,9 +256,18 @@ fn every_supported_pos_category_is_classified() {
     let categories = [
         ("BOS/EOS,*", PosClass::BosEos),
         ("名詞,一般", PosClass::GeneralNoun),
+        ("名詞,サ変接続", PosClass::SahenNoun),
         ("名詞,固有名詞", PosClass::ContentNoun),
+        ("名詞,数", PosClass::ContentNoun),
+        ("名詞,代名詞", PosClass::ContentNoun),
+        ("名詞,副詞可能", PosClass::ContentNoun),
+        ("名詞,形容動詞語幹", PosClass::ContentNoun),
         ("名詞,接尾可能", PosClass::ContentNoun),
-        ("名詞,動詞非自立的", PosClass::ContentNoun),
+        ("名詞,ナイ形容詞語幹", PosClass::ContentNoun),
+        ("名詞,引用文字列", PosClass::ContentNoun),
+        ("名詞,接続詞的", PosClass::ContentNoun),
+        ("名詞,動詞非自立的", PosClass::Functional),
+        ("名詞,特殊", PosClass::Functional),
         ("動詞,自立", PosClass::ContentOther),
         ("形容詞,自立", PosClass::ContentOther),
         ("副詞,一般", PosClass::ContentOther),
@@ -292,6 +303,26 @@ fn every_supported_pos_category_is_classified() {
     let dict = fixture.load();
     for (id, (_, expected)) in categories.iter().enumerate() {
         assert_eq!(dict.pos_class(id as u16).unwrap(), *expected);
+    }
+}
+
+#[test]
+fn unknown_noun_subcategory_is_rejected_with_file_line_and_category_error() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    for subcategory in ["未定義", "*"] {
+        fixture.write(
+            "id.def",
+            &format!(
+                "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,{subcategory},*,*,*,*,*\n"
+            ),
+        );
+        let error = build(&fixture.0, fixture.output()).unwrap_err().to_string();
+        assert!(error.contains("id.def:3"), "{error}");
+        assert!(error.contains("Unclassified POS category"), "{error}");
     }
 }
 

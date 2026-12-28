@@ -290,7 +290,7 @@ impl PartialOrd for SearchPath {
 }
 
 fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
-    // ponytail: Mozcのsegmenter.defによる規則表は同梱しないため、複合名詞・接頭詞・サ変名詞＋するだけを例外にする粗い文節分割。
+    // ponytail: Mozcのsegmenter.defによる規則表は同梱しないため、複合名詞・接頭詞・サ変名詞／サ変接尾辞＋するだけを例外にする粗い文節分割。
     matches!(
         current,
         PosClass::GeneralNoun
@@ -302,7 +302,8 @@ fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
             | PosClass::Symbol
     ) && previous != PosClass::Prefix
         && !(previous.is_noun() && current.is_noun())
-        && !(previous == PosClass::SahenNoun && current == PosClass::SuruVerb)
+        && !(matches!(previous, PosClass::SahenNoun | PosClass::SahenSuffix)
+            && current == PosClass::SuruVerb)
 }
 
 pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conversion {

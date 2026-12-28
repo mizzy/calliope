@@ -27,17 +27,18 @@ fn dictionary(words: &str, costs: &[(usize, usize, i16)]) -> Dictionary {
             "6 記号,一般,*,*,*,*,*\n",
             "7 名詞,サ変接続,*,*,*,*,*\n",
             "8 動詞,自立,*,*,サ変・スル,基本形,*\n",
+            "9 名詞,接尾,サ変接続,*,*,*,化\n",
         ),
     )
     .unwrap();
-    let mut matrix = [0_i16; 81];
+    let mut matrix = [0_i16; 100];
     for &(rid, lid, cost) in costs {
-        matrix[rid * 9 + lid] = cost;
+        matrix[rid * 10 + lid] = cost;
     }
     fs::write(
         dir.join("connection_single_column.txt"),
         format!(
-            "9\n{}",
+            "10\n{}",
             matrix
                 .iter()
                 .map(|cost| format!("{cost}\n"))
@@ -151,6 +152,10 @@ fn fallback_is_available_where_forced_boundaries_remove_all_real_words() {
     let result = run(&dict, "あい", Some(&[1]), 10);
     assert_eq!(result.candidates, ["あい"]);
     assert_eq!(result.segments.len(), 2);
+    assert_eq!(result.segments[0].reading, "あ");
+    assert_eq!(result.segments[0].candidates, ["あ"]);
+    assert_eq!(result.segments[1].reading, "い");
+    assert_eq!(result.segments[1].candidates, ["い"]);
 }
 
 #[test]
@@ -237,6 +242,26 @@ fn bunsetsu_joins_sahen_nouns_only_with_suru_verbs() {
 }
 
 #[test]
+fn sahen_suffix_attaches_to_the_noun_and_joins_suru() {
+    for (suffix_id, expected) in [(9, vec!["きかいかする"]), (5, vec!["きかいか", "する"])]
+    {
+        let words = format!(
+            "きかい\t1\t1\t0\t機械\nか\t{suffix_id}\t{suffix_id}\t0\t化\nする\t8\t3\t0\tする\n"
+        );
+        let result = run(&dictionary(&words, &[]), "きかいかする", None, 10);
+        assert_eq!(result.candidates[0], "機械化する");
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn bunsetsu_rule_handles_all_class_transitions() {
     for (ids, expected) in [
         (vec![1, 2, 1], vec!["あいう"]),
@@ -252,6 +277,9 @@ fn bunsetsu_rule_handles_all_class_transitions() {
         (vec![1, 8, 5], vec!["あ", "いう"]),
         (vec![7, 3, 5], vec!["あ", "いう"]),
         (vec![8, 3, 1], vec!["あ", "い", "う"]),
+        (vec![1, 9, 8], vec!["あいう"]),
+        (vec![1, 5, 8], vec!["あい", "う"]),
+        (vec![9, 1, 5], vec!["あ", "いう"]),
     ] {
         let words = "あいう"
             .chars()
@@ -329,6 +357,23 @@ fn duplicate_paths_do_not_require_exponential_enumeration() {
     );
     let reading = "あ".repeat(MAX_READING_SCALARS);
     assert_eq!(run(&dict, &reading, None, 100).candidates, [reading]);
+}
+
+#[test]
+fn tied_paths_at_every_position_return_exactly_the_requested_distinct_candidates() {
+    let dict = dictionary("あ\t1\t1\t0\t甲\nあ\t1\t1\t0\t乙\n", &[]);
+    let reading = "あ".repeat(200);
+    let result = run(&dict, &reading, None, 100);
+    assert_eq!(result.candidates.len(), 100);
+    let distinct: std::collections::HashSet<_> = result.candidates.iter().collect();
+    assert_eq!(distinct.len(), 100);
+    assert!(
+        result
+            .candidates
+            .iter()
+            .all(|surface| surface.chars().count() == 200
+                && surface.chars().all(|ch| matches!(ch, '甲' | '乙')))
+    );
 }
 
 #[test]
