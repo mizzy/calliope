@@ -1,13 +1,13 @@
-Calliope is a Japanese input method for macOS. This is an early build.
+CalliopeはmacOS用の日本語入力メソッドです。これは初期のビルドです。
 
-**What works:** romaji to hiragana, Enter / Backspace / Escape, and Shift+Space for a full-width space. There is no kana-kanji conversion yet.
+**できること**: ローマ字からひらがな、Enter／Backspace／Escape、Shift+Spaceで全角スペース。かな漢字変換は、まだありません。
 
-**Install:** unzip `Calliope.zip`, move `Calliope.app` to `~/Library/Input Methods/`, log out and back in, then add **Calliope** under System Settings → Keyboard → Input Sources. Apple Silicon only, macOS 14 or later.
+**入れ方**: `Calliope.zip`を展開し、`Calliope.app`を`~/Library/Input Methods/`に移します。ログアウトとログインをしてから、システム設定 → キーボード → 入力ソースで「Calliope」を追加します。Apple Silicon専用、macOS 14以降です。
 
-**Not notarized.** The app is ad-hoc signed and not notarized by Apple. A copy downloaded with a browser is quarantined, and Gatekeeper will refuse to open it. If you trust this build, remove the quarantine flag before the first login:
+**公証を受けていません。** このアプリはad-hoc署名で、Appleの公証を受けていません。ブラウザーでダウンロードしたものには隔離の印が付き、Gatekeeperが開くのを止めます。このビルドを信頼する場合は、最初のログインの前に隔離の印を外してください。
 
 ```sh
 xattr -dr com.apple.quarantine ~/Library/Input\ Methods/Calliope.app
 ```
 
-Check the download against `Calliope.zip.sha256` with `shasum -a 256 -c Calliope.zip.sha256`.
+ダウンロードしたファイルは、`shasum -a 256 -c Calliope.zip.sha256`で確かめられます。

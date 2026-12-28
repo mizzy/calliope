@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag vX.Y.Z is the only way a release is published.
+# タグ vX.Y.Z のpushだけが、リリースを公開する。
 on:
   push:
     tags: ["v*"]
