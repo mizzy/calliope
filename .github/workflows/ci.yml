@@ -16,4 +16,7 @@ jobs:
       - run: make test
       - run: make bundle
       - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
+      - run: test -f out/Calliope.app/Contents/Resources/dict/calliope.dict
+      - run: test -f out/Calliope.app/Contents/Resources/licenses/mozc/LICENSE
+      - run: test -f out/Calliope.app/Contents/Resources/licenses/mozc/README.txt
       - run: codesign --verify --deep --strict --verbose out/Calliope.app

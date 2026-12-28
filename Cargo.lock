@@ -3,9 +3,14 @@
 version = 4
 
 [[package]]
+name = "calliope-dict"
+version = "0.1.0"
+
+[[package]]
 name = "calliope-server"
 version = "0.1.0"
 dependencies = [
+ "calliope-dict",
  "serde_json",
 ]
 

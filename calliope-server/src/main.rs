@@ -1,7 +1,23 @@
+use calliope_dict::Dictionary;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 
 fn main() -> io::Result<()> {
+    let dictionary = match std::env::args_os().nth(1) {
+        Some(path) => match Dictionary::load(&path) {
+            Ok(dictionary) => Some(dictionary),
+            Err(error) => {
+                eprintln!("calliope-server: Failed to load dictionary: {error}");
+                std::process::exit(1);
+            }
+        },
+        None => {
+            eprintln!(
+                "calliope-server: Dictionary path was not provided; continuing without a dictionary"
+            );
+            None
+        }
+    };
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut line = Vec::new();
@@ -10,7 +26,7 @@ fn main() -> io::Result<()> {
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some(response) = handle_line(&line) {
+        if let Some(response) = handle_line(&line, dictionary.as_ref()) {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
@@ -18,7 +34,7 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn handle_line(line: &[u8]) -> Option<String> {
+fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
     let Ok(line) = std::str::from_utf8(line) else {
         return Some(error_response(Value::Null, -32700, "Parse error"));
     };
@@ -46,15 +62,40 @@ fn handle_line(line: &[u8]) -> Option<String> {
         || request
             .get("id")
             .is_some_and(|id| !id.is_number() && !id.is_string() && !id.is_null())
-        || request
-            .get("params")
-            .is_some_and(|params| !params.is_object() && !params.is_array())
+        || method != "lookup"
+            && request
+                .get("params")
+                .is_some_and(|params| !params.is_object() && !params.is_array())
     {
         return invalid_request();
     }
     let id = request.get("id")?;
     Some(if method == "ping" {
         json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
+    } else if method == "lookup" {
+        let Some(reading) = request
+            .get("params")
+            .and_then(Value::as_object)
+            .and_then(|params| params.get("reading"))
+            .and_then(Value::as_str)
+        else {
+            return Some(error_response(
+                id.clone(),
+                -32602,
+                "Invalid params: reading must be a string",
+            ));
+        };
+        let Some(dictionary) = dictionary else {
+            return Some(error_response(
+                id.clone(),
+                -32000,
+                "Dictionary is not loaded",
+            ));
+        };
+        let entries: Vec<_> = dictionary.lookup(reading).map(|entry| json!({
+            "surface": entry.surface, "lid": entry.lid, "rid": entry.rid, "cost": entry.cost,
+        })).collect();
+        json!({"jsonrpc": "2.0", "id": id, "result": {"entries": entries}}).to_string()
     } else {
         error_response(id.clone(), -32601, "Method not found")
     })
@@ -66,11 +107,120 @@ fn error_response(id: Value, code: i32, message: &'static str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::handle_line;
+    use super::{Dictionary, handle_line};
     use serde_json::{Value, json};
 
     fn response(line: impl AsRef<[u8]>) -> Value {
-        serde_json::from_str(&handle_line(line.as_ref()).expect("応答が必要")).unwrap()
+        serde_json::from_str(&handle_line(line.as_ref(), None).expect("応答が必要")).unwrap()
+    }
+
+    fn dictionary() -> Dictionary {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "calliope-server-dict-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&path).unwrap();
+        for index in 0..10 {
+            std::fs::write(path.join(format!("dictionary{index:02}.txt")), "").unwrap();
+        }
+        std::fs::write(
+            path.join("dictionary00.txt"),
+            "あい\t0\t1\t-7\t試作甲\nあい\t1\t0\t99\t試作乙\n",
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("connection_single_column.txt"),
+            "2\n0\n-1\n2\n3\n",
+        )
+        .unwrap();
+        let output = path.join("test.dict");
+        calliope_dict::build(&path, &output).unwrap();
+        let dict = Dictionary::load(output).unwrap();
+        std::fs::remove_dir_all(path).unwrap();
+        dict
+    }
+
+    #[test]
+    fn lookup_returns_all_entries() {
+        let dict = dictionary();
+        let request = json!({"jsonrpc": "2.0", "id": "lookup", "method": "lookup", "params": {"reading": "あい"}});
+        let reply: Value = serde_json::from_str(
+            &handle_line(request.to_string().as_bytes(), Some(&dict)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"jsonrpc": "2.0", "id": "lookup", "result": {"entries": [
+                {"surface": "試作甲", "lid": 0, "rid": 1, "cost": -7},
+                {"surface": "試作乙", "lid": 1, "rid": 0, "cost": 99},
+            ]}})
+        );
+    }
+
+    #[test]
+    fn lookup_returns_empty_array_for_unknown_reading() {
+        let dict = dictionary();
+        for reading in ["", "う", "あいう"] {
+            let request = json!({"jsonrpc": "2.0", "id": 1, "method": "lookup", "params": {"reading": reading}});
+            let reply: Value = serde_json::from_str(
+                &handle_line(request.to_string().as_bytes(), Some(&dict)).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(reply["result"], json!({"entries": []}));
+        }
+    }
+
+    #[test]
+    fn lookup_without_dictionary_returns_server_error() {
+        let reply =
+            response(r#"{"jsonrpc":"2.0","id":1,"method":"lookup","params":{"reading":"あい"}}"#);
+        assert_eq!(reply["error"]["code"], -32000);
+        assert_eq!(reply["error"]["message"], "Dictionary is not loaded");
+    }
+
+    #[test]
+    fn lookup_rejects_bad_params_with_or_without_dictionary() {
+        let dict = dictionary();
+        for dictionary in [None, Some(&dict)] {
+            for params in [
+                json!({}),
+                json!([]),
+                json!(null),
+                json!(42),
+                json!("あい"),
+                json!({"reading": null}),
+                json!({"reading": 1}),
+                json!({"reading": []}),
+            ] {
+                let request =
+                    json!({"jsonrpc": "2.0", "id": 1, "method": "lookup", "params": params});
+                let reply: Value = serde_json::from_str(
+                    &handle_line(request.to_string().as_bytes(), dictionary).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(reply["error"]["code"], -32602, "{reply}");
+            }
+            let reply =
+                handle_line(br#"{"jsonrpc":"2.0","id":1,"method":"lookup"}"#, dictionary).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"],
+                -32602
+            );
+        }
+    }
+
+    #[test]
+    fn ping_also_works_with_dictionary() {
+        let dict = dictionary();
+        let reply =
+            handle_line(br#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, Some(&dict)).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap()["result"],
+            json!({})
+        );
     }
 
     #[test]
@@ -78,7 +228,7 @@ mod tests {
         for id in [json!(0), json!(-7), json!(1.5), json!(u64::MAX)] {
             let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping", "params": {}});
             assert_eq!(
-                response(&request.to_string()),
+                response(request.to_string()),
                 json!({"jsonrpc": "2.0", "id": id, "result": {}})
             );
         }
@@ -89,7 +239,7 @@ mod tests {
         let id = "確認\n\"1\"";
         let request = json!({"jsonrpc": "2.0", "id": id, "method": "ping"});
         assert_eq!(
-            response(&request.to_string()),
+            response(request.to_string()),
             json!({"jsonrpc": "2.0", "id": id, "result": {}})
         );
     }
@@ -147,7 +297,7 @@ mod tests {
                 json!({"jsonrpc": "2.0", "id": id, "method": "ping", "params": 42}),
                 json!({"jsonrpc": "2.0", "id": id, "method": "ping", "params": null}),
             ] {
-                let reply = response(&request.to_string());
+                let reply = response(request.to_string());
                 assert_eq!(reply["jsonrpc"], "2.0");
                 assert_eq!(reply["id"], id);
                 assert_eq!(reply["error"]["code"], -32600);
@@ -174,7 +324,7 @@ mod tests {
             json!({"jsonrpc": "2.0", "method": "ping", "params": 42}),
             json!({"jsonrpc": "2.0", "method": "ping", "params": null}),
         ] {
-            let reply = response(&value.to_string());
+            let reply = response(value.to_string());
             assert_eq!(reply["jsonrpc"], "2.0");
             assert_eq!(reply["id"], Value::Null);
             assert_eq!(reply["error"]["code"], -32600);
@@ -184,16 +334,16 @@ mod tests {
 
     #[test]
     fn notifications_have_no_response() {
-        for method in ["ping", "convert"] {
+        for method in ["ping", "convert", "lookup"] {
             let request = json!({"jsonrpc": "2.0", "method": method});
-            assert_eq!(handle_line(request.to_string().as_bytes()), None);
+            assert_eq!(handle_line(request.to_string().as_bytes(), None), None);
         }
     }
 
     #[test]
     fn blank_lines_are_ignored() {
         for line in ["", " ", "\t\r\n"] {
-            assert_eq!(handle_line(line.as_bytes()), None);
+            assert_eq!(handle_line(line.as_bytes(), None), None);
         }
     }
 }
