@@ -1,0 +1,155 @@
+import Testing
+@testable import CalliopeCore
+
+struct RomajiConverterTests {
+    @Test(arguments: [
+        ("aiueo", "あいうえお"),
+        ("kakikukeko", "かきくけこ"),
+        ("sashisuseso", "さしすせそ"),
+        ("sasisuseso", "さしすせそ"),
+        ("tachitsuteto", "たちつてと"),
+        ("tatituteto", "たちつてと"),
+        ("naninuneno", "なにぬねの"),
+        ("hahifuheho", "はひふへほ"),
+        ("hahihuheho", "はひふへほ"),
+        ("mamimumemo", "まみむめも"),
+        ("yayuyo", "やゆよ"),
+        ("rarirurero", "らりるれろ"),
+        ("wawo", "わを"),
+        ("gagigugego", "がぎぐげご"),
+        ("zajizuzezo", "ざじずぜぞ"),
+        ("zazizuzezo", "ざじずぜぞ"),
+        ("dadidudedo", "だぢづでど"),
+        ("babibubebo", "ばびぶべぼ"),
+        ("papipupepo", "ぱぴぷぺぽ"),
+    ])
+    func basicSyllables(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("kyakyukyo", "きゃきゅきょ"),
+        ("shashusho", "しゃしゅしょ"),
+        ("syasyusyo", "しゃしゅしょ"),
+        ("chachucho", "ちゃちゅちょ"),
+        ("tyatyutyo", "ちゃちゅちょ"),
+        ("jajujo", "じゃじゅじょ"),
+        ("jyajyujyo", "じゃじゅじょ"),
+        ("zyazyuzyo", "じゃじゅじょ"),
+        ("nyanyunyo", "にゃにゅにょ"),
+        ("hyahyuhyo", "ひゃひゅひょ"),
+        ("myamyumyo", "みゃみゅみょ"),
+        ("ryaryuryo", "りゃりゅりょ"),
+        ("gyagyugyo", "ぎゃぎゅぎょ"),
+        ("dyadyudyo", "ぢゃぢゅぢょ"),
+        ("byabyubyo", "びゃびゅびょ"),
+        ("pyapyupyo", "ぴゃぴゅぴょ"),
+        ("kye", "きぇ"), ("nye", "にぇ"), ("hye", "ひぇ"),
+        ("mye", "みぇ"), ("rye", "りぇ"), ("gye", "ぎぇ"),
+        ("bye", "びぇ"), ("pye", "ぴぇ"), ("dye", "ぢぇ"),
+    ])
+    func youon(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("fa", "ふぁ"), ("fi", "ふぃ"), ("fe", "ふぇ"), ("fo", "ふぉ"),
+        ("she", "しぇ"), ("che", "ちぇ"), ("je", "じぇ"),
+        ("thi", "てぃ"), ("dhi", "でぃ"),
+        ("tha", "てゃ"), ("thu", "てゅ"), ("tho", "てょ"),
+        ("dha", "でゃ"), ("dhu", "でゅ"), ("dho", "でょ"),
+        ("va", "ゔぁ"), ("vi", "ゔぃ"), ("vu", "ゔ"), ("ve", "ゔぇ"), ("vo", "ゔぉ"),
+        ("tsa", "つぁ"), ("tsi", "つぃ"), ("tse", "つぇ"), ("tso", "つぉ"),
+        ("whi", "うぃ"), ("whe", "うぇ"),
+        ("the", "てぇ"), ("dhe", "でぇ"), ("ye", "いぇ"),
+        ("tye", "ちぇ"), ("sye", "しぇ"), ("zye", "じぇ"), ("jye", "じぇ"),
+        ("chekku", "ちぇっく"), ("fairu", "ふぁいる"),
+    ])
+    func extendedSyllables(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("xaxixuxexo", "ぁぃぅぇぉ"),
+        ("lalilulelo", "ぁぃぅぇぉ"),
+        ("xtuxtsultultsu", "っっっっ"),
+        ("xyaxyuxyo", "ゃゅょ"),
+        ("lyalyulyo", "ゃゅょ"),
+        ("xwalwa", "ゎゎ"),
+        ("xkaxkelkalke", "ゕゖゕゖ"),
+    ])
+    func smallKana(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("kka", "っか"), ("tte", "って"), ("sshi", "っし"),
+        ("ccha", "っちゃ"), ("kkka", "っっか"), ("nn", "ん"),
+        ("matcha", "まっちゃ"),
+    ])
+    func doubledConsonants(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("nn", "ん"), ("n'", "ん"), ("n'a", "んあ"),
+        ("kanji", "かんじ"), ("konnnichiha", "こんにちは"),
+        ("kanya", "かにゃ"), ("na", "な"), ("nya", "にゃ"),
+        ("nka", "んか"), ("nnna", "んな"),
+        ("sumimasen.", "すみません。"), ("hon.", "ほん。"), ("hon,", "ほん、"),
+        ("kan-", "かんー"), ("san1", "さん1"), ("n!", "ん!"),
+        ("ny.", "んy。"), ("nyka", "んyか"),
+    ])
+    func nasalRules(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("-", "ー"), (",", "、"), (".", "。"), ("[", "「"), ("]", "」"),
+        ("[ka],ko-.", "「か」、こー。"),
+    ])
+    func punctuation(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("0123456789", "0123456789"), ("ABCXYZ", "ABCXYZ"),
+        ("!?/@#$%^&*()_+=:;{}\\|\"'<>~`", "!?/@#$%^&*()_+=:;{}\\|\"'<>~`"),
+        ("Ka2!", "Kあ2!"), ("q", "q"), ("k1a", "k1あ"),
+    ])
+    func passthrough(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [("kza", "kざ"), ("shka", "shか"), ("kya!", "きゃ!"), ("kA", "kA")])
+    func brokenSequences(input: String, expected: String) {
+        #expect(convert(input) == expected)
+    }
+
+    @Test(arguments: [
+        ("kanya", ["k", "か", "かn", "かny", "かにゃ"]),
+        ("tcha", ["t", "tc", "っch", "っちゃ"]),
+    ])
+    func incrementalComposition(input: String, expected: [String]) {
+        #expect(input.count == expected.count)
+        var converter = RomajiConverter()
+        for (character, expected) in zip(input, expected) {
+            converter.append(character)
+            #expect(converter.markedText == expected)
+        }
+    }
+
+    @Test(arguments: [("n", "ん"), ("kan", "かん"), ("ky", "ky"), ("nn", "ん"), ("", "")])
+    func flush(input: String, expected: String) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        #expect(converter.flush() == expected)
+        #expect(converter.markedText.isEmpty)
+    }
+
+    private func convert(_ input: String) -> String {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        return converter.markedText
+    }
+}
