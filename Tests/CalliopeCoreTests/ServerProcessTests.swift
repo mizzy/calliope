@@ -107,7 +107,10 @@ struct ServerProcessTests {
             var session = InputSession()
             for character in "nihongowonyuuryokusuru" { _ = session.handle(.character(character)) }
             let effect = try #require(session.handle(.space(shift: false)).effect)
-            guard case .requestConversion(let id, let reading) = effect else { return }
+            guard case .requestConversion(let id, let reading) = effect else {
+                Issue.record("Spaceで変換要求が必要")
+                return
+            }
             #expect(reading == "にほんごをにゅうりょくする")
             let replies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 30) {
@@ -116,7 +119,8 @@ struct ServerProcessTests {
             #expect(session.markedText == reading)
             let reply = try await next(replies.stream, timeout: .seconds(30))
             #expect(try reply.get().candidates.first == "日本語を入力する")
-            let result = session.receiveConversion(id: id, result: reply)
+            let update = session.receiveConversion(id: id, result: reply)
+            let result = try #require(update)
             #expect(result.refreshMarkedText)
             #expect(session.markedText == "日本語を入力する")
             #expect(session.candidateSelection?.candidates.last == reading)

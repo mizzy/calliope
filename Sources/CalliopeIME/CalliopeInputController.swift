@@ -17,14 +17,15 @@ class CalliopeInputController: IMKInputController {
             commandLike: !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         )
         let result = session.handle(key)
-        updateClient(result, client: client)
+        updateClient(result.update, client: client)
+        if let effect = result.effect { perform(effect, client: client) }
         return result.handled
     }
 
     override func commitComposition(_ sender: Any!) {
         let result = session.commitComposition()
         guard let client = (sender as? IMKTextInput) ?? client() else { return }
-        updateClient(result, client: client)
+        updateClient(result.update, client: client)
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -38,22 +39,24 @@ class CalliopeInputController: IMKInputController {
 
     override func candidateSelected(_ candidateString: NSAttributedString!) {
         guard let candidateString, let client = client() else { return }
-        let result = session.selectCandidate(candidateString.string)
-        if result.handled { updateClient(result, client: client) }
+        if let update = session.selectCandidate(candidateString.string) {
+            updateClient(update, client: client)
+        }
     }
 
     override func candidateSelectionChanged(_ candidateString: NSAttributedString!) {
         guard let candidateString, let client = client() else { return }
-        let result = session.highlightCandidate(candidateString.string)
-        if result.handled { updateClient(result, client: client) }
+        if let update = session.highlightCandidate(candidateString.string) {
+            updateClient(update, client: client)
+        }
     }
 
-    private func updateClient(_ result: KeyResult, client: IMKTextInput, refreshCandidates: Bool = false) {
+    private func updateClient(_ update: InputUpdate, client: IMKTextInput, refreshCandidates: Bool = false) {
         let replacementRange = NSRange(location: NSNotFound, length: 0)
-        if let commit = result.commit {
+        if let commit = update.commit {
             client.insertText(commit, replacementRange: replacementRange)
         }
-        if result.refreshMarkedText {
+        if update.refreshMarkedText {
             let marked = NSAttributedString(
                 string: session.markedText,
                 attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
@@ -65,7 +68,6 @@ class CalliopeInputController: IMKInputController {
             )
         }
         updateCandidateWindow(refreshCandidates: refreshCandidates)
-        if let effect = result.effect { perform(effect, client: client) }
     }
 
     private func updateCandidateWindow(refreshCandidates: Bool) {
@@ -87,12 +89,10 @@ class CalliopeInputController: IMKInputController {
             // 2秒で読みの編集に戻す。待機中もEnterで確定でき、キー処理は応答を待たない。
             conversionServer.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 2) {
                 [weak self] (response: Result<ConversionResult, ServerError>) in
-                DispatchQueue.main.async { [weak self] in
-                    guard let self else { return }
-                    let result = self.session.receiveConversion(id: id, result: response)
-                    guard result.handled else { return }
+                guard let self else { return }
+                if let update = self.session.receiveConversion(id: id, result: response) {
                     // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
-                    self.updateClient(result, client: client, refreshCandidates: true)
+                    self.updateClient(update, client: client, refreshCandidates: true)
                 }
             }
         }

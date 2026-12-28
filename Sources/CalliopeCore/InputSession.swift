@@ -30,11 +30,20 @@ public enum InputEffect: Equatable, Sendable {
     case requestConversion(id: Int, reading: String)
 }
 
+public struct InputUpdate: Sendable {
+    public let commit: String?
+    public let refreshMarkedText: Bool
+}
+
 public struct KeyResult: Sendable {
     public let handled: Bool
     public let commit: String?
     public let refreshMarkedText: Bool
     public let effect: InputEffect?
+
+    public var update: InputUpdate {
+        InputUpdate(commit: commit, refreshMarkedText: refreshMarkedText)
+    }
 }
 
 public struct CandidateSelection: Equatable, Sendable {
@@ -43,6 +52,8 @@ public struct CandidateSelection: Equatable, Sendable {
     public var selectedCandidate: String { candidates[index] }
 
     fileprivate init?(reading: String, candidates: [String]) {
+        var seen = Set<String>()
+        let candidates = candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
         guard !candidates.isEmpty else { return nil }
         self.candidates = candidates.contains(reading) ? candidates : candidates + [reading]
     }
@@ -102,7 +113,7 @@ public struct InputSession {
                 state = .converting(reading: reading, requestID: nextRequestID)
                 effect = .requestConversion(id: nextRequestID, reading: reading)
             }
-        case (.converting, .space(shift: false)):
+        case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down):
             break
         case (.selecting(let reading, var selection), .space(shift: false)),
              (.selecting(let reading, var selection), .down):
@@ -136,10 +147,10 @@ public struct InputSession {
         return result(handled: handled, commit: commit, before: before, effect: effect)
     }
 
-    public mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> KeyResult {
+    public mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> InputUpdate? {
         // 待機中だけが要求IDを持つ。取り消しや確定のあとには照合先がない。
         guard case .converting(let reading, let requestID) = state, id == requestID else {
-            return self.result(handled: false, before: markedText)
+            return nil
         }
         let before = markedText
         switch result {
@@ -152,25 +163,25 @@ public struct InputSession {
         case .failure:
             state = .composing(RomajiConverter(composed: reading))
         }
-        return self.result(handled: true, before: before)
+        return update(before: before)
     }
 
-    public mutating func selectCandidate(_ candidate: String) -> KeyResult {
+    public mutating func selectCandidate(_ candidate: String) -> InputUpdate? {
         guard case .selecting(let reading, var selection) = state, selection.select(candidate) else {
-            return result(handled: false, before: markedText)
+            return nil
         }
         state = .selecting(reading: reading, selection: selection)
-        return handle(.enter)
+        return handle(.enter).update
     }
 
-    public mutating func highlightCandidate(_ candidate: String) -> KeyResult {
+    public mutating func highlightCandidate(_ candidate: String) -> InputUpdate? {
         guard case .selecting(let reading, var selection) = state,
               selection.selectedCandidate != candidate, selection.select(candidate) else {
-            return result(handled: false, before: markedText)
+            return nil
         }
         let before = markedText
         state = .selecting(reading: reading, selection: selection)
-        return result(handled: true, before: before)
+        return update(before: before)
     }
 
     public mutating func commitComposition() -> KeyResult {
@@ -189,11 +200,18 @@ public struct InputSession {
     }
 
     private func result(handled: Bool, commit: String? = nil, before: String, effect: InputEffect? = nil) -> KeyResult {
-        KeyResult(
+        let update = update(commit: commit, before: before)
+        return KeyResult(
             handled: handled, commit: commit,
+            refreshMarkedText: update.refreshMarkedText, effect: effect
+        )
+    }
+
+    private func update(commit: String? = nil, before: String) -> InputUpdate {
+        InputUpdate(
+            commit: commit,
             // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
-            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty),
-            effect: effect
+            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty)
         )
     }
 }
