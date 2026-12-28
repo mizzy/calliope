@@ -62,10 +62,9 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
         || request
             .get("id")
             .is_some_and(|id| !id.is_number() && !id.is_string() && !id.is_null())
-        || method != "lookup"
-            && request
-                .get("params")
-                .is_some_and(|params| !params.is_object() && !params.is_array())
+        || request
+            .get("params")
+            .is_some_and(|params| !params.is_object() && !params.is_array())
     {
         return invalid_request();
     }
@@ -188,9 +187,6 @@ mod tests {
             for params in [
                 json!({}),
                 json!([]),
-                json!(null),
-                json!(42),
-                json!("あい"),
                 json!({"reading": null}),
                 json!({"reading": 1}),
                 json!({"reading": []}),
@@ -209,6 +205,27 @@ mod tests {
                 serde_json::from_str::<Value>(&reply).unwrap()["error"]["code"],
                 -32602
             );
+        }
+    }
+
+    #[test]
+    fn non_structured_params_are_invalid_for_every_method() {
+        let dict = dictionary();
+        for dictionary in [None, Some(&dict)] {
+            for method in ["ping", "lookup", "convert"] {
+                for params in [json!(42), json!("あい"), json!(null), json!(true)] {
+                    let request =
+                        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+                    let reply: Value = serde_json::from_str(
+                        &handle_line(request.to_string().as_bytes(), dictionary).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(
+                        reply,
+                        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32600, "message": "Invalid Request"}})
+                    );
+                }
+            }
         }
     }
 

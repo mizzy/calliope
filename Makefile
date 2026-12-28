@@ -5,9 +5,6 @@ INSTALL_DIR = $(HOME)/Library/Input Methods
 LSREGISTER = /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
 MOZC_COMMIT = 83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb
 MOZC_SOURCE_DIR = .dict-src/$(MOZC_COMMIT)
-MOZC_FILES = dictionary00.txt dictionary01.txt dictionary02.txt dictionary03.txt dictionary04.txt \
-	dictionary05.txt dictionary06.txt dictionary07.txt dictionary08.txt dictionary09.txt \
-	connection_single_column.txt id.def README.txt LICENSE
 DICT = out/dict/calliope.dict
 
 .PHONY: build test dict-src bundle install uninstall clean
@@ -19,11 +16,11 @@ build:
 
 dict-src:
 	mkdir -p "$(MOZC_SOURCE_DIR)"
-	@set -e; for file in $(MOZC_FILES); do \
+	@set -e; for file in $$(awk '{print $$2}' "$(CURDIR)/dict/SHA256SUMS"); do \
 		if [ ! -f "$(MOZC_SOURCE_DIR)/$$file" ]; then \
 			if [ "$$file" = LICENSE ]; then source=LICENSE; \
 			else source=src/data/dictionary_oss/$$file; fi; \
-			curl --fail --location --silent --show-error \
+			curl --fail --location --silent --show-error --retry 3 \
 				"https://raw.githubusercontent.com/google/mozc/$(MOZC_COMMIT)/$$source" \
 				-o "$(MOZC_SOURCE_DIR)/$$file.tmp"; \
 			mv "$(MOZC_SOURCE_DIR)/$$file.tmp" "$(MOZC_SOURCE_DIR)/$$file"; \
@@ -32,7 +29,7 @@ dict-src:
 	@cd "$(MOZC_SOURCE_DIR)" || exit 1; \
 	checks=$$(shasum -a 256 -c "$(CURDIR)/dict/SHA256SUMS"); status=$$?; printf '%s\n' "$$checks"; \
 	if [ "$$status" -ne 0 ]; then \
-		for file in $(MOZC_FILES); do case "$$checks" in *"$$file: FAILED"*) rm -f -- "./$$file";; esac; done; \
+		for file in $$(awk '{print $$2}' "$(CURDIR)/dict/SHA256SUMS"); do case "$$checks" in *"$$file: FAILED"*) rm -f -- "./$$file";; esac; done; \
 		echo "Removed failed dictionary cache files; run make again."; exit 1; \
 	fi
 
@@ -43,7 +40,7 @@ $(DICT): dict-src
 
 test: $(DICT)
 	cargo build --locked
-	CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" cargo test --locked
+	CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" cargo test --locked -- --include-ignored
 	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
 
 bundle: build $(DICT)

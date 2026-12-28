@@ -101,14 +101,10 @@ fn corrupt_dictionary_logs_reason_and_exits() {
 }
 
 #[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
 fn real_dictionary_lookup_and_ping() {
-    let Some(path) = std::env::var_os("CALLIOPE_DICTIONARY_PATH") else {
-        let _ = writeln!(
-            std::io::stderr(),
-            "CALLIOPE_DICTIONARY_PATHが未設定のため実辞書テストをスキップします。make testで実行できます。"
-        );
-        return;
-    };
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let requests = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"lookup\",\"params\":{\"reading\":\"にほんご\"}}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
