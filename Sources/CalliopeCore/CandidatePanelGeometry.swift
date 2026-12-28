@@ -12,3 +12,24 @@ public func candidatePanelOrigin(lineRect: CGRect, panelSize: CGSize, visibleFra
         y: min(max(preferredY, visibleFrame.minY), maxY)
     )
 }
+
+/// 重なりが最大の画面を選ぶ。重ならなければ、矩形の中心に最も近い画面を選ぶ。
+public func candidatePanelScreenIndex(lineRect: CGRect, screenFrames: [CGRect]) -> Int? {
+    let centre = CGPoint(x: lineRect.midX, y: lineRect.midY)
+    var bestIndex: Int?
+    var bestOverlap: CGFloat = 0
+    var bestDistance = CGFloat.infinity
+    for (index, frame) in screenFrames.enumerated() {
+        let intersection = frame.intersection(lineRect)
+        let overlap = intersection.isNull ? 0 : intersection.width * intersection.height
+        let dx = max(frame.minX - centre.x, max(0, centre.x - frame.maxX))
+        let dy = max(frame.minY - centre.y, max(0, centre.y - frame.maxY))
+        let distance = dx * dx + dy * dy
+        if overlap > bestOverlap || (overlap == 0 && bestOverlap == 0 && distance < bestDistance) {
+            bestIndex = index
+            bestOverlap = overlap
+            bestDistance = distance
+        }
+    }
+    return bestIndex
+}

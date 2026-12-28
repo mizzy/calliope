@@ -13,7 +13,7 @@ guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethod
     exit(1)
 }
 
-let candidateLogger = Logger(subsystem: bundleIdentifier, category: "candidates")
+let inputLogger = Logger(subsystem: bundleIdentifier, category: "input")
 
 // IMKServerをプロセスの終了まで保持する。
 guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {

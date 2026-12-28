@@ -3,7 +3,11 @@ import CalliopeCore
 import os
 
 final class CandidatePanel: NSPanel {
-    weak var owner: AnyObject?
+    weak var owner: AnyObject? {
+        didSet {
+            if oldValue !== owner { list.clearMouseFeedback() }
+        }
+    }
     var onSelect: ((Int) -> Void)?
     private let list = CandidateListView(frame: .zero)
 
@@ -15,15 +19,12 @@ final class CandidatePanel: NSPanel {
             contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered, defer: false
         )
-        level = .popUpMenu
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         hidesOnDeactivate = false
         hasShadow = true
         isOpaque = false
         backgroundColor = .clear
-        ignoresMouseEvents = false
-        isFloatingPanel = true
-        becomesKeyOnlyIfNeeded = true
+        acceptsMouseMovedEvents = true
         worksWhenModal = true
         isReleasedWhenClosed = false
         animationBehavior = .none
@@ -39,38 +40,41 @@ final class CandidatePanel: NSPanel {
         background.addSubview(list)
         contentView = background
         list.onSelect = { [weak self] index in
-            candidateLogger.notice("event=panel action=click index=\(index, privacy: .public)")
+            inputLogger.debug("event=panel action=click index=\(index, privacy: .public)")
             guard let self, self.owner != nil else { return }
             self.onSelect?(index)
         }
     }
 
-    func show(candidates: [String], selectedIndex: Int, near rect: NSRect) {
+    func show(candidates: [String], selectedIndex: Int, near rect: NSRect, clientWindowLevel: Int) {
+        let screens = NSScreen.screens
         guard owner != nil, candidates.indices.contains(selectedIndex),
-              let screen = NSScreen.screens.first(where: { $0.frame.contains(rect.origin) })
-                ?? NSScreen.main ?? NSScreen.screens.first else { return }
+              let screenIndex = candidatePanelScreenIndex(lineRect: rect, screenFrames: screens.map(\.frame)) else { return }
+        let screen = screens[screenIndex]
         var size = list.update(candidates: candidates, selectedIndex: selectedIndex)
         size.width = min(size.width, screen.visibleFrame.width)
-        setContentSize(size)
         let origin = candidatePanelOrigin(lineRect: rect, panelSize: size, visibleFrame: screen.visibleFrame)
-        setFrameOrigin(origin)
+        let appliedLevel = max(NSWindow.Level.popUpMenu.rawValue, clientWindowLevel + 1)
+        level = NSWindow.Level(rawValue: appliedLevel)
+        setFrame(NSRect(origin: origin, size: size), display: true)
         orderFrontRegardless()
         let count = candidates.count
         let x = Double(origin.x)
         let y = Double(origin.y)
-        candidateLogger.notice("""
+        inputLogger.debug("""
             event=panel action=show count=\(count, privacy: .public) index=\(selectedIndex, privacy: .public) \
-            x=\(x, privacy: .public) y=\(y, privacy: .public)
+            x=\(x, privacy: .public) y=\(y, privacy: .public) level=\(appliedLevel, privacy: .public)
             """)
     }
 
     func hide(ifOwnedBy requester: AnyObject) {
-        guard owner === requester else { return }
+        guard owner == nil || owner === requester else { return }
         hide()
     }
 
     private func hide() {
-        candidateLogger.notice("event=panel action=hide")
+        inputLogger.debug("event=panel action=hide")
+        list.clearMouseFeedback()
         orderOut(nil)
         owner = nil
         onSelect = nil
@@ -84,12 +88,16 @@ private final class CandidateListView: NSView {
     private let textInset: CGFloat = 12
     private var candidates: [String] = []
     private var selectedIndex = 0
+    private var hoveredIndex: Int?
+    private var pressedIndex: Int?
+    private var pointerTrackingArea: NSTrackingArea?
     var onSelect: ((Int) -> Void)?
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func update(candidates: [String], selectedIndex: Int) -> NSSize {
+        if self.candidates != candidates { clearMouseFeedback() }
         self.candidates = candidates
         self.selectedIndex = selectedIndex
         needsDisplay = true
@@ -103,10 +111,16 @@ private final class CandidateListView: NSView {
         paragraph.lineBreakMode = .byTruncatingTail
         for (index, candidate) in candidates.enumerated() {
             let row = NSRect(x: 0, y: inset + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
-            let selected = index == selectedIndex
+            let pressed = index == pressedIndex && index == hoveredIndex
+            let selected = index == selectedIndex || pressed
+            let highlight = NSBezierPath(roundedRect: row.insetBy(dx: 4, dy: 1), xRadius: 3, yRadius: 3)
             if selected {
                 NSColor.selectedContentBackgroundColor.setFill()
-                NSBezierPath(roundedRect: row.insetBy(dx: 4, dy: 1), xRadius: 3, yRadius: 3).fill()
+                highlight.fill()
+            }
+            if index == hoveredIndex && !pressed {
+                NSColor.labelColor.withAlphaComponent(0.08).setFill()
+                highlight.fill()
             }
             let height = (candidate as NSString).size(withAttributes: [.font: font]).height
             let textRect = NSRect(x: textInset, y: row.minY + (rowHeight - height) / 2,
@@ -119,10 +133,67 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        let index = rowIndex(at: convert(event.locationInWindow, from: nil))
+        hoveredIndex = index
+        pressedIndex = index
+        needsDisplay = true
+        displayIfNeeded()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let releasedIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
+        let pressed = pressedIndex
+        pressedIndex = nil
+        hoveredIndex = releasedIndex
+        needsDisplay = true
+        if let index = releasedIndex, let pressed, index == pressed { onSelect?(index) }
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        mouseMoved(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        hoveredIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
+        needsDisplay = true
+    }
+
+    override func mouseDragged(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        guard point.y >= inset else { return }
+        guard bounds.contains(point) else {
+            clearMouseFeedback()
+            return
+        }
+        hoveredIndex = rowIndex(at: point)
+        needsDisplay = true
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        clearMouseFeedback()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let pointerTrackingArea { removeTrackingArea(pointerTrackingArea) }
+        let area = NSTrackingArea(
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect, .enabledDuringMouseDrag],
+            owner: self, userInfo: nil
+        )
+        addTrackingArea(area)
+        pointerTrackingArea = area
+    }
+
+    func clearMouseFeedback() {
+        hoveredIndex = nil
+        pressedIndex = nil
+        needsDisplay = true
+    }
+
+    private func rowIndex(at point: NSPoint) -> Int? {
+        guard bounds.contains(point), point.y >= inset else { return nil }
         let index = Int((point.y - inset) / rowHeight)
-        if candidates.indices.contains(index) { onSelect?(index) }
+        return candidates.indices.contains(index) ? index : nil
     }
 
     override func viewDidChangeEffectiveAppearance() {
