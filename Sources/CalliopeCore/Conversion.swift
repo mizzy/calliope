@@ -9,7 +9,7 @@ public struct ConversionParams: Encodable, Sendable {
     public let limit: Int
     public let segmentation: Segmentation
 
-    public init(reading: String, limit: Int, segmentation: Segmentation = .automatic) {
+    public init(reading: String, limit: Int, segmentation: Segmentation) {
         self.reading = reading
         self.limit = limit
         self.segmentation = segmentation

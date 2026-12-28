@@ -42,7 +42,9 @@ struct ConversionResultTests {
 
     @Test
     func conversionRequestSendsReadingAndLimit() throws {
-        let data = try JSONRPCCodec.encodeRequest(id: 1, method: "convert", params: ConversionParams(reading: "かな", limit: 10))
+        let data = try JSONRPCCodec.encodeRequest(id: 1, method: "convert", params: ConversionParams(
+            reading: "かな", limit: 10, segmentation: .automatic
+        ))
         let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let params = try #require(request["params"] as? [String: Any])
         #expect(request["method"] as? String == "convert")
@@ -51,7 +53,7 @@ struct ConversionResultTests {
         #expect(params["limit"] as? Int == 10)
         #expect(params["boundaries"] == nil)
         #expect(params["resegment_tail"] == nil)
-        #expect(ConversionParams(reading: "かな", limit: 10).segmentation == .automatic)
+        #expect(ConversionParams(reading: "かな", limit: 10, segmentation: .automatic).segmentation == .automatic)
     }
 
     @Test(arguments: [

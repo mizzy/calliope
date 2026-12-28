@@ -194,6 +194,49 @@ struct SegmentSessionTests {
         #expect(session.focusedSegmentRange == nil)
     }
 
+    @Test(arguments: [Key.escape, .backspace])
+    func selectingCancellationRestoresEntireEditableReading(key: Key) throws {
+        var session = try selecting()
+        _ = session.handle(.down)
+        _ = session.handle(.right(shift: false))
+        _ = session.handle(.down)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == "加奈屋空")
+
+        let result = session.handle(key)
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == "かないえそら")
+        #expect(session.candidateSelection == nil)
+        #expect(session.focusedSegmentRange == nil)
+
+        _ = session.handle(.backspace)
+        #expect(session.markedText == "かないえそ")
+    }
+
+    @Test(arguments: [Key.character("k"), .space(shift: true), .other])
+    func selectingCommitsAllDisplayedSegments(key: Key) throws {
+        var session = try selecting()
+        _ = session.handle(.down)
+        _ = session.handle(.right(shift: false))
+        _ = session.handle(.down)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == "加奈屋空")
+
+        let result = session.handle(key)
+        #expect(result.handled == (key != .other))
+        #expect(result.effect == nil)
+        #expect(result.update.commit == (key == .space(shift: true) ? "加奈屋空\u{3000}" : "加奈屋空"))
+        #expect(result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == (key == .character("k") ? "k" : ""))
+        #expect(session.candidateSelection == nil)
+        #expect(session.focusedSegmentRange == nil)
+    }
+
     @Test
     func malformedInitialSegmentsRestoreReadingAndAllowRetry() throws {
         for segments: [ConversionSegment] in [
