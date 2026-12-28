@@ -1,0 +1,355 @@
+use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, convert};
+use calliope_dict::Dictionary;
+use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn dictionary(words: &str, costs: &[(usize, usize, i16)]) -> Dictionary {
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "calliope-convert-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir(&dir).unwrap();
+    for index in 0..10 {
+        fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
+    }
+    fs::write(dir.join("dictionary00.txt"), words).unwrap();
+    fs::write(
+        dir.join("id.def"),
+        concat!(
+            "0 BOS/EOS,*,*,*,*,*,*\n",
+            "1 名詞,一般,*,*,*,*,*\n",
+            "2 名詞,固有名詞,*,*,*,*,*\n",
+            "3 動詞,自立,*,*,*,*,*\n",
+            "4 接頭詞,名詞接続,*,*,*,*,*\n",
+            "5 助詞,格助詞,*,*,*,*,*\n",
+            "6 記号,一般,*,*,*,*,*\n",
+        ),
+    )
+    .unwrap();
+    let mut matrix = [0_i16; 49];
+    for &(rid, lid, cost) in costs {
+        matrix[rid * 7 + lid] = cost;
+    }
+    fs::write(
+        dir.join("connection_single_column.txt"),
+        format!(
+            "7\n{}",
+            matrix
+                .iter()
+                .map(|cost| format!("{cost}\n"))
+                .collect::<String>()
+        ),
+    )
+    .unwrap();
+    let output = dir.join("test.dict");
+    calliope_dict::build(&dir, &output).unwrap();
+    let dict = Dictionary::load(output).unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    dict
+}
+
+fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: usize) -> Conversion {
+    convert(
+        dict,
+        &ConversionRequest::new(reading, boundaries, limit).unwrap(),
+    )
+}
+
+#[test]
+fn connection_cost_can_outweigh_word_cost() {
+    let dict = dictionary(
+        "あ\t1\t2\t0\t甲\nあ\t3\t3\t20\t乙\nい\t5\t5\t0\t伊\nあい\t1\t1\t1\t丙\n",
+        &[(2, 5, 100), (3, 5, -40)],
+    );
+    assert_eq!(
+        run(&dict, "あい", None, 3).candidates,
+        ["乙伊", "丙", "甲伊"]
+    );
+}
+
+#[test]
+fn bos_and_eos_both_contribute_in_the_correct_direction() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\t甲\nあ\t2\t2\t5\t乙\n",
+        &[(0, 1, 20), (2, 0, -20)],
+    );
+    assert_eq!(run(&dict, "あ", None, 2).candidates, ["乙", "甲"]);
+}
+
+#[test]
+fn nbest_is_ordered_and_deduplicates_entries_and_segmentations() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\t甲\nい\t1\t1\t0\t乙\nあい\t1\t1\t0\t甲乙\nあい\t2\t2\t1\t甲乙\nあい\t1\t1\t2\t丙\nあい\t1\t1\t3\t丁\n",
+        &[],
+    );
+    assert_eq!(run(&dict, "あい", None, 3).candidates, ["甲乙", "丙", "丁"]);
+    let first = run(&dict, "あい", None, 100);
+    for _ in 0..3 {
+        assert_eq!(run(&dict, "あい", None, 100), first);
+    }
+    let unique: std::collections::HashSet<_> = first.candidates.iter().collect();
+    assert_eq!(unique.len(), first.candidates.len());
+}
+
+#[test]
+fn ties_are_stable_and_keep_dictionary_input_order() {
+    let dict = dictionary("あ\t1\t1\t1\t乙\nあ\t1\t1\t1\t甲\n", &[]);
+    assert_eq!(run(&dict, "あ", None, 2).candidates, ["乙", "甲"]);
+}
+
+#[test]
+fn unknown_scalars_pass_through_even_next_to_dictionary_words() {
+    let dict = dictionary("あい\t1\t1\t0\t愛\n", &[]);
+    assert_eq!(run(&dict, "あいう😀", None, 1).candidates, ["愛う😀"]);
+    assert_eq!(run(&dict, "😀う", None, 10).candidates, ["😀う"]);
+    let empty_dict = dictionary("", &[]);
+    assert_eq!(run(&empty_dict, "あいう", None, 10).candidates, ["あいう"]);
+}
+
+#[test]
+fn empty_reading_has_neither_candidates_nor_segments() {
+    let dict = dictionary("", &[]);
+    let result = run(&dict, "", Some(&[]), 10);
+    assert!(result.candidates.is_empty());
+    assert!(result.segments.is_empty());
+}
+
+#[test]
+fn forced_scalar_boundaries_exclude_crossing_words_and_split_exactly() {
+    let dict = dictionary(
+        "あ😀い\t1\t1\t-100\t全部\nあ😀\t1\t1\t0\t前半\nあ\t1\t1\t1\t亜\n😀\t1\t1\t1\t絵\nい\t1\t1\t1\t伊\n",
+        &[],
+    );
+    assert_eq!(run(&dict, "あ😀い", None, 1).candidates, ["全部"]);
+    let forced = run(&dict, "あ😀い", Some(&[1]), 10);
+    assert_eq!(forced.candidates[0], "亜絵伊");
+    assert!(
+        !forced
+            .candidates
+            .iter()
+            .any(|surface| surface.contains("全部") || surface.contains("前半"))
+    );
+    assert_eq!(
+        forced
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["あ", "😀い"]
+    );
+    assert_eq!(run(&dict, "あ😀い", Some(&[]), 10).segments.len(), 1);
+    assert_eq!(run(&dict, "あ😀い", Some(&[1, 2]), 10).segments.len(), 3);
+}
+
+#[test]
+fn fallback_is_available_where_forced_boundaries_remove_all_real_words() {
+    let dict = dictionary("あい\t1\t1\t-100\t愛\n", &[]);
+    let result = run(&dict, "あい", Some(&[1]), 10);
+    assert_eq!(result.candidates, ["あい"]);
+    assert_eq!(result.segments.len(), 2);
+}
+
+#[test]
+fn bunsetsu_attaches_prefixes_compound_nouns_and_particles() {
+    let dict = dictionary(
+        "お\t4\t4\t0\tお\nにほん\t2\t2\t0\t日本\nご\t1\t1\t0\t語\nを\t5\t5\t0\tを\nよむ\t3\t3\t0\t読む\n。\t6\t6\t0\t。\n",
+        &[],
+    );
+    let result = run(&dict, "おにほんごをよむ。", None, 10);
+    assert_eq!(result.candidates[0], "お日本語を読む。");
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| (segment.reading.as_str(), segment.candidates[0].as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("おにほんごを", "お日本語を"),
+            ("よむ", "読む"),
+            ("。", "。"),
+        ]
+    );
+}
+
+#[test]
+fn bunsetsu_rule_handles_all_class_transitions() {
+    for (ids, expected) in [
+        (vec![1, 2, 1], vec!["あいう"]),
+        (vec![1, 3, 1], vec!["あ", "い", "う"]),
+        (vec![3, 3, 5], vec!["あ", "いう"]),
+        (vec![1, 4, 3], vec!["あ", "いう"]),
+        (vec![4, 6, 1], vec!["あい", "う"]),
+        (vec![5, 1, 6], vec!["あ", "い", "う"]),
+    ] {
+        let words = "あいう"
+            .chars()
+            .zip(ids)
+            .map(|(ch, id)| format!("{ch}\t{id}\t{id}\t0\t{ch}\n"))
+            .collect::<String>();
+        let result = run(&dictionary(&words, &[]), "あいう", None, 10);
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn segment_candidates_keep_whole_path_first_and_reserve_reading_fallback() {
+    let dict = dictionary(
+        "あ\t1\t1\t10\t甲\nあ\t2\t2\t0\t乙\nい\t3\t3\t0\t伊\n",
+        &[(1, 3, -100)],
+    );
+    let result = run(&dict, "あい", None, 3);
+    assert_eq!(result.candidates[0], "甲伊");
+    assert_eq!(result.segments[0].candidates, ["甲", "乙", "あ"]);
+    assert_eq!(
+        run(&dict, "あい", None, 2).segments[0].candidates,
+        ["甲", "あ"]
+    );
+    let single = run(&dict, "あい", None, 1);
+    assert_eq!(single.candidates, ["甲伊"]);
+    assert_eq!(single.segments[0].candidates, ["甲"]);
+    assert_eq!(single.segments[1].candidates, ["伊"]);
+}
+
+#[test]
+fn segment_reading_keeps_its_nbest_rank_when_already_within_limit() {
+    let dict = dictionary("あ\t1\t1\t0\tあ\nあ\t1\t1\t1\t亜\nあ\t1\t1\t2\t阿\n", &[]);
+    assert_eq!(run(&dict, "あ", None, 1).segments[0].candidates, ["あ"]);
+    assert_eq!(
+        run(&dict, "あ", None, 2).segments[0].candidates,
+        ["あ", "亜"]
+    );
+
+    let dict = dictionary(
+        "あ\t1\t1\t10\t甲\nあ\t2\t2\t0\tあ\nあ\t2\t2\t1\t乙\nい\t3\t3\t0\t伊\n",
+        &[(1, 3, -100)],
+    );
+    assert_eq!(
+        run(&dict, "あい", None, 3).segments[0].candidates,
+        ["甲", "あ", "乙"]
+    );
+}
+
+#[test]
+fn invalid_boundaries_and_limits_are_rejected_once_at_construction() {
+    for boundaries in [&[0][..], &[3], &[4], &[2, 1], &[1, 1], &[usize::MAX]] {
+        assert!(ConversionRequest::new("あ😀い", Some(boundaries), 10).is_err());
+    }
+    assert!(ConversionRequest::new("", Some(&[1]), 10).is_err());
+    for limit in [0, 101, usize::MAX] {
+        assert!(ConversionRequest::new("あ", None, limit).is_err());
+    }
+    assert!(ConversionRequest::new(&"あ".repeat(MAX_READING_SCALARS + 1), None, 10).is_err());
+    assert!(ConversionRequest::new(&"😀".repeat(MAX_READING_SCALARS), None, 100).is_ok());
+}
+
+#[test]
+fn duplicate_paths_do_not_require_exponential_enumeration() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\tあ\nあ\t1\t1\t0\tあ\nああ\t1\t1\t0\tああ\nあああ\t1\t1\t0\tあああ\n",
+        &[],
+    );
+    let reading = "あ".repeat(MAX_READING_SCALARS);
+    assert_eq!(run(&dict, &reading, None, 100).candidates, [reading]);
+}
+
+#[test]
+fn nbest_costs_match_exhaustive_enumeration_with_negative_edges() {
+    use std::collections::BTreeMap;
+    // 短い入力の全経路を独立に列挙し、表記ごとの最安コストとN-bestの順位を照合する。
+    let words = [
+        ("あ", "甲", 1, 2, -7),
+        ("あ", "あ", 2, 3, 9),
+        ("い", "乙", 3, 1, -3),
+        ("い", "乙", 1, 2, 5),
+        ("う", "丙", 2, 1, 11),
+        ("う", "う", 1, 3, -5),
+        ("え", "丁", 3, 2, 2),
+        ("あい", "甲乙", 1, 3, 6),
+        ("いう", "中", 2, 3, -9),
+        ("うえ", "丙丁", 3, 1, -1),
+        ("あいう", "前半", 1, 2, 3),
+        ("あいうえ", "全体", 2, 3, 15),
+    ];
+    let source = words
+        .iter()
+        .map(|(reading, surface, lid, rid, cost)| {
+            format!("{reading}\t{lid}\t{rid}\t{cost}\t{surface}\n")
+        })
+        .collect::<String>();
+    for seed in 0..4 {
+        let costs: Vec<_> = (0..7)
+            .flat_map(|rid| {
+                (0..7).map(move |lid| {
+                    (
+                        rid,
+                        lid,
+                        ((rid * 17 + lid * 13 + seed * 7) % 31) as i16 - 15,
+                    )
+                })
+            })
+            .collect();
+        let dict = dictionary(&source, &costs);
+        for boundaries in [None, Some(&[1, 3][..])] {
+            // 状態は読みの文字位置、直前のrid、表記、そこまでのコスト。
+            let mut stack = vec![(0, 0, String::new(), 0_i64)];
+            let mut all = BTreeMap::<String, i64>::new();
+            while let Some((position, previous, surface, cost)) = stack.pop() {
+                if position == 4 {
+                    let cost = cost + i64::from(dict.connection_cost(previous, 0).unwrap());
+                    all.entry(surface)
+                        .and_modify(|best| *best = (*best).min(cost))
+                        .or_insert(cost);
+                    continue;
+                }
+                let remaining = &"あいうえ"[position * 3..];
+                for &(reading, next_surface, lid, rid, word_cost) in &words {
+                    let end = position + reading.chars().count();
+                    if remaining.starts_with(reading)
+                        && !boundaries
+                            .is_some_and(|cuts| cuts.iter().any(|&cut| position < cut && cut < end))
+                    {
+                        stack.push((
+                            end,
+                            rid,
+                            format!("{surface}{next_surface}"),
+                            cost + i64::from(word_cost)
+                                + i64::from(dict.connection_cost(previous, lid).unwrap()),
+                        ));
+                    }
+                }
+                let next = remaining.chars().next().unwrap();
+                stack.push((
+                    position + 1,
+                    1,
+                    format!("{surface}{next}"),
+                    cost + calliope_convert::UNKNOWN_WORD_COST
+                        + i64::from(dict.connection_cost(previous, 1).unwrap()),
+                ));
+            }
+            let mut ranked: Vec<_> = all.values().copied().collect();
+            ranked.sort();
+            for limit in [1, 2, 3, 10, 100] {
+                let result = run(&dict, "あいうえ", boundaries, limit);
+                let actual: Vec<_> = result
+                    .candidates
+                    .iter()
+                    .map(|surface| all[surface])
+                    .collect();
+                assert_eq!(
+                    actual,
+                    ranked[..ranked.len().min(limit)],
+                    "seed={seed}, boundaries={boundaries:?}, limit={limit}"
+                );
+            }
+        }
+    }
+}

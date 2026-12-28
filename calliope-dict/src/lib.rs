@@ -1,9 +1,12 @@
-//! 形式v1（整数はすべてリトルエンディアン、パディングなし）。
+//! 形式v2（整数はすべてリトルエンディアン、パディングなし）。
 //! ヘッダー36バイト:magic[8]="CLPEDICT"、version:u32、読み数:u32、候補数:u32、
 //! 読み文字列のバイト数:u32、表記文字列のバイト数:u32、品詞数N:u32、最長読みバイト数:u32。
 //! 続いて読み索引[読み数]（16バイト:読みoffset/len、候補first/countを各u32）、
 //! 候補[候補数]（14バイト:表記offset/len:u32、lid/rid:u16、cost:i16）、
-//! 読みUTF-8、表記UTF-8、接続コスト[N*N]:i16の順。
+//! 読みUTF-8、表記UTF-8、接続コスト[N*N]:i16、品詞分類[N]:u8の順。
+//! 品詞分類は0=BOS/EOS、1=語彙指定のない一般名詞、2=その他の自立名詞、3=名詞以外の自立語、
+//! 4=接頭詞、5=付属語、6=記号。1は「名詞,一般,*,*,*,*,*」だけを表し、必ず1件とする。
+//! この一意な品詞IDを未知語に使う。
 //! offsetは各文字列領域の先頭からのバイト数。読みは昇順で一度だけ格納し、
 //! 候補は読みごとにまとめ、各領域を隙間なく覆う。同じ読みの候補は入力順を保つ。
 //! 接続行列はMozcのsrc/data_manager/gen_connection_data.pyのParseConnectionFileに従う。
@@ -20,7 +23,7 @@ const HEADER_SIZE: usize = 36;
 const READING_SIZE: usize = 16;
 const ENTRY_SIZE: usize = 14;
 const MAGIC: &[u8; 8] = b"CLPEDICT";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 #[derive(Debug)]
 pub struct DictError(String);
@@ -51,6 +54,37 @@ pub struct Entry<'a> {
     pub cost: i16,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PosClass {
+    BosEos = 0,
+    GeneralNoun = 1,
+    ContentNoun = 2,
+    ContentOther = 3,
+    Prefix = 4,
+    Functional = 5,
+    Symbol = 6,
+}
+
+impl PosClass {
+    fn from_byte(byte: u8) -> Result<Self, DictError> {
+        match byte {
+            0 => Ok(Self::BosEos),
+            1 => Ok(Self::GeneralNoun),
+            2 => Ok(Self::ContentNoun),
+            3 => Ok(Self::ContentOther),
+            4 => Ok(Self::Prefix),
+            5 => Ok(Self::Functional),
+            6 => Ok(Self::Symbol),
+            _ => Err(invalid("Invalid POS class")),
+        }
+    }
+
+    pub fn is_noun(self) -> bool {
+        matches!(self, Self::GeneralNoun | Self::ContentNoun)
+    }
+}
+
 struct ReadingRecord {
     offset: u32,
     len: u32,
@@ -72,6 +106,8 @@ pub struct Dictionary {
     reading_text: String,
     surface_text: String,
     connections: Vec<i16>,
+    pos_classes: Vec<PosClass>,
+    general_noun_id: u16,
     dimension: usize,
     max_reading_bytes: usize,
 }
@@ -107,6 +143,7 @@ impl Dictionary {
             (reading_bytes, 1),
             (surface_bytes, 1),
             (matrix_count, 2),
+            (dimension, 1),
         ]
         .into_iter()
         .try_fold(HEADER_SIZE, |total, (count, size)| {
@@ -144,12 +181,20 @@ impl Dictionary {
         let connections = (0..matrix_count)
             .map(|_| reader.i16())
             .collect::<Result<Vec<_>, _>>()?;
+        let pos_classes = reader
+            .take(dimension)?
+            .iter()
+            .map(|&byte| PosClass::from_byte(byte))
+            .collect::<Result<Vec<_>, _>>()?;
+        let general_noun_id = validate_pos_classes(&pos_classes)?;
         let dict = Self {
             readings,
             entries,
             reading_text,
             surface_text,
             connections,
+            pos_classes,
+            general_noun_id,
             dimension,
             max_reading_bytes,
         };
@@ -239,6 +284,97 @@ impl Dictionary {
         }
         Ok(self.connections[right * self.dimension + left])
     }
+
+    pub fn pos_class(&self, id: u16) -> Result<PosClass, DictError> {
+        self.pos_classes
+            .get(usize::from(id))
+            .copied()
+            .ok_or_else(|| invalid("POS id is outside the class table"))
+    }
+
+    /// 「名詞,一般,*,*,*,*,*」の一意なID。build/load時に1件だけであることを検証する。
+    pub fn general_noun_id(&self) -> u16 {
+        self.general_noun_id
+    }
+}
+
+fn validate_pos_classes(classes: &[PosClass]) -> Result<u16, DictError> {
+    if classes.first() != Some(&PosClass::BosEos) || classes[1..].contains(&PosClass::BosEos) {
+        return Err(invalid("BOS/EOS must be POS id 0 only"));
+    }
+    let mut ids = classes
+        .iter()
+        .enumerate()
+        .filter_map(|(id, &class)| (class == PosClass::GeneralNoun).then_some(id as u16));
+    let id = ids
+        .next()
+        .ok_or_else(|| invalid("Missing unlexicalised general noun POS id"))?;
+    if ids.next().is_some() {
+        return Err(invalid("Duplicate unlexicalised general noun POS id"));
+    }
+    Ok(id)
+}
+
+fn read_pos_classes(source_dir: &Path, dimension: usize) -> Result<Vec<PosClass>, DictError> {
+    let path = source_dir.join("id.def");
+    let mut classes = vec![None; dimension];
+    let mut last_line = 0;
+    for_each_line(&path, |line, text| {
+        last_line = line;
+        let fields: Vec<_> = text.split_whitespace().collect();
+        if fields.len() != 2 {
+            return Err(source_error(&path, line, "Expected POS id and category"));
+        }
+        let id = parse_field::<usize>(fields[0], &path, line, "POS id")?;
+        if id >= dimension || classes[id].is_some() {
+            return Err(source_error(
+                &path,
+                line,
+                "Out-of-range or duplicate POS id",
+            ));
+        }
+        // 末尾は語彙欄で、Mozcの読点には引用符付きカンマも現れる。
+        let category: Vec<_> = fields[1].splitn(7, ',').collect();
+        if category.len() != 7 || category.iter().any(|field| field.is_empty()) {
+            return Err(source_error(&path, line, "Expected 7 POS category fields"));
+        }
+        let class = match (category[0], category[1]) {
+            ("BOS/EOS", "*") => PosClass::BosEos,
+            ("名詞", "接尾" | "非自立")
+            | ("動詞" | "形容詞", "接尾" | "非自立")
+            | ("助詞" | "助動詞", _) => PosClass::Functional,
+            ("名詞", "一般") if fields[1] == "名詞,一般,*,*,*,*,*" => PosClass::GeneralNoun,
+            ("名詞", _) => PosClass::ContentNoun,
+            ("動詞" | "形容詞", "自立")
+            | ("副詞" | "連体詞" | "接続詞" | "感動詞" | "フィラー" | "その他", _) => {
+                PosClass::ContentOther
+            }
+            ("接頭詞", _) => PosClass::Prefix,
+            ("記号", _) => PosClass::Symbol,
+            _ => return Err(source_error(&path, line, "Unclassified POS category")),
+        };
+        if (id == 0) != (class == PosClass::BosEos) {
+            return Err(source_error(&path, line, "BOS/EOS must be POS id 0 only"));
+        }
+        if class == PosClass::GeneralNoun && classes.contains(&Some(PosClass::GeneralNoun)) {
+            return Err(source_error(
+                &path,
+                line,
+                "Duplicate unlexicalised general noun POS id",
+            ));
+        }
+        classes[id] = Some(class);
+        Ok(())
+    })?;
+    let classes = classes
+        .into_iter()
+        .enumerate()
+        .map(|(id, class)| {
+            class.ok_or_else(|| source_error(&path, last_line + 1, format!("Missing POS id {id}")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_pos_classes(&classes).map_err(|error| source_error(&path, last_line + 1, error))?;
+    Ok(classes)
 }
 
 fn checked_text(text: &str, offset: u32, len: u32) -> Result<&str, DictError> {
@@ -321,6 +457,8 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
             "Missing connection costs or dimension",
         ));
     }
+    let pos_classes = read_pos_classes(source_dir, dimension)?;
+    let general_noun_id = validate_pos_classes(&pos_classes)?;
 
     let mut grouped = BTreeMap::<String, Vec<(String, u16, u16, i16)>>::new();
     let mut skipped = 0;
@@ -368,6 +506,8 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
         reading_text: String::new(),
         surface_text: String::new(),
         connections,
+        pos_classes,
+        general_noun_id,
         dimension,
         max_reading_bytes: 0,
     };
@@ -422,6 +562,9 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
         output.write_all(dict.surface_text.as_bytes())?;
         for cost in &dict.connections {
             output.write_all(&cost.to_le_bytes())?;
+        }
+        for class in &dict.pos_classes {
+            output.write_all(&[*class as u8])?;
         }
         output.flush()?;
         Ok(())
