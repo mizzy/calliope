@@ -6,7 +6,8 @@ signal(SIGPIPE, SIG_IGN)
 
 guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String,
       let bundleIdentifier = Bundle.main.bundleIdentifier,
-      let executableURL = Bundle.main.executableURL else {
+      let executableURL = Bundle.main.executableURL,
+      let resourceURL = Bundle.main.resourceURL else {
     NSLog("Calliope: missing input method bundle metadata.")
     exit(1)
 }
@@ -19,6 +20,7 @@ guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdent
 
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),
+    arguments: [resourceURL.appendingPathComponent("dict/calliope.dict").path],
     log: { NSLog("%@", $0) }
 )
 conversionServer.start {

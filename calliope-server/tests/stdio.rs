@@ -1,29 +1,123 @@
 use serde_json::{Value, json};
 use std::io::Write;
-use std::process::{Command, Stdio};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
-#[test]
-fn invalid_utf8_does_not_stop_server() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_calliope-server"))
+fn exchange(dictionary: Option<&Path>, requests: &[u8]) -> Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_calliope-server"));
+    if let Some(path) = dictionary {
+        command.arg(path);
+    }
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    input
-        .write_all(b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
-        .unwrap();
+    input.write_all(requests).unwrap();
     drop(input);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
-    let replies: Vec<Value> = String::from_utf8(output.stdout)
+    output
+}
+
+fn replies(output: &Output) -> Vec<Value> {
+    std::str::from_utf8(&output.stdout)
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+        .collect()
+}
+
+#[test]
+fn invalid_utf8_does_not_stop_server() {
+    let output = exchange(
+        None,
+        b"\xff\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n",
+    );
+    let replies = replies(&output);
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0]["id"], Value::Null);
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+}
+
+#[test]
+fn missing_dictionary_argument_logs_reason_and_keeps_serving() {
+    let requests = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"lookup\",\"params\":{\"reading\":\"あい\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
+    );
+    let output = exchange(None, requests.as_bytes());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["error"]["code"], -32000);
+    assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Dictionary path was not provided")
+    );
+}
+
+#[test]
+fn missing_dictionary_file_logs_path_and_exits() {
+    let path = std::env::temp_dir().join(format!("calliope-missing-{}.dict", std::process::id()));
+    let output = Command::new(env!("CARGO_BIN_EXE_calliope-server"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains(path.to_str().unwrap())
+    );
+}
+
+#[test]
+fn corrupt_dictionary_logs_reason_and_exits() {
+    let path = std::env::temp_dir().join(format!("calliope-corrupt-{}.dict", std::process::id()));
+    std::fs::write(&path, b"invalid dictionary").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_calliope-server"))
+        .arg(&path)
+        .output()
+        .unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("Invalid dictionary magic")
+    );
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_lookup_and_ping() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let requests = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"lookup\",\"params\":{\"reading\":\"にほんご\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
+    );
+    let output = exchange(Some(Path::new(&path)), requests.as_bytes());
+    assert!(
+        output.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 2);
+    assert!(
+        replies[0]["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["surface"] == "日本語")
+    );
+    assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
 }

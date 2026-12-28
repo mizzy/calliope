@@ -46,6 +46,12 @@ make uninstall  # 取り除く
 
 2回目からの`make install`は、動いているプロセスを止めます。次に入力欄にフォーカスしたときに、macOSが新しいビルドを起動します。切り替わらないときは、ログアウトとログインをしてください。
 
+## 辞書
+
+[Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を使い、コミット`83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`に固定しています。初回の`make test`と`make bundle`では約100MBをダウンロードし、SHA-256を検証してからバイナリ辞書に変換します。Google日本語入力の辞書ではありません。
+
+MozcのライセンスはBSD 3-clauseです。IPAdic/NAIST、ICOT、沖縄辞書の利用条件も含め、原文の`LICENSE`と`README.txt`をアプリの`Contents/Resources/licenses/mozc/`に同梱します。サーバーは辞書を読み込み、`lookup`で読みから項目を引けます。IMEからは、まだ使っていません。
+
 ## リリースの出し方
 
 `Info.plist`の版を上げてマージし、それと同じ版のタグ`vX.Y.Z`をpushします。Releaseワークフローがビルドとad-hoc署名を行い、`Calliope.zip`とそのSHA-256を公開します。リリースを公開するのは、このワークフローだけです。
