@@ -27,10 +27,12 @@ dict-src:
 		fi; \
 	done
 	@cd "$(MOZC_SOURCE_DIR)" || exit 1; \
-	checks=$$(shasum -a 256 -c "$(CURDIR)/dict/SHA256SUMS"); status=$$?; printf '%s\n' "$$checks"; \
+	checks=$$(shasum -a 256 -c --strict "$(CURDIR)/dict/SHA256SUMS"); status=$$?; printf '%s\n' "$$checks"; \
 	if [ "$$status" -ne 0 ]; then \
-		for file in $$(awk '{print $$2}' "$(CURDIR)/dict/SHA256SUMS"); do case "$$checks" in *"$$file: FAILED"*) rm -f -- "./$$file";; esac; done; \
-		echo "Removed failed dictionary cache files; run make again."; exit 1; \
+		removed=0; for file in $$(awk '{print $$2}' "$(CURDIR)/dict/SHA256SUMS"); do \
+			case "$$checks" in *"$$file: FAILED"*) if [ -e "./$$file" ] && rm -f -- "./$$file"; then removed=1; fi;; esac; \
+		done; \
+		if [ "$$removed" -eq 1 ]; then echo "Removed failed dictionary cache files; run make again."; fi; exit 1; \
 	fi
 
 # 毎回検証して変換する。ダウンロード済みの原本はcleanでも残す。

@@ -43,22 +43,17 @@ fn invalid_utf8_does_not_stop_server() {
     assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
 }
 
-fn assert_dictionary_unavailable(path: Option<&Path>) -> Output {
+#[test]
+fn missing_dictionary_argument_logs_reason_and_keeps_serving() {
     let requests = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"lookup\",\"params\":{\"reading\":\"あい\"}}\n",
         "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
     );
-    let output = exchange(path, requests.as_bytes());
+    let output = exchange(None, requests.as_bytes());
     let replies = replies(&output);
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0]["error"]["code"], -32000);
     assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
-    output
-}
-
-#[test]
-fn missing_dictionary_argument_logs_reason_and_keeps_serving() {
-    let output = assert_dictionary_unavailable(None);
     assert!(
         String::from_utf8(output.stderr)
             .unwrap()
