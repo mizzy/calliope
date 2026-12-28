@@ -157,6 +157,33 @@ struct RomajiConverterTests {
         ("n'", ["n", "ん"]),
         ("nn'", ["n", "ん", "ん＇"]),
         ("n''", ["n", "ん", "ん＇"]),
+        ("kza", ["k", "kz", "kざ"]),
+        ("kstu", ["k", "ks", "kst", "ksつ"]),
+        ("xka", ["x", "xk", "ゕ"]),
+        ("shka", ["s", "sh", "shk", "shか"]),
+        ("kya!", ["k", "ky", "きゃ", "きゃ！"]),
+        ("kA", ["k", "kA"]),
+        ("Ka2!", ["K", "Kあ", "Kあ2", "Kあ2！"]),
+        ("k1a", ["k", "k1", "k1あ"]),
+        ("q", ["q"]),
+        ("qa", ["q", "qあ"]),
+        ("nn", ["n", "ん"]),
+        ("n'a", ["n", "ん", "んあ"]),
+        ("tchi", ["t", "tc", "っch", "っち"]),
+        ("kka", ["k", "っk", "っか"]),
+        ("konnnichiha", [
+            "k", "こ", "こn", "こん", "こんn", "こんに", "こんにc", "こんにch",
+            "こんにち", "こんにちh", "こんにちは",
+        ]),
+        ("konnnichiha,kza!", [
+            "k", "こ", "こn", "こん", "こんn", "こんに", "こんにc", "こんにch",
+            "こんにち", "こんにちh", "こんにちは", "こんにちは、", "こんにちは、k",
+            "こんにちは、kz", "こんにちは、kざ", "こんにちは、kざ！",
+        ]),
+        ("shkakstuxka.", [
+            "s", "sh", "shk", "shか", "shかk", "shかks", "shかkst", "shかksつ",
+            "shかksつx", "shかksつxk", "shかksつゕ", "shかksつゕ。",
+        ]),
     ])
     func incrementalComposition(input: String, expected: [String]) {
         #expect(input.count == expected.count)
@@ -168,6 +195,12 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
+        ("shy", "shy", "sh", "a", "しゃ"),
+        ("chy", "chy", "ch", "o", "ちょ"),
+        ("tsy", "tsy", "ts", "u", "つ"),
+        ("xty", "xty", "xt", "u", "っ"),
+        ("thy", "thy", "th", "a", "てゃ"),
+        ("dhy", "dhy", "dh", "o", "でょ"),
         ("chokp", "ちょkp", "ちょk", "u", "ちょく"),
         ("kyp", "kyp", "ky", "o", "きょ"),
         ("kkp", "っkp", "っk", "a", "っか"),
@@ -210,6 +243,10 @@ struct RomajiConverterTests {
         ("xts", "u", "っ"),
         ("kst", "u", "ksつ"),
         ("tc", "hi", "っち"),
+        ("んy", "a", "んや"),
+        ("kaKk", "a", "kaKか"),
+        ("ka1k", "a", "ka1か"),
+        ("kaék", "a", "kaéか"),
     ])
     func restoredTrailingRomajiResumesComposition(reading: String, continuation: String, expected: String) {
         var converter = RomajiConverter(composed: reading)

@@ -3,10 +3,6 @@ struct RomajiConverter {
     private var pending = ""
     private static let consonants = Set("bcdfghjklmnpqrstvwxyz")
     private static let sokuonCluster = "tch"
-    private static let maxPrefixLength = max(
-        RomajiTable.prefixes.map(\.count).max() ?? 0,
-        sokuonCluster.count - 1
-    )
 
     var markedText: String { composed + pending }
 
@@ -15,14 +11,19 @@ struct RomajiConverter {
     }
 
     mutating func append(_ character: Character) {
-        // 未確定の末尾に残った最長のローマ字接頭辞を、次の入力につなげる。
-        if pending.isEmpty, let prefix = composed.indices
-            .suffix(Self.maxPrefixLength)
-            .map({ String(composed[$0...]) })
-            .first(where: Self.isIncompleteRomaji) {
-            composed.removeLast(prefix.count)
-            pending = prefix
+        // 見えている末尾の英小文字を pending とつなぎ、1文字ずつ変換し直す。
+        let trailingRomaji = composed.reversed()
+            .prefix { $0.isASCII && $0.isLowercase }
+            .reversed()
+        let input = String(trailingRomaji) + pending + String(character)
+        composed.removeLast(trailingRomaji.count)
+        pending = ""
+        for character in input {
+            appendToPending(character)
         }
+    }
+
+    private mutating func appendToPending(_ character: Character) {
         pending.append(character)
         while let first = pending.first {
             if let kana = RomajiTable.kana[pending] {
