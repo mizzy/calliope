@@ -291,16 +291,18 @@ impl PartialOrd for SearchPath {
 
 fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
     // ponytail: Mozcのsegmenter.defによる規則表は同梱しないため、複合名詞・接頭詞・サ変名詞／サ変接尾辞＋するだけを例外にする粗い文節分割。
-    matches!(
-        current,
+    let starts = match current {
         PosClass::GeneralNoun
-            | PosClass::ContentNoun
-            | PosClass::SahenNoun
-            | PosClass::ContentOther
-            | PosClass::SuruVerb
-            | PosClass::Prefix
-            | PosClass::Symbol
-    ) && previous != PosClass::Prefix
+        | PosClass::ContentNoun
+        | PosClass::SahenNoun
+        | PosClass::ContentOther
+        | PosClass::SuruVerb
+        | PosClass::Prefix
+        | PosClass::Symbol => true,
+        PosClass::BosEos | PosClass::Functional | PosClass::SahenSuffix => false,
+    };
+    starts
+        && previous != PosClass::Prefix
         && !(previous.is_noun() && current.is_noun())
         && !(matches!(previous, PosClass::SahenNoun | PosClass::SahenSuffix)
             && current == PosClass::SuruVerb)

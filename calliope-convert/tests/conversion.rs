@@ -128,6 +128,22 @@ fn forced_scalar_boundaries_exclude_crossing_words_and_split_exactly() {
     assert_eq!(run(&dict, "あ😀い", None, 1).candidates, ["全部"]);
     let forced = run(&dict, "あ😀い", Some(&[1]), 10);
     assert_eq!(forced.candidates[0], "亜絵伊");
+    assert_eq!(
+        forced
+            .segments
+            .iter()
+            .map(|segment| segment.candidates[0].as_str())
+            .collect::<String>(),
+        forced.candidates[0]
+    );
+    assert_eq!(
+        forced
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<String>(),
+        "あ😀い"
+    );
     assert!(
         !forced
             .candidates
@@ -454,6 +470,24 @@ fn nbest_costs_match_exhaustive_enumeration_with_negative_edges() {
             ranked.sort();
             for limit in [1, 2, 3, 10, 100] {
                 let result = run(&dict, "あいうえ", boundaries, limit);
+                assert_eq!(
+                    result
+                        .segments
+                        .iter()
+                        .map(|segment| segment.candidates[0].as_str())
+                        .collect::<String>(),
+                    result.candidates[0],
+                    "seed={seed}, boundaries={boundaries:?}, limit={limit}"
+                );
+                assert_eq!(
+                    result
+                        .segments
+                        .iter()
+                        .map(|segment| segment.reading.as_str())
+                        .collect::<String>(),
+                    "あいうえ",
+                    "seed={seed}, boundaries={boundaries:?}, limit={limit}"
+                );
                 let actual: Vec<_> = result
                     .candidates
                     .iter()
