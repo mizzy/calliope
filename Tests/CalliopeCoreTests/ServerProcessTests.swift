@@ -124,7 +124,7 @@ struct ServerProcessTests {
             #expect(result.refreshMarkedText)
             #expect(session.markedText == "日本語を入力する")
             #expect(session.candidateSelection?.candidates.last == reading)
-            #expect(session.handle(.enter).commit == "日本語を入力する")
+            #expect(session.handle(.enter).update.commit == "日本語を入力する")
         }
     }
 

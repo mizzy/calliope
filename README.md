@@ -10,7 +10,7 @@ macOS用の日本語入力メソッド（IME）です。自作のLLM推論エン
 - ひらがなの入力中は、Enterで確定、Backspaceで1つ削除、Escapeで取り消し
 - Shift+Spaceで全角スペース（U+3000）を入れる。未確定の文字があれば、確定してから入れる
 - Spaceは、未確定の文字があればかな漢字変換し、なければ半角スペースを入れる
-- カーソルの近くに変換候補を出す。Spaceか↓で次の候補、↑で前の候補に移り、Enterかマウスで確定する。EscapeかBackspaceでひらがなに戻る
+- カーソルの近くに変換候補を出す。Spaceか↓で次の候補、↑で前の候補に移り、Enterかマウスで確定する。EscapeかBackspaceでひらがなに戻る。候補を選んでいる途中で文字を打つと、表示中の候補を確定して、次の入力を始める
 
 変換待ちの間は、ひらがなを表示したままにします。サーバーが停止中でも、応答を待っている間でも、Enterでひらがなを確定できます。応答がなければ2秒でひらがなの入力に戻ります。
 
@@ -53,7 +53,7 @@ make uninstall  # 取り除く
 
 [Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を使い、コミット`83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`に固定しています。初回の`make test`と`make bundle`では約100MBをダウンロードし、SHA-256を検証してからバイナリ辞書に変換します。Google日本語入力の辞書ではありません。
 
-MozcのライセンスはBSD 3-clauseです。IPAdic/NAIST、ICOT、沖縄辞書の利用条件も含め、原文の`LICENSE`と`README.txt`をアプリの`Contents/Resources/licenses/mozc/`に同梱します。サーバーは辞書を読み込み、`lookup`で読みから項目を引けます。IMEは`convert`でかな漢字変換に使います。
+MozcのライセンスはBSD 3-clauseです。IPAdic/NAIST、ICOT、沖縄辞書の利用条件も含め、原文の`LICENSE`と`README.txt`をアプリの`Contents/Resources/licenses/mozc/`に同梱します。サーバーは辞書を読み込み、`lookup`で読みから項目を引けます。IMEは、この辞書を`convert`でのかな漢字変換に使います。
 
 辞書のバイナリの形式は、[calliope-dict/src/lib.rsの先頭](calliope-dict/src/lib.rs)に書いてあります。品詞IDごとの分類（自立語か付属語かなど）も、Mozcの`id.def`から作って入れています。文節を区切るのに使います。
 

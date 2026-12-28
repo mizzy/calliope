@@ -23,9 +23,9 @@ class CalliopeInputController: IMKInputController {
     }
 
     override func commitComposition(_ sender: Any!) {
-        let result = session.commitComposition()
+        let update = session.commitComposition()
         guard let client = (sender as? IMKTextInput) ?? client() else { return }
-        updateClient(result.update, client: client)
+        updateClient(update, client: client)
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -51,7 +51,7 @@ class CalliopeInputController: IMKInputController {
         }
     }
 
-    private func updateClient(_ update: InputUpdate, client: IMKTextInput, refreshCandidates: Bool = false) {
+    private func updateClient(_ update: InputUpdate, client: IMKTextInput) {
         let replacementRange = NSRange(location: NSNotFound, length: 0)
         if let commit = update.commit {
             client.insertText(commit, replacementRange: replacementRange)
@@ -67,15 +67,15 @@ class CalliopeInputController: IMKInputController {
                 replacementRange: replacementRange
             )
         }
-        updateCandidateWindow(refreshCandidates: refreshCandidates)
+        updateCandidateWindow(update)
     }
 
-    private func updateCandidateWindow(refreshCandidates: Bool) {
+    private func updateCandidateWindow(_ update: InputUpdate) {
         guard let selection = session.candidateSelection else {
             candidateWindow.hide()
             return
         }
-        if refreshCandidates { candidateWindow.update() }
+        if update.candidateListChanged { candidateWindow.update() }
         candidateWindow.show(kIMKLocateCandidatesBelowHint)
         let identifier = candidateWindow.candidateStringIdentifier(selection.selectedCandidate)
         if !candidateWindow.selectCandidate(withIdentifier: identifier) {
@@ -92,7 +92,7 @@ class CalliopeInputController: IMKInputController {
                 guard let self else { return }
                 if let update = self.session.receiveConversion(id: id, result: response) {
                     // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
-                    self.updateClient(update, client: client, refreshCandidates: true)
+                    self.updateClient(update, client: client)
                 }
             }
         }
