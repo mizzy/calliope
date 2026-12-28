@@ -96,14 +96,14 @@ class CalliopeInputController: IMKInputController {
             return
         }
         candidateWindow.owner = self
-        candidateWindow.onSelect = { [weak self] index in
+        candidateWindow.onSelect = { [weak self] index, generation in
             guard let self, candidateWindow.owner === self else { return }
-            if let update = self.session.selectCandidate(at: index) {
+            if let update = self.session.selectCandidate(at: index, generation: generation) {
                 self.updateClient(update, client: client)
             }
         }
         candidateWindow.show(
-            candidates: selection.candidates, selectedIndex: selection.index, near: rect,
+            candidates: selection.candidates, selectedIndex: selection.index, generation: session.candidateGeneration, near: rect,
             clientWindowLevel: clientWindowLevel
         )
     }

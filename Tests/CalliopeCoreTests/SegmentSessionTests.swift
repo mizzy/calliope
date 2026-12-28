@@ -55,14 +55,120 @@ struct SegmentSessionTests {
     func mouseChangesOnlyFocusedCandidateAndKeepsSelectionOpen() throws {
         var session = try selecting()
         _ = session.handle(.right(shift: false))
-        let update = session.selectCandidate(at: 1)
+        let update = session.selectCandidate(at: 1, generation: session.candidateGeneration)
         #expect(update?.commit == nil)
         #expect(update?.refreshMarkedText == true)
         #expect(session.markedText == "仮名屋空")
         #expect(session.candidateSelection?.index == 1)
-        #expect(session.selectCandidate(at: -1) == nil)
-        #expect(session.selectCandidate(at: 3) == nil)
+        #expect(session.selectCandidate(at: -1, generation: session.candidateGeneration) == nil)
+        #expect(session.selectCandidate(at: 3, generation: session.candidateGeneration) == nil)
         #expect(session.handle(.enter).update.commit == "仮名屋空")
+    }
+
+    @Test(arguments: [false, true])
+    func delayedClickCannotSelectAdjacentSegmentWithIdenticalCandidates(returnsToOriginal: Bool) throws {
+        let segment = ConversionSegment(reading: "あ", candidates: ["亜", "阿"])
+        var session = try selecting(input: "aa", segments: [segment, segment])
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let clickedIndex = 1
+        _ = session.handle(.right(shift: false))
+        if returnsToOriginal { _ = session.handle(.left(shift: false)) }
+        #expect(session.candidateSelection == selection)
+        #expect(session.selectCandidate(at: clickedIndex, generation: generation) == nil)
+        #expect(session.markedText == "亜亜")
+        let update = session.selectCandidate(at: clickedIndex, generation: session.candidateGeneration)
+        #expect(update != nil)
+        #expect(update?.commit == nil)
+        #expect(session.markedText == (returnsToOriginal ? "阿亜" : "亜阿"))
+    }
+
+    @Test
+    func delayedClickIsRejectedAfterCandidateCycleReturnsToSameSelection() throws {
+        var session = try selecting()
+        let selection = try #require(session.candidateSelection)
+        let generation = session.candidateGeneration
+        for _ in selection.candidates { _ = session.handle(.down) }
+        #expect(session.candidateSelection == selection)
+        #expect(session.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(session.markedText == "仮名家空")
+        #expect(session.selectCandidate(at: 1, generation: session.candidateGeneration) != nil)
+        #expect(session.markedText == "加奈家空")
+    }
+
+    @Test(arguments: [Key.left(shift: true), .right(shift: true)])
+    func delayedClicksAreRejectedDuringAndAfterResize(key: Key) throws {
+        let candidates = ["亜", "阿", "あ", "ああ", "あああ"]
+        var session = try selecting(input: "aaa", segments: [
+            ConversionSegment(reading: "ああ", candidates: candidates),
+            ConversionSegment(reading: "あ", candidates: candidates),
+        ])
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let request = try request(session.handle(key))
+        let pendingGeneration = session.candidateGeneration
+        #expect(pendingGeneration != generation)
+        #expect(session.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(session.selectCandidate(at: 1, generation: pendingGeneration) == nil)
+        let readings = key == .left(shift: true) ? ["あ", "ああ"] : ["あああ"]
+        let conversion = ConversionResult(segments: readings.map { ConversionSegment(reading: $0, candidates: candidates) })
+        #expect(session.receiveConversion(id: request.id, result: .success(conversion)) != nil)
+        #expect(session.candidateSelection == selection)
+        #expect(session.candidateGeneration != pendingGeneration)
+        #expect(session.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(session.selectCandidate(at: 1, generation: pendingGeneration) == nil)
+        #expect(session.selectCandidate(at: 1, generation: session.candidateGeneration) != nil)
+        #expect(session.markedText == (key == .left(shift: true) ? "阿亜" : "阿"))
+    }
+
+    @Test(arguments: [false, true])
+    func delayedClicksStayInvalidAfterResizeFailureRestoresIdenticalSelection(malformedResponse: Bool) throws {
+        var session = try selecting()
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let request = try request(session.handle(.left(shift: true)))
+        let pendingGeneration = session.candidateGeneration
+        let response: Result<ConversionResult, ServerError> = malformedResponse
+            ? .success(ConversionResult(segments: [])) : .failure(.timeout)
+        #expect(session.receiveConversion(id: request.id, result: response) != nil)
+        #expect(session.candidateSelection == selection)
+        #expect(session.markedText == "仮名家空")
+        #expect(session.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(session.selectCandidate(at: 1, generation: pendingGeneration) == nil)
+        #expect(session.selectCandidate(at: 1, generation: session.candidateGeneration) != nil)
+    }
+
+    @Test
+    func delayedClickCannotSelectIdenticalConversionAfterCancellation() throws {
+        let segment = ConversionSegment(reading: "あ", candidates: ["亜", "阿"])
+        var session = try selecting(input: "aa", segments: [segment, segment])
+        let generation = session.candidateGeneration
+        _ = session.handle(.escape)
+        let request = try request(session.handle(.space(shift: false)))
+        _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(segments: [segment, segment])))
+        #expect(session.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(session.markedText == "亜亜")
+        #expect(session.selectCandidate(at: 1, generation: session.candidateGeneration) != nil)
+    }
+
+    @Test
+    func candidateGenerationCannotBeUsedForAnotherSession() throws {
+        var first = try selecting()
+        var second = try selecting()
+        let generation = first.candidateGeneration
+        #expect(second.selectCandidate(at: 1, generation: generation) == nil)
+        #expect(second.markedText == "仮名家空")
+        #expect(first.selectCandidate(at: 1, generation: generation) != nil)
+    }
+
+    @Test(arguments: [Key.left(shift: false), .left(shift: true)])
+    func unchangedSegmentKeepsPendingClickValid(key: Key) throws {
+        let segment = ConversionSegment(reading: "あ", candidates: ["亜", "阿"])
+        var session = try selecting(input: "aa", segments: [segment, segment])
+        let generation = session.candidateGeneration
+        expectNoChange(session.handle(key))
+        #expect(session.selectCandidate(at: 1, generation: generation) != nil)
+        #expect(session.markedText == "阿亜")
     }
 
     @Test
@@ -78,10 +184,10 @@ struct SegmentSessionTests {
         #expect(session.handle(.right(shift: false)).update.refreshMarkedText)
         #expect(session.focusedSegmentRange == NSRange(location: 9, length: 2))
         _ = session.handle(.left(shift: false))
-        _ = session.selectCandidate(at: 1)
+        _ = session.selectCandidate(at: 1, generation: session.candidateGeneration)
         #expect(session.focusedSegmentRange == NSRange(location: 7, length: 3))
         _ = session.handle(.left(shift: false))
-        _ = session.selectCandidate(at: 1)
+        _ = session.selectCandidate(at: 1, generation: session.candidateGeneration)
         _ = session.handle(.right(shift: false))
         #expect(session.focusedSegmentRange == NSRange(location: 1, length: 3))
         _ = session.handle(.escape)
@@ -223,7 +329,7 @@ struct SegmentSessionTests {
         #expect(session.markedText == "加奈屋空")
         #expect(session.candidateSelection == candidates)
         #expect(session.focusedSegmentRange == range)
-        #expect(session.selectCandidate(at: 0) == nil)
+        #expect(session.selectCandidate(at: 0, generation: session.candidateGeneration) == nil)
         _ = session.receiveConversion(id: id, result: .success(resizedResult))
         #expect(session.markedText == "加奈家そ羅")
     }

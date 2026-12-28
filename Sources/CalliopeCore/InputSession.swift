@@ -71,8 +71,8 @@ public struct CandidateSelection: Equatable, Sendable {
 }
 
 /// 空でない文節列、元の読み、範囲内の注目位置を一緒に保持する。
-private struct SegmentSelection {
-    private struct Segment {
+private struct SegmentSelection: Equatable {
+    private struct Segment: Equatable {
         let reading: String
         var selection: CandidateSelection
     }
@@ -158,8 +158,16 @@ public struct InputSession {
         case resizing(previous: SegmentSelection, requestID: Int, focusedLength: Int)
     }
 
-    private var state = State.composing(RomajiConverter())
+    private var state = State.composing(RomajiConverter()) {
+        didSet {
+            if case .selecting(let before) = oldValue, case .selecting(let after) = state, before == after { return }
+            candidateGeneration = UUID()
+        }
+    }
     private var nextRequestID = 0
+
+    /// 遅れて届く候補クリックの対象。移動や伸縮後に同じ表示へ戻っても再利用しない。
+    public private(set) var candidateGeneration = UUID()
 
     /// 診断用の状態名。入力内容や候補は含めない。
     public var stateKind: String {
@@ -296,10 +304,11 @@ public struct InputSession {
         return update(before: before, rangeBefore: rangeBefore)
     }
 
-    public mutating func selectCandidate(at index: Int) -> InputUpdate? {
+    public mutating func selectCandidate(at index: Int, generation: UUID) -> InputUpdate? {
         let before = markedText
         let rangeBefore = focusedSegmentRange
-        guard case .selecting(var selection) = state, selection.selectCandidate(at: index) else {
+        guard generation == candidateGeneration,
+              case .selecting(var selection) = state, selection.selectCandidate(at: index) else {
             return nil
         }
         state = .selecting(selection)

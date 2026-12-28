@@ -257,7 +257,7 @@ struct ConversionSessionTests {
     @Test(arguments: [(0, "仮名"), (1, "加奈"), (2, "かな")])
     func mouseSelectionChangesCandidateWithoutCommitting(index: Int, expected: String) throws {
         var (session, id) = try selecting()
-        expectUpdate(session.selectCandidate(at: index), refresh: index != 0)
+        expectUpdate(session.selectCandidate(at: index, generation: session.candidateGeneration), refresh: index != 0)
         #expect(session.markedText == expected)
         #expect(session.candidateSelection?.index == index)
         expectIgnored(session.receiveConversion(id: id, result: response))
@@ -267,7 +267,7 @@ struct ConversionSessionTests {
     @Test
     func mouseCanSelectKanaFallback() throws {
         var (session, _) = try selecting()
-        expectUpdate(session.selectCandidate(at: 2), refresh: true)
+        expectUpdate(session.selectCandidate(at: 2, generation: session.candidateGeneration), refresh: true)
         #expect(session.markedText == "かな")
         #expect(session.candidateSelection?.index == 2)
     }
@@ -294,14 +294,14 @@ struct ConversionSessionTests {
     @Test(arguments: [-1, 3, Int.max])
     func unknownMouseSelectionIsIgnored(index: Int) throws {
         var (session, _) = try selecting()
-        expectIgnored(session.selectCandidate(at: index))
+        expectIgnored(session.selectCandidate(at: index, generation: session.candidateGeneration))
         #expect(session.markedText == "仮名")
         #expect(session.candidateSelection?.index == 0)
         _ = session.handle(.escape)
-        expectIgnored(session.selectCandidate(at: 0))
+        expectIgnored(session.selectCandidate(at: 0, generation: session.candidateGeneration))
         #expect(session.markedText == "かな")
         _ = session.handle(.space(shift: false))
-        expectIgnored(session.selectCandidate(at: 0))
+        expectIgnored(session.selectCandidate(at: 0, generation: session.candidateGeneration))
     }
 
     @Test
@@ -316,7 +316,7 @@ struct ConversionSessionTests {
         #expect(session.stateKind == "selecting")
         _ = session.handle(.space(shift: false))
         #expect(session.stateKind == "selecting")
-        _ = session.selectCandidate(at: 1)
+        _ = session.selectCandidate(at: 1, generation: session.candidateGeneration)
         #expect(session.stateKind == "selecting")
         _ = session.handle(.enter)
         #expect(session.stateKind == "composing")
