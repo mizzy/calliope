@@ -155,7 +155,7 @@
 - `IMKInputController`のサブクラスが、入力欄ごとに1つ作られる。キーは`handle(_:client:)`で受け、処理したら`true`、アプリに渡すなら`false`を、その場で返す。
 - 未確定の文字は`setMarkedText`、確定は`insertText`でアプリに送る。
 - `commitComposition(_:)`と`deactivateServer(_:)`で、未確定の文字を確定して状態を消す。
-- 候補ウィンドウは、IMKitの`IMKCandidates`を使うか、自前の`NSPanel`を出す。mac-akazaは自前である。
+- 候補ウィンドウは、IMKitの`IMKCandidates`を使うか、自前の`NSPanel`を出す。mac-akazaは自前である。Calliopeも自前の`NSPanel`にした（#14）。`IMKCandidates`は、候補の番号を引く`candidateStringIdentifier(_:)`がどの候補にも0を返し、こちらが決めた選択に追従させられなかった。`show(_:)`のたびに、先頭の行が選ばれたという通知も来た（実機のログで確かめた）。
 
 【事実】`Info.plist`に要るキー（mac-akazaのもの）:
 

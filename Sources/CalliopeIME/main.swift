@@ -1,6 +1,7 @@
 import Cocoa
 import InputMethodKit
 import CalliopeCore
+import os
 
 signal(SIGPIPE, SIG_IGN)
 
@@ -12,11 +13,16 @@ guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethod
     exit(1)
 }
 
+let inputLogger = Logger(subsystem: bundleIdentifier, category: "input")
+
 // IMKServerをプロセスの終了まで保持する。
 guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
     NSLog("Calliope: failed to create the input method server.")
     exit(1)
 }
+
+// 候補パネルもアプリで1つだけ保持し、選択位置は各controllerのsessionに従わせる。
+let candidateWindow = CandidatePanel()
 
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),

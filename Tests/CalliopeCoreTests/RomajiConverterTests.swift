@@ -147,6 +147,20 @@ struct RomajiConverterTests {
         #expect(converter.markedText.isEmpty)
     }
 
+    @Test(arguments: [("かん", "かんあ", "かん"), ("ky", "kyあ", "ky")])
+    func restoredReadingIsLiteralAndRemainsEditable(reading: String, appended: String, deleted: String) {
+        var converter = RomajiConverter(composed: reading)
+        #expect(converter.markedText == reading)
+        converter.append("a")
+        #expect(converter.markedText == appended)
+        converter.backspace()
+        #expect(converter.markedText == deleted)
+        converter.backspace()
+        #expect(converter.markedText == String(reading.dropLast()))
+        #expect(converter.flush() == String(reading.dropLast()))
+        #expect(converter.markedText.isEmpty)
+    }
+
     private func convert(_ input: String) -> String {
         var converter = RomajiConverter()
         input.forEach { converter.append($0) }

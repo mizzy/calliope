@@ -4,6 +4,8 @@ public enum Key: Equatable, Sendable {
     case enter
     case backspace
     case escape
+    case down
+    case up
     case other
 
     public init(keyCode: UInt16, characters: String?, shift: Bool, commandLike: Bool) {
@@ -13,6 +15,8 @@ public enum Key: Equatable, Sendable {
         case 36, 76: self = .enter
         case 51: self = .backspace
         case 53: self = .escape
+        case 125: self = .down
+        case 126: self = .up
         default:
             guard let characters, characters.count == 1,
                   let character = characters.first, let ascii = character.asciiValue,
@@ -22,17 +26,76 @@ public enum Key: Equatable, Sendable {
     }
 }
 
-public struct KeyResult: Sendable {
-    public let handled: Bool
+public enum InputEffect: Equatable, Sendable {
+    case requestConversion(id: Int, reading: String)
+}
+
+public struct InputUpdate: Sendable {
     public let commit: String?
     public let refreshMarkedText: Bool
 }
 
+public struct KeyResult: Sendable {
+    public let handled: Bool
+    public let effect: InputEffect?
+    public let update: InputUpdate
+}
+
+public struct CandidateSelection: Equatable, Sendable {
+    public let candidates: [String]
+    public private(set) var index = 0
+    public var selectedCandidate: String { candidates[index] }
+
+    fileprivate init?(reading: String, candidates: [String]) {
+        var seen = Set<String>()
+        let candidates = candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
+        guard !candidates.isEmpty else { return nil }
+        self.candidates = candidates.contains(reading) ? candidates : candidates + [reading]
+    }
+
+    fileprivate mutating func move(by offset: Int) {
+        index = (index + offset + candidates.count) % candidates.count
+    }
+
+    fileprivate mutating func select(at index: Int) -> Bool {
+        guard candidates.indices.contains(index) else { return false }
+        self.index = index
+        return true
+    }
+}
+
 public struct InputSession {
     public static let fullWidthSpace = "\u{3000}"
-    private var converter = RomajiConverter()
+    private enum State {
+        case composing(RomajiConverter)
+        case converting(reading: String, requestID: Int)
+        case selecting(reading: String, selection: CandidateSelection)
+    }
 
-    public var markedText: String { converter.markedText }
+    private var state = State.composing(RomajiConverter())
+    private var nextRequestID = 0
+
+    /// 診断用の状態名。入力内容や候補は含めない。
+    public var stateKind: String {
+        switch state {
+        case .composing: return "composing"
+        case .converting: return "converting"
+        case .selecting: return "selecting"
+        }
+    }
+
+    public var markedText: String {
+        switch state {
+        case .composing(let converter): return converter.markedText
+        case .converting(let reading, _): return reading
+        case .selecting(_, let selection): return selection.selectedCandidate
+        }
+    }
+
+    public var candidateSelection: CandidateSelection? {
+        guard case .selecting(_, let selection) = state else { return nil }
+        return selection
+    }
 
     public init() {}
 
@@ -40,34 +103,104 @@ public struct InputSession {
         let before = markedText
         var handled = true
         var commit: String? = nil
-        switch key {
-        case .character(let character):
+        var effect: InputEffect? = nil
+        switch (state, key) {
+        case (.composing(var converter), .character(let character)):
             converter.append(character)
-        case .space(let shift):
-            if shift {
-                commit = converter.flush() + Self.fullWidthSpace
+            state = .composing(converter)
+        case (.composing(var converter), .space(shift: false)):
+            if before.isEmpty {
+                handled = false
             } else {
-                handled = !before.isEmpty
+                let reading = converter.flush()
+                nextRequestID += 1
+                state = .converting(reading: reading, requestID: nextRequestID)
+                effect = .requestConversion(id: nextRequestID, reading: reading)
             }
-        case .enter, .other:
-            handled = key == .enter && !before.isEmpty
-            if !before.isEmpty { commit = converter.flush() }
-        case .backspace:
+        case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down):
+            break
+        case (.selecting(let reading, var selection), .space(shift: false)),
+             (.selecting(let reading, var selection), .down):
+            selection.move(by: 1)
+            state = .selecting(reading: reading, selection: selection)
+        case (.selecting(let reading, var selection), .up):
+            selection.move(by: -1)
+            state = .selecting(reading: reading, selection: selection)
+        case (_, .space(shift: true)):
+            commit = (takeDisplayedText() ?? "") + Self.fullWidthSpace
+        case (_, .character(let character)):
+            commit = takeDisplayedText()
+            var converter = RomajiConverter()
+            converter.append(character)
+            state = .composing(converter)
+        case (.converting(let reading, _), .escape), (.converting(let reading, _), .backspace),
+             (.selecting(let reading, _), .escape), (.selecting(let reading, _), .backspace):
+            // 読みはローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。
+            state = .composing(RomajiConverter(composed: reading))
+        case (.composing(var converter), .backspace):
             converter.backspace()
+            state = .composing(converter)
             handled = !before.isEmpty
-        case .escape:
-            converter = RomajiConverter()
+        case (.composing, .escape):
+            state = .composing(RomajiConverter())
             handled = !before.isEmpty
+        case (_, .enter), (_, .other), (_, .down), (_, .up):
+            commit = takeDisplayedText()
+            handled = key == .enter && commit != nil
         }
-        // Empty marked text can delete a selection when there is no composition.
         return KeyResult(
-            handled: handled,
-            commit: commit,
-            refreshMarkedText: markedText != before
+            handled: handled, effect: effect,
+            update: update(commit: commit, before: before)
         )
     }
 
-    public mutating func commitComposition() -> KeyResult {
-        handle(.other)
+    public mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> InputUpdate? {
+        // 待機中だけが要求IDを持つ。取り消しや確定のあとには照合先がない。
+        guard case .converting(let reading, let requestID) = state, id == requestID else {
+            return nil
+        }
+        let before = markedText
+        switch result {
+        case .success(let conversion):
+            if let selection = CandidateSelection(reading: reading, candidates: conversion.candidates) {
+                state = .selecting(reading: reading, selection: selection)
+            } else {
+                state = .composing(RomajiConverter(composed: reading))
+            }
+        case .failure:
+            state = .composing(RomajiConverter(composed: reading))
+        }
+        return update(before: before)
+    }
+
+    public mutating func selectCandidate(at index: Int) -> InputUpdate? {
+        guard case .selecting(let reading, var selection) = state, selection.select(at: index) else {
+            return nil
+        }
+        state = .selecting(reading: reading, selection: selection)
+        return handle(.enter).update
+    }
+
+    public mutating func commitComposition() -> InputUpdate {
+        handle(.other).update
+    }
+
+    private mutating func takeDisplayedText() -> String? {
+        defer { state = .composing(RomajiConverter()) }
+        switch state {
+        case .composing(var converter):
+            let text = converter.flush()
+            return text.isEmpty ? nil : text
+        case .converting(let reading, _): return reading
+        case .selecting(_, let selection): return selection.selectedCandidate
+        }
+    }
+
+    private func update(commit: String? = nil, before: String) -> InputUpdate {
+        InputUpdate(
+            commit: commit,
+            // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
+            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty)
+        )
     }
 }

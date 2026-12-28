@@ -1,6 +1,7 @@
 import Cocoa
 import InputMethodKit
 import CalliopeCore
+import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
@@ -16,15 +17,28 @@ class CalliopeInputController: IMKInputController {
             shift: event.modifierFlags.contains(.shift),
             commandLike: !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         )
+        let kind = keyKind(key)
+        let stateBefore = session.stateKind
+        let indexBefore = session.candidateSelection?.index ?? -1
         let result = session.handle(key)
-        updateClient(result, client: client)
+        let stateAfter = session.stateKind
+        let indexAfter = session.candidateSelection?.index ?? -1
+        let count = session.candidateSelection?.candidates.count ?? 0
+        inputLogger.debug("""
+            event=key kind=\(kind, privacy: .public) state_before=\(stateBefore, privacy: .public) \
+            state_after=\(stateAfter, privacy: .public) index_before=\(indexBefore, privacy: .public) \
+            index_after=\(indexAfter, privacy: .public) count=\(count, privacy: .public) handled=\(result.handled, privacy: .public)
+            """)
+        updateClient(result.update, client: client)
+        if let effect = result.effect { perform(effect, client: client) }
         return result.handled
     }
 
     override func commitComposition(_ sender: Any!) {
-        let result = session.commitComposition()
+        let update = session.commitComposition()
+        candidateWindow.hide(ifOwnedBy: self)
         guard let client = (sender as? IMKTextInput) ?? client() else { return }
-        updateClient(result, client: client)
+        updateClient(update, client: client)
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -32,20 +46,108 @@ class CalliopeInputController: IMKInputController {
         super.deactivateServer(sender)
     }
 
-    private func updateClient(_ result: KeyResult, client: IMKTextInput) {
+    override func inputControllerWillClose() {
+        candidateWindow.hide(ifOwnedBy: self)
+        super.inputControllerWillClose()
+    }
+
+    override func hidePalettes() {
+        candidateWindow.hide(ifOwnedBy: self)
+        super.hidePalettes()
+    }
+
+    private func updateClient(_ update: InputUpdate, client: IMKTextInput) {
         let replacementRange = NSRange(location: NSNotFound, length: 0)
-        if let commit = result.commit {
+        if let commit = update.commit {
             client.insertText(commit, replacementRange: replacementRange)
         }
-        guard result.refreshMarkedText else { return }
-        let marked = NSAttributedString(
-            string: session.markedText,
-            attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
+        if update.refreshMarkedText {
+            let marked = NSAttributedString(
+                string: session.markedText,
+                attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
+            )
+            client.setMarkedText(
+                marked,
+                selectionRange: NSRange(location: marked.length, length: 0),
+                replacementRange: replacementRange
+            )
+        }
+        updateCandidateWindow(client: client)
+    }
+
+    private func updateCandidateWindow(client: IMKTextInput) {
+        guard session.candidateSelection != nil else {
+            candidateWindow.hide(ifOwnedBy: self)
+            return
+        }
+        var rect = NSRect.zero
+        // インデックスは未確定領域からの相対位置。0で先頭にそろえる。
+        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        if rect == .zero {
+            rect = NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 1, height: 1))
+        }
+        let clientWindowLevel = Int(client.windowLevel())
+        // クライアントへの問い合わせ中に状態が変わった場合も、現在の選択に従う。
+        guard let selection = session.candidateSelection else {
+            candidateWindow.hide(ifOwnedBy: self)
+            return
+        }
+        candidateWindow.owner = self
+        candidateWindow.onSelect = { [weak self] index in
+            guard let self, candidateWindow.owner === self else { return }
+            if let update = self.session.selectCandidate(at: index) {
+                self.updateClient(update, client: client)
+            }
+        }
+        candidateWindow.show(
+            candidates: selection.candidates, selectedIndex: selection.index, near: rect,
+            clientWindowLevel: clientWindowLevel
         )
-        client.setMarkedText(
-            marked,
-            selectionRange: NSRange(location: marked.length, length: 0),
-            replacementRange: replacementRange
-        )
+    }
+
+    private func keyKind(_ key: Key) -> String {
+        switch key {
+        case .character: return "char"
+        case .space: return "space"
+        case .enter: return "enter"
+        case .backspace: return "backspace"
+        case .escape: return "escape"
+        case .up: return "up"
+        case .down: return "down"
+        case .other: return "other"
+        }
+    }
+
+    private func perform(_ effect: InputEffect, client: IMKTextInput) {
+        switch effect {
+        case .requestConversion(let id, let reading):
+            // 2秒で読みの編集に戻す。待機中もEnterで確定でき、キー処理は応答を待たない。
+            conversionServer.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 2) {
+                [weak self] (response: Result<ConversionResult, ServerError>) in
+                guard let self else { return }
+                let responseCount: Int
+                switch response {
+                case .success(let conversion):
+                    responseCount = conversion.candidates.count
+                case .failure:
+                    responseCount = 0
+                }
+                let update = self.session.receiveConversion(id: id, result: response)
+                let applied = update != nil
+                let count = self.session.candidateSelection?.candidates.count ?? 0
+                if case .failure = response {
+                    inputLogger.notice("event=conversion kind=failure applied=\(applied, privacy: .public) response_count=\(responseCount, privacy: .public) count=\(count, privacy: .public)")
+                } else {
+                    inputLogger.debug("""
+                        event=conversion kind=success applied=\(applied, privacy: .public) \
+                        response_count=\(responseCount, privacy: .public) count=\(count, privacy: .public)
+                        """)
+                }
+                if let update {
+                    // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
+                    self.updateClient(update, client: client)
+                }
+            }
+        }
     }
 }

@@ -8,14 +8,14 @@ struct InputSessionTests {
         for character in "kana" {
             let result = session.handle(.character(character))
             #expect(result.handled)
-            #expect(result.commit == nil)
-            #expect(result.refreshMarkedText)
+            #expect(result.update.commit == nil)
+            #expect(result.update.refreshMarkedText)
         }
         #expect(session.markedText == "かな")
         let result = session.handle(.enter)
         #expect(result.handled)
-        #expect(result.commit == "かな")
-        #expect(result.refreshMarkedText)
+        #expect(result.update.commit == "かな")
+        #expect(result.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
         type("a", into: &session)
         #expect(session.markedText == "あ")
@@ -28,8 +28,8 @@ struct InputSessionTests {
         for expected in ["かk", "か", ""] {
             let result = session.handle(.backspace)
             #expect(result.handled)
-            #expect(result.commit == nil)
-            #expect(result.refreshMarkedText)
+            #expect(result.update.commit == nil)
+            #expect(result.update.refreshMarkedText)
             #expect(session.markedText == expected)
         }
         #expect(!session.handle(.backspace).handled)
@@ -49,8 +49,8 @@ struct InputSessionTests {
         type(input, into: &session)
         let result = session.handle(.enter)
         #expect(result.handled)
-        #expect(result.commit == expected)
-        #expect(result.refreshMarkedText)
+        #expect(result.update.commit == expected)
+        #expect(result.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
     }
 
@@ -60,31 +60,44 @@ struct InputSessionTests {
         type(input, into: &session)
         let result = session.handle(.escape)
         #expect(result.handled)
-        #expect(result.commit == nil)
-        #expect(result.refreshMarkedText)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .other])
+    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .other])
     func idleKeysPassThrough(key: Key) {
         var session = InputSession()
         let result = session.handle(key)
         #expect(!result.handled)
-        #expect(result.commit == nil)
-        #expect(!result.refreshMarkedText)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(result.effect == nil)
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: ["ka", "ky", "n"])
-    func plainSpacePreservesComposition(input: String) {
+    @Test(arguments: [("ka", "か"), ("ky", "ky"), ("n", "ん"), ("kan", "かん")])
+    func plainSpaceFlushesReadingWithoutCommitting(input: String, reading: String) {
         var session = InputSession()
         type(input, into: &session)
         let before = session.markedText
         let result = session.handle(.space(shift: false))
         #expect(result.handled)
-        #expect(result.commit == nil)
-        #expect(!result.refreshMarkedText)
-        #expect(session.markedText == before)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText == (before != reading))
+        #expect(session.markedText == reading)
+    }
+
+    @Test
+    func printableDuringConversionCommitsReadingAndStartsNewComposition() {
+        var session = InputSession()
+        type("kana", into: &session)
+        _ = session.handle(.space(shift: false))
+        let result = session.handle(.character("k"))
+        #expect(result.handled)
+        #expect(result.update.commit == "かな")
+        #expect(result.update.refreshMarkedText)
+        #expect(session.markedText == "k")
     }
 
     @Test(arguments: [("", ""), ("ka", "か"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
@@ -93,9 +106,9 @@ struct InputSessionTests {
         type(input, into: &session)
         let result = session.handle(.space(shift: true))
         #expect(result.handled)
-        #expect(result.commit == expectedPrefix + "\u{3000}")
-        #expect(result.refreshMarkedText == !input.isEmpty)
-        #expect(result.commit?.unicodeScalars.last?.value == 0x3000)
+        #expect(result.update.commit == expectedPrefix + "\u{3000}")
+        #expect(result.update.refreshMarkedText == !input.isEmpty)
+        #expect(result.update.commit?.unicodeScalars.last?.value == 0x3000)
         #expect(InputSession.fullWidthSpace.unicodeScalars.map(\.value) == [0x3000])
         #expect(session.markedText.isEmpty)
     }
@@ -103,8 +116,8 @@ struct InputSessionTests {
     @Test
     func consecutiveShiftSpacesArePreserved() {
         var session = InputSession()
-        let first = session.handle(.space(shift: true)).commit
-        let second = session.handle(.space(shift: true)).commit
+        let first = session.handle(.space(shift: true)).update.commit
+        let second = session.handle(.space(shift: true)).update.commit
         #expect(first == "\u{3000}")
         #expect(second == "\u{3000}")
         #expect(!session.handle(.space(shift: false)).handled)
@@ -122,13 +135,13 @@ struct InputSessionTests {
         type("kan", into: &session)
         let result = session.handle(key)
         #expect(!result.handled)
-        #expect(result.commit == "かん")
-        #expect(result.refreshMarkedText)
+        #expect(result.update.commit == "かん")
+        #expect(result.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
         let idleResult = session.handle(key)
         #expect(!idleResult.handled)
-        #expect(idleResult.commit == nil)
-        #expect(!idleResult.refreshMarkedText)
+        #expect(idleResult.update.commit == nil)
+        #expect(!idleResult.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
     }
 
@@ -138,8 +151,8 @@ struct InputSessionTests {
         type("kan", into: &session)
         let result = session.handle(.other)
         #expect(!result.handled)
-        #expect(result.commit == "かん")
-        #expect(result.refreshMarkedText)
+        #expect(result.update.commit == "かん")
+        #expect(result.update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
     }
 
@@ -147,15 +160,13 @@ struct InputSessionTests {
     func commitCompositionFlushesAndClears(input: String, expected: String) {
         var session = InputSession()
         type(input, into: &session)
-        let result = session.commitComposition()
-        #expect(!result.handled)
-        #expect(result.commit == expected)
-        #expect(result.refreshMarkedText)
+        let update: InputUpdate = session.commitComposition()
+        #expect(update.commit == expected)
+        #expect(update.refreshMarkedText)
         #expect(session.markedText.isEmpty)
-        let secondResult = session.commitComposition()
-        #expect(!secondResult.handled)
-        #expect(secondResult.commit == nil)
-        #expect(!secondResult.refreshMarkedText)
+        let secondUpdate: InputUpdate = session.commitComposition()
+        #expect(secondUpdate.commit == nil)
+        #expect(!secondUpdate.refreshMarkedText)
     }
 
     private func type(_ input: String, into session: inout InputSession) {

@@ -1,8 +1,8 @@
 CalliopeはmacOS用の日本語入力メソッドです。これは初期のビルドです。
 
-**できること**: ローマ字からひらがな、Enter／Backspace／Escape、Shift+Spaceで全角スペース。かな漢字変換は、まだありません。
+**できること**: ローマ字からひらがな、Spaceでかな漢字変換（候補はSpaceか↑↓で選び、Enterかクリックで確定、Escapeでひらがなに戻る）、Shift+Spaceで全角スペース。変換は文全体が対象で、文節ごとの操作と学習は、まだありません。候補のパネルは、VoiceOverでは読み上げられません。
 
-**辞書**: [Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を変換したものが入っています。入力には、まだ使っていません。ライセンスの文（Mozc、IPAdic/NAIST、ICOT、沖縄辞書）は、`Calliope.app/Contents/Resources/licenses/mozc/`にあります。
+**辞書**: [Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を変換したものが入っています。かな漢字変換に使います。ライセンスの文（Mozc、IPAdic/NAIST、ICOT、沖縄辞書）は、`Calliope.app/Contents/Resources/licenses/mozc/`にあります。
 
 **入れ方**: `Calliope.zip`を展開し、`Calliope.app`を`~/Library/Input Methods/`に移します。ログアウトとログインをしてから、システム設定 → キーボード → 入力ソースで「Calliope」を追加します。Apple Silicon専用、macOS 14以降です。
 

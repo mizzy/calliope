@@ -84,9 +84,47 @@ struct ServerProcessTests {
         let path = try #require(ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"])
         try await withServer(executableURL: URL(fileURLWithPath: path), arguments: []) { fixture in
             try await fixture.waitForStart()
-            fixture.send()
-            let reply = try await fixture.waitForReply()
+            fixture.send(timeout: 30)
+            let reply = try await fixture.waitForReply(timeout: .seconds(30))
             #expect(reply == .success)
+        }
+    }
+
+    @Test(.enabled(
+        if: ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"] != nil
+            && ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"] != nil,
+        "CALLIOPE_SERVER_PATHまたはCALLIOPE_DICTIONARY_PATHが未設定です。make testで実行します。"
+    ))
+    func realServerConversionUpdatesSession() async throws {
+        let executable = try #require(ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"])
+        let dictionary = try #require(ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"])
+        try await withServer(executableURL: URL(fileURLWithPath: executable), arguments: [dictionary]) { fixture in
+            try await fixture.waitForStart()
+            // 起動通知は辞書の読み込み完了を保証しないため、pingの応答を待つ。
+            fixture.send(timeout: 30)
+            let ready = try await fixture.waitForReply(timeout: .seconds(30))
+            try #require(ready == .success)
+            var session = InputSession()
+            for character in "nihongowonyuuryokusuru" { _ = session.handle(.character(character)) }
+            let effect = try #require(session.handle(.space(shift: false)).effect)
+            guard case .requestConversion(let id, let reading) = effect else {
+                Issue.record("Spaceで変換要求が必要")
+                return
+            }
+            #expect(reading == "にほんごをにゅうりょくする")
+            let replies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
+            fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 30) {
+                (result: Result<ConversionResult, ServerError>) in replies.continuation.yield(result)
+            }
+            #expect(session.markedText == reading)
+            let reply = try await next(replies.stream, timeout: .seconds(30))
+            #expect(try reply.get().candidates.first == "日本語を入力する")
+            let update = session.receiveConversion(id: id, result: reply)
+            let result = try #require(update)
+            #expect(result.refreshMarkedText)
+            #expect(session.markedText == "日本語を入力する")
+            #expect(session.candidateSelection?.candidates.last == reading)
+            #expect(session.handle(.enter).update.commit == "日本語を入力する")
         }
     }
 
@@ -446,8 +484,8 @@ private final class ServerFixture {
         }
     }
 
-    func waitForReply() async throws -> Reply {
-        let (reply, onExpectedQueue) = try await next(responses)
+    func waitForReply(timeout: Duration = .seconds(15)) async throws -> Reply {
+        let (reply, onExpectedQueue) = try await next(responses, timeout: timeout)
         try #require(onExpectedQueue, "完了通知のキューが違う")
         return reply
     }
