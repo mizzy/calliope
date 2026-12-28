@@ -177,11 +177,66 @@ fn fallback_symbol_width_variants_keep_general_noun_segmentation() {
 }
 
 #[test]
-fn symbol_width_variants_require_one_reading_character_and_one_surface_character() {
-    let dict = dictionary("あ\t6\t6\t0\t?\nあい\t6\t6\t-10\t!\nう\t6\t6\t0\t!?\n", &[]);
-    assert_eq!(&run(&dict, "あ", None, 10).candidates[..2], ["？", "?"]);
+fn symbol_normalization_does_not_change_other_readings_or_multi_character_nodes() {
+    let dict = dictionary(
+        "あ\t6\t6\t0\t?\nあい\t6\t6\t-10\t!\nう\t6\t6\t0\t!?\n?あ\t6\t6\t-10\t?\n?い\t6\t6\t-10\t？\n",
+        &[],
+    );
+    assert_eq!(run(&dict, "あ", None, 10).candidates, ["?", "あ"]);
     assert_eq!(run(&dict, "あい", None, 1).candidates, ["!"]);
     assert_eq!(run(&dict, "う", None, 1).candidates, ["!?"]);
+    assert_eq!(run(&dict, "?あ", None, 1).candidates, ["?"]);
+    assert_eq!(run(&dict, "?い", None, 1).candidates, ["？"]);
+}
+
+#[test]
+fn non_symbol_readings_keep_ascii_symbol_surfaces_without_width_variants() {
+    for (reading, surface) in [("あ", "?"), ("7", "!"), ("A", "~"), ("？", "?")] {
+        let dict = dictionary(&format!("{reading}\t6\t6\t0\t{surface}\n"), &[]);
+        let result = run(&dict, reading, None, 10);
+        assert_eq!(result.candidates, [surface, reading]);
+        assert_eq!(result.segments[0].candidates, [surface, reading]);
+    }
+}
+
+#[test]
+fn typed_symbols_with_full_width_dictionary_entries_keep_half_width_candidates() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\t亜\n?\t6\t6\t-10\t？\n?\t6\t6\t0\t?\n~\t6\t6\t-10\t〜\n~\t6\t6\t0\t~\n",
+        &[],
+    );
+    for (reading, expected) in [
+        ("?", ["？", "?"]),
+        ("~", ["〜", "~"]),
+        ("あ?~", ["亜？〜", "亜?~"]),
+    ] {
+        let result = run(&dict, reading, None, 10);
+        assert!(result.candidates.len() >= 2, "reading={reading}");
+        assert_eq!(&result.candidates[..2], expected);
+        if reading.len() == 1 {
+            assert_eq!(result.candidates, expected);
+            assert_eq!(result.segments[0].candidates, expected);
+        }
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.candidates[0].as_str())
+                .collect::<String>(),
+            result.candidates[0]
+        );
+        assert_eq!(run(&dict, reading, None, 1).candidates, [expected[0]]);
+    }
+}
+
+#[test]
+fn typed_symbol_conversions_to_other_surfaces_are_unchanged() {
+    for surface in ["!", "！", "疑問", "!?"] {
+        let dict = dictionary(&format!("?\t6\t6\t0\t{surface}\n"), &[]);
+        let result = run(&dict, "?", None, 10);
+        assert_eq!(result.candidates, [surface, "？"]);
+        assert_eq!(result.segments[0].candidates, [surface, "？", "?"]);
+    }
 }
 
 #[test]
@@ -234,9 +289,9 @@ fn four_symbols_preserve_kanji_alternatives_and_only_one_half_width_variant() {
 }
 
 #[test]
-fn symbol_normalization_keeps_costs_and_adds_half_width_only_for_the_best_path() {
+fn symbol_surfaces_are_unchanged_when_no_symbol_is_typed() {
     let dict = dictionary("あ\t1\t1\t0\t甲\nあ\t6\t6\t0\t?\n", &[]);
-    assert_eq!(run(&dict, "あ", None, 10).candidates, ["甲", "？", "あ"]);
+    assert_eq!(run(&dict, "あ", None, 10).candidates, ["甲", "?", "あ"]);
 }
 
 #[test]

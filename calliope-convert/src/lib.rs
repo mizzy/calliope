@@ -151,7 +151,7 @@ impl<'a> Lattice<'a> {
                         cost: i64::from(entry.cost),
                         best_cost: 0,
                     },
-                    next,
+                    &request.reading[start..start + len],
                 );
             }
             lattice.push(
@@ -165,16 +165,18 @@ impl<'a> Lattice<'a> {
                     cost: UNKNOWN_WORD_COST,
                     best_cost: 0,
                 },
-                next,
+                &request.reading[start..next],
             );
         }
         lattice
     }
 
-    fn push(&mut self, mut node: Node<'a>, character_end: usize) {
-        if let Some(symbol) = full_width_symbol(node.surface).filter(|_| node.end == character_end)
+    fn push(&mut self, mut node: Node<'a>, reading: &'a str) {
+        // 読みにあるASCII記号と同じ記号の全角・半角表記だけを正規化する。
+        if let Some(symbol) = full_width_symbol(reading)
+            .filter(|&symbol| node.surface == reading || node.surface == symbol)
         {
-            node.half_width_surface = Some(node.surface);
+            node.half_width_surface = Some(reading);
             node.surface = symbol;
         }
         // 前向きViterbi。各ノードまでの最小コストを後ろ向きA*の完全なヒューリスティックにする。
@@ -227,7 +229,7 @@ impl<'a> Lattice<'a> {
             // 展開済みの表記はarenaと重複検査集合で共有し、文字列として厳密に比較する。
             let surface = match path.parent {
                 Some(parent) => format!("{}{}", node.surface, arena[parent].surface),
-                None => node.surface.to_string(),
+                None => node.surface.to_owned(),
             };
             if expanded[index].contains(surface.as_str()) {
                 continue;
