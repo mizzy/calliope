@@ -56,3 +56,7 @@ make uninstall  # 取り除く
 - 全角文字と半角文字の間に、スペースを入れない。
 
 設計の経緯は[docs/design-notes.md](docs/design-notes.md)にあります。
+
+## ライセンス
+
+[MIT](LICENSE)
