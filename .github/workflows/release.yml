@@ -22,6 +22,8 @@ jobs:
           fi
       - run: make test
       - run: make bundle
+      - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
+      - run: codesign --verify --deep --strict --verbose out/Calliope.app
       - name: Package
         run: |
           ditto -c -k --keepParent out/Calliope.app Calliope.zip

@@ -1,16 +1,35 @@
 import Cocoa
 import InputMethodKit
+import CalliopeCore
+
+signal(SIGPIPE, SIG_IGN)
 
 guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String,
-      let bundleIdentifier = Bundle.main.bundleIdentifier else {
+      let bundleIdentifier = Bundle.main.bundleIdentifier,
+      let executableURL = Bundle.main.executableURL else {
     NSLog("Calliope: missing input method bundle metadata.")
     exit(1)
 }
 
-// Keep the server alive for the lifetime of the process.
+// IMKServerをプロセスの終了まで保持する。
 guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
     NSLog("Calliope: failed to create the input method server.")
     exit(1)
+}
+
+let conversionServer = ServerProcess(
+    executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),
+    log: { NSLog("%@", $0) }
+)
+conversionServer.start {
+    conversionServer.send(method: "ping", params: EmptyParams(), timeout: 5) { (result: Result<EmptyResult, ServerError>) in
+        switch result {
+        case .success:
+            NSLog("calliope-server: ready")
+        case .failure(let error):
+            NSLog("calliope-server: ping failed: %@", String(describing: error))
+        }
+    }
 }
 
 NSApplication.shared.run()

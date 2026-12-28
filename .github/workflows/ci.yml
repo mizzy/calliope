@@ -15,4 +15,5 @@ jobs:
       - uses: actions/checkout@v4
       - run: make test
       - run: make bundle
-      - run: codesign --verify --verbose out/Calliope.app
+      - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
+      - run: codesign --verify --deep --strict --verbose out/Calliope.app
