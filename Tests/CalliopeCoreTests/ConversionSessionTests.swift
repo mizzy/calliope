@@ -1,0 +1,340 @@
+import Testing
+@testable import CalliopeCore
+
+struct ConversionSessionTests {
+    @Test(arguments: [("kana", "かな"), ("n", "ん"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
+    func spaceRequestsConversionAndKeepsFlushedReading(input: String, reading: String) throws {
+        var session = InputSession()
+        type(input, into: &session)
+        let before = session.markedText
+        let result = session.handle(.space(shift: false))
+        let request = try conversionRequest(result)
+        #expect(request.reading == reading)
+        #expect(result.handled)
+        #expect(result.commit == nil)
+        #expect(result.refreshMarkedText == (before != reading))
+        #expect(session.markedText == reading)
+        #expect(session.candidateSelection == nil)
+        expectResult(session.handle(.space(shift: false)), handled: true)
+        #expect(session.markedText == reading)
+    }
+
+    @Test(arguments: [
+        (["仮名", "加奈"], ["仮名", "加奈", "かな"]),
+        (["かな", "仮名"], ["かな", "仮名"]),
+        (["仮名", "かな", "加奈"], ["仮名", "かな", "加奈"]),
+    ])
+    func receivesCandidatesAndAddsKanaOnlyWhenMissing(candidates: [String], expected: [String]) throws {
+        var (session, id) = try waiting()
+        let result = session.receiveConversion(id: id, result: .success(ConversionResult(candidates: candidates)))
+        expectResult(result, handled: true, refresh: candidates[0] != "かな")
+        let selection = try #require(session.candidateSelection)
+        #expect(selection.candidates == expected)
+        #expect(selection.index == 0)
+        #expect(selection.selectedCandidate == candidates[0])
+        #expect(session.markedText == candidates[0])
+    }
+
+    @Test
+    func singleKanaCandidateCanBeSelectedWithoutChangingMarkedText() throws {
+        var (session, id) = try waiting()
+        expectResult(session.receiveConversion(id: id, result: .success(ConversionResult(candidates: ["かな"]))),
+                     handled: true)
+        #expect(session.candidateSelection?.candidates == ["かな"])
+        for key in [Key.space(shift: false), .up, .down] {
+            expectResult(session.handle(key), handled: true)
+            #expect(session.candidateSelection?.index == 0)
+        }
+        expectResult(session.handle(.enter), handled: true, commit: "かな", refresh: true)
+        #expect(session.candidateSelection == nil)
+    }
+
+    @Test(arguments: [Key.space(shift: false), .down])
+    func movesForwardAndWraps(key: Key) throws {
+        var (session, _) = try selecting()
+        for (index, text) in [(1, "加奈"), (2, "かな"), (0, "仮名")] {
+            expectResult(session.handle(key), handled: true, refresh: true)
+            #expect(session.candidateSelection?.index == index)
+            #expect(session.markedText == text)
+        }
+    }
+
+    @Test
+    func movesBackwardAndWraps() throws {
+        var (session, _) = try selecting()
+        for (index, text) in [(2, "かな"), (1, "加奈"), (0, "仮名")] {
+            expectResult(session.handle(.up), handled: true, refresh: true)
+            #expect(session.candidateSelection?.index == index)
+            #expect(session.markedText == text)
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func enterCommitsDisplayedText(isSelecting: Bool) throws {
+        var (session, id) = try prepared(isSelecting: isSelecting)
+        if isSelecting { _ = session.handle(.down) }
+        expectResult(session.handle(.enter), handled: true, commit: isSelecting ? "加奈" : "かな", refresh: true)
+        #expect(session.markedText.isEmpty)
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        expectResult(session.handle(.enter), handled: false)
+    }
+
+    @Test(arguments: [false, true], [Key.escape, .backspace])
+    func cancellationRestoresEditableReading(isSelecting: Bool, key: Key) throws {
+        var (session, id) = try prepared(isSelecting: isSelecting)
+        expectResult(session.handle(key), handled: true, refresh: isSelecting)
+        #expect(session.markedText == "かな")
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        expectResult(session.handle(.backspace), handled: true, refresh: true)
+        #expect(session.markedText == "か")
+        type("na", into: &session)
+        #expect(session.markedText == "かな")
+        expectResult(session.handle(.enter), handled: true, commit: "かな", refresh: true)
+    }
+
+    @Test(arguments: [false, true])
+    func cancellationDoesNotRestorePendingRomaji(isSelecting: Bool) throws {
+        var (session, id) = try waiting(input: "kan")
+        if isSelecting {
+            _ = session.receiveConversion(id: id, result: .success(ConversionResult(candidates: ["缶"])))
+        }
+        _ = session.handle(.escape)
+        type("a", into: &session)
+        #expect(session.markedText == "かんあ")
+        #expect(session.handle(.enter).commit == "かんあ")
+    }
+
+    @Test(arguments: [false, true], [Character("k"), "a", ".", "1"])
+    func printableCommitsDisplayedTextAndStartsNewComposition(isSelecting: Bool, character: Character) throws {
+        var (session, id) = try prepared(isSelecting: isSelecting)
+        let result = session.handle(.character(character))
+        expectResult(result, handled: true, commit: isSelecting ? "仮名" : "かな", refresh: true)
+        let expected: [Character: String] = ["k": "k", "a": "あ", ".": "。", "1": "1"]
+        #expect(session.markedText == expected[character])
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        if character == "k" {
+            type("a", into: &session)
+            #expect(session.markedText == "か")
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func printableRefreshesNewCompositionEvenWhenTextMatchesPreviousDisplay(isSelecting: Bool) throws {
+        var (session, id) = try waiting(input: "a")
+        if isSelecting {
+            _ = session.receiveConversion(id: id, result: .success(ConversionResult(candidates: ["あ"])))
+        }
+        expectResult(session.handle(.character("a")), handled: true, commit: "あ", refresh: true)
+        #expect(session.markedText == "あ")
+    }
+
+    @Test(arguments: [false, true])
+    func shiftSpaceCommitsDisplayAndFullWidthSpace(isSelecting: Bool) throws {
+        var (session, id) = try prepared(isSelecting: isSelecting)
+        expectResult(session.handle(.space(shift: true)), handled: true,
+                     commit: (isSelecting ? "仮名" : "かな") + "\u{3000}", refresh: true)
+        #expect(session.markedText.isEmpty)
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+    }
+
+    @Test(arguments: [Key.up, .down, .other])
+    func composingArrowsAndOtherCommitAndPassThrough(key: Key) {
+        var session = InputSession()
+        type("kan", into: &session)
+        expectResult(session.handle(key), handled: false, commit: "かん", refresh: true)
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [Key.up, .down, .other])
+    func convertingArrowsAndOtherCommitAndPassThrough(key: Key) throws {
+        var (session, id) = try waiting()
+        expectResult(session.handle(key), handled: false, commit: "かな", refresh: true)
+        #expect(session.markedText.isEmpty)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+    }
+
+    @Test
+    func selectingOtherCommitsAndPassesThrough() throws {
+        var (session, _) = try selecting()
+        expectResult(session.handle(.other), handled: false, commit: "仮名", refresh: true)
+        #expect(session.markedText.isEmpty)
+        #expect(session.candidateSelection == nil)
+    }
+
+    @Test(arguments: [
+        ServerError.remote(code: -32000, message: "Dictionary is not loaded"),
+        .timeout, .disconnected, .invalidResponse, .invalidRequest,
+    ])
+    func failureRestoresReadingThatCanStillBeCommitted(error: ServerError) throws {
+        var (session, id) = try waiting(input: "kan")
+        expectResult(session.receiveConversion(id: id, result: .failure(error)), handled: true)
+        #expect(session.markedText == "かん")
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        expectResult(session.handle(.enter), handled: true, commit: "かん", refresh: true)
+    }
+
+    @Test
+    func emptyCandidatesRestoreReadingAndAllowRetry() throws {
+        var (session, id) = try waiting()
+        expectResult(session.receiveConversion(id: id, result: .success(ConversionResult(candidates: []))), handled: true)
+        #expect(session.markedText == "かな")
+        #expect(session.candidateSelection == nil)
+        let retry = try conversionRequest(session.handle(.space(shift: false)))
+        #expect(retry.id != id)
+        #expect(retry.reading == "かな")
+    }
+
+    @Test
+    func mismatchedIDDoesNotEndCurrentRequest() throws {
+        var (session, id) = try waiting()
+        expectIgnored(session.receiveConversion(id: id + 1, result: response))
+        expectIgnored(session.receiveConversion(id: id + 1, result: .failure(.timeout)))
+        #expect(session.markedText == "かな")
+        expectResult(session.receiveConversion(id: id, result: response), handled: true, refresh: true)
+        #expect(session.markedText == "仮名")
+    }
+
+    @Test(arguments: [Key.escape, .backspace, .enter, .character("k"), .space(shift: true), .other])
+    func oldResultCannotReplaceNewerRequest(key: Key) throws {
+        var (session, oldID) = try waiting()
+        _ = session.handle(key)
+        if session.markedText.isEmpty { type("kana", into: &session) }
+        let request = try conversionRequest(session.handle(.space(shift: false)))
+        #expect(request.id != oldID)
+        expectIgnored(session.receiveConversion(id: oldID, result: response))
+        expectIgnored(session.receiveConversion(id: oldID, result: .failure(.disconnected)))
+        #expect(session.markedText == request.reading)
+        #expect(session.candidateSelection == nil)
+        expectResult(session.receiveConversion(id: request.id, result: response), handled: true, refresh: true)
+        #expect(session.markedText == "仮名")
+    }
+
+    @Test
+    func duplicateResultCannotReplaceSelection() throws {
+        var (session, id) = try selecting()
+        _ = session.handle(.down)
+        expectIgnored(session.receiveConversion(id: id, result: .success(ConversionResult(candidates: ["別候補"]))))
+        expectIgnored(session.receiveConversion(id: id, result: .failure(.timeout)))
+        #expect(session.markedText == "加奈")
+        #expect(session.candidateSelection?.index == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func commitCompositionCommitsDisplayAndInvalidatesRequest(isSelecting: Bool) throws {
+        var (session, id) = try prepared(isSelecting: isSelecting)
+        if isSelecting { _ = session.handle(.down) }
+        expectResult(session.commitComposition(), handled: false, commit: isSelecting ? "加奈" : "かな", refresh: true)
+        #expect(session.markedText.isEmpty)
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        expectResult(session.commitComposition(), handled: false)
+    }
+
+    @Test
+    func mouseSelectionCommitsThroughCoreAndInvalidatesSelection() throws {
+        var (session, id) = try selecting()
+        expectResult(session.selectCandidate("加奈"), handled: true, commit: "加奈", refresh: true)
+        #expect(session.markedText.isEmpty)
+        #expect(session.candidateSelection == nil)
+        expectIgnored(session.receiveConversion(id: id, result: response))
+        expectResult(session.selectCandidate("仮名"), handled: false)
+    }
+
+    @Test
+    func mouseCanSelectKanaFallback() throws {
+        var (session, _) = try selecting()
+        expectResult(session.selectCandidate("かな"), handled: true, commit: "かな", refresh: true)
+    }
+
+    @Test
+    func panelHighlightChangesCoreSelectionWithoutCommitting() throws {
+        var (session, _) = try selecting()
+        expectResult(session.highlightCandidate("加奈"), handled: true, refresh: true)
+        #expect(session.candidateSelection?.index == 1)
+        #expect(session.markedText == "加奈")
+        expectResult(session.highlightCandidate("加奈"), handled: false)
+        expectResult(session.highlightCandidate("無関係"), handled: false)
+        #expect(session.markedText == "加奈")
+        expectResult(session.handle(.enter), handled: true, commit: "加奈", refresh: true)
+        expectResult(session.highlightCandidate("仮名"), handled: false)
+    }
+
+    @Test(arguments: [false, true])
+    func panelHighlightOutsideSelectionIsIgnored(isWaiting: Bool) throws {
+        var (session, _) = try waiting()
+        if !isWaiting { _ = session.handle(.escape) }
+        expectResult(session.highlightCandidate("かな"), handled: false)
+        #expect(session.markedText == "かな")
+    }
+
+    @Test(arguments: [Key.escape, .backspace])
+    func cancellingKanaCandidateEndsSelectionWithoutTextRefresh(key: Key) throws {
+        var (session, _) = try selecting()
+        _ = session.handle(.up)
+        expectResult(session.handle(key), handled: true)
+        #expect(session.markedText == "かな")
+        #expect(session.candidateSelection == nil)
+        _ = try conversionRequest(session.handle(.space(shift: false)))
+    }
+
+    @Test
+    func unknownMouseSelectionIsIgnored() throws {
+        var (session, _) = try selecting()
+        expectResult(session.selectCandidate("無関係"), handled: false)
+        #expect(session.markedText == "仮名")
+        #expect(session.candidateSelection?.index == 0)
+        _ = session.handle(.escape)
+        expectResult(session.selectCandidate("仮名"), handled: false)
+        #expect(session.markedText == "かな")
+        _ = session.handle(.space(shift: false))
+        expectResult(session.selectCandidate("かな"), handled: false)
+    }
+
+    private var response: Result<ConversionResult, ServerError> {
+        .success(ConversionResult(candidates: ["仮名", "加奈"]))
+    }
+
+    private func waiting(input: String = "kana") throws -> (InputSession, Int) {
+        var session = InputSession()
+        type(input, into: &session)
+        let request = try conversionRequest(session.handle(.space(shift: false)))
+        return (session, request.id)
+    }
+
+    private func selecting() throws -> (InputSession, Int) {
+        var (session, id) = try waiting()
+        _ = session.receiveConversion(id: id, result: response)
+        return (session, id)
+    }
+
+    private func prepared(isSelecting: Bool) throws -> (InputSession, Int) {
+        try isSelecting ? selecting() : waiting()
+    }
+
+    private func conversionRequest(_ result: KeyResult) throws -> (id: Int, reading: String) {
+        let effect = try #require(result.effect)
+        switch effect {
+        case .requestConversion(let id, let reading): return (id, reading)
+        }
+    }
+
+    private func expectIgnored(_ result: KeyResult) {
+        expectResult(result, handled: false)
+    }
+
+    private func expectResult(_ result: KeyResult, handled: Bool, commit: String? = nil, refresh: Bool = false) {
+        #expect(result.handled == handled)
+        #expect(result.commit == commit)
+        #expect(result.refreshMarkedText == refresh)
+        #expect(result.effect == nil)
+    }
+
+    private func type(_ input: String, into session: inout InputSession) {
+        input.forEach { _ = session.handle(.character($0)) }
+    }
+}

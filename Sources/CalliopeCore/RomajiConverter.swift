@@ -6,6 +6,10 @@ struct RomajiConverter {
 
     var markedText: String { composed + pending }
 
+    init(composed: String = "") {
+        self.composed = composed
+    }
+
     mutating func append(_ character: Character) {
         pending.append(character)
         while let first = pending.first {

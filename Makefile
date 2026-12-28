@@ -43,7 +43,7 @@ $(DICT): dict-src
 test: $(DICT)
 	cargo build --locked
 	CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" cargo test --locked -- --include-ignored
-	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
+	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
 
 bundle: build $(DICT)
 	rm -rf "$(APP)"

@@ -65,26 +65,39 @@ struct InputSessionTests {
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .other])
+    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .other])
     func idleKeysPassThrough(key: Key) {
         var session = InputSession()
         let result = session.handle(key)
         #expect(!result.handled)
         #expect(result.commit == nil)
         #expect(!result.refreshMarkedText)
+        #expect(result.effect == nil)
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: ["ka", "ky", "n"])
-    func plainSpacePreservesComposition(input: String) {
+    @Test(arguments: [("ka", "か"), ("ky", "ky"), ("n", "ん"), ("kan", "かん")])
+    func plainSpaceFlushesReadingWithoutCommitting(input: String, reading: String) {
         var session = InputSession()
         type(input, into: &session)
         let before = session.markedText
         let result = session.handle(.space(shift: false))
         #expect(result.handled)
         #expect(result.commit == nil)
-        #expect(!result.refreshMarkedText)
-        #expect(session.markedText == before)
+        #expect(result.refreshMarkedText == (before != reading))
+        #expect(session.markedText == reading)
+    }
+
+    @Test
+    func printableDuringConversionCommitsReadingAndStartsNewComposition() {
+        var session = InputSession()
+        type("kana", into: &session)
+        _ = session.handle(.space(shift: false))
+        let result = session.handle(.character("k"))
+        #expect(result.handled)
+        #expect(result.commit == "かな")
+        #expect(result.refreshMarkedText)
+        #expect(session.markedText == "k")
     }
 
     @Test(arguments: [("", ""), ("ka", "か"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
