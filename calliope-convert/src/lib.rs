@@ -3,6 +3,7 @@
 //! 全文・文節とも候補数はlimit件まで。limitが2以上なら文節の読み自体も候補に含める。
 
 use calliope_dict::{Dictionary, PosClass};
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt;
@@ -88,7 +89,7 @@ pub struct Segment {
 struct Node<'a> {
     start: usize,
     end: usize,
-    surface: &'a str,
+    surface: Cow<'a, str>,
     lid: u16,
     rid: u16,
     cost: i64,
@@ -99,6 +100,14 @@ struct Lattice<'a> {
     dictionary: &'a Dictionary,
     nodes: Vec<Node<'a>>,
     ending: Vec<Vec<usize>>,
+}
+
+fn full_width_symbol(surface: &str) -> Option<char> {
+    match surface.as_bytes() {
+        [b'~'] => Some('〜'),
+        [symbol] if symbol.is_ascii_punctuation() => char::from_u32(u32::from(*symbol) + 0xFEE0),
+        _ => None,
+    }
 }
 
 fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
@@ -125,27 +134,46 @@ impl<'a> Lattice<'a> {
                     cuts[cuts.partition_point(|&cut| cut <= start)]
                 });
             for (len, entry) in dictionary.common_prefixes(&request.reading[start..end]) {
-                lattice.push(Node {
-                    start,
-                    end: start + len,
-                    surface: entry.surface,
-                    lid: entry.lid,
-                    rid: entry.rid,
-                    cost: i64::from(entry.cost),
-                    best_cost: 0,
-                });
+                lattice.push_with_symbol_variant(
+                    Node {
+                        start,
+                        end: start + len,
+                        surface: Cow::Borrowed(entry.surface),
+                        lid: entry.lid,
+                        rid: entry.rid,
+                        cost: i64::from(entry.cost),
+                        best_cost: 0,
+                    },
+                    next,
+                );
             }
-            lattice.push(Node {
-                start,
-                end: next,
-                surface: &request.reading[start..next],
-                lid: dictionary.general_noun_id(),
-                rid: dictionary.general_noun_id(),
-                cost: UNKNOWN_WORD_COST,
-                best_cost: 0,
-            });
+            lattice.push_with_symbol_variant(
+                Node {
+                    start,
+                    end: next,
+                    surface: Cow::Borrowed(&request.reading[start..next]),
+                    lid: dictionary.general_noun_id(),
+                    rid: dictionary.general_noun_id(),
+                    cost: UNKNOWN_WORD_COST,
+                    best_cost: 0,
+                },
+                next,
+            );
         }
         lattice
+    }
+
+    fn push_with_symbol_variant(&mut self, node: Node<'a>, character_end: usize) {
+        if let Some(symbol) = full_width_symbol(&node.surface).filter(|_| node.end == character_end)
+        {
+            // ponytail:記号がk個ある文では2^k通りの全角・半角がlimit件の全文候補枠を取り合う。文節ごとの候補選択（#15）が改善先。
+            self.push(Node {
+                surface: Cow::Owned(symbol.to_string()),
+                cost: node.cost - 1,
+                ..node
+            });
+        }
+        self.push(node);
     }
 
     fn push(&mut self, mut node: Node<'a>) {
@@ -199,7 +227,7 @@ impl<'a> Lattice<'a> {
             // 展開済みの表記はarenaと重複検査集合で共有し、文字列として厳密に比較する。
             let surface = match path.parent {
                 Some(parent) => format!("{}{}", node.surface, arena[parent].surface),
-                None => node.surface.to_owned(),
+                None => node.surface.to_string(),
             };
             if expanded[index].contains(surface.as_str()) {
                 continue;
@@ -344,7 +372,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
                 .iter()
                 .map(|&index| &lattice.nodes[index])
                 .filter(|node| node.start >= range[0] && node.end <= range[1])
-                .map(|node| node.surface)
+                .map(|node| node.surface.as_ref())
                 .collect::<String>();
             let mut candidates = vec![chosen];
             // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
@@ -373,5 +401,31 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
     Conversion {
         candidates: paths.into_iter().map(|path| path.surface).collect(),
         segments,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_width_symbol;
+
+    #[test]
+    fn full_width_symbol_maps_all_32_ascii_symbols() {
+        let half_width = r##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##;
+        let full_width = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
+        assert_eq!(half_width.chars().count(), 32);
+        assert_eq!(full_width.chars().count(), 32);
+        for (symbol, expected) in half_width.chars().zip(full_width.chars()) {
+            assert_eq!(full_width_symbol(&symbol.to_string()), Some(expected));
+        }
+    }
+
+    #[test]
+    fn full_width_symbol_rejects_letters_digits_and_other_surfaces() {
+        for symbol in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars() {
+            assert_eq!(full_width_symbol(&symbol.to_string()), None);
+        }
+        for surface in ["", " ", "\t", "\n", "\u{7f}", "？", "〜", "あ", "!?"] {
+            assert_eq!(full_width_symbol(surface), None);
+        }
     }
 }

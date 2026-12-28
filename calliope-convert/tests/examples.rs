@@ -4,6 +4,11 @@ use calliope_dict::Dictionary;
 const EXAMPLES: &[(&str, &str)] = &[
     ("わたしのなまえはなかのです", "私の名前は中野です"),
     ("きょうはいいてんきですね", "今日はいい天気ですね"),
+    ("きょうはいいてんきですか?", "今日はいい天気ですか？"),
+    ("?", "？"),
+    ("!", "！"),
+    ("(", "（"),
+    ("ほんとう!?", "本当！？"),
     ("にほんごをにゅうりょくする", "日本語を入力する"),
     ("おはようございます", "おはようございます"),
     ("ありがとうございます", "ありがとうございます"),
@@ -204,5 +209,41 @@ fn real_dictionary_examples_and_known_misses() {
             result.candidates[0], actual,
             "reading={reading}, expected={expected}"
         );
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let examples: &[(&str, &[&str])] = &[
+        (
+            "きょうはいいてんきですか?",
+            &["今日はいい天気ですか？", "今日はいい天気ですか?"],
+        ),
+        ("?", &["？", "?"]),
+        ("!", &["！", "!"]),
+        ("(", &["（", "("]),
+        ("ほんとう!?", &["本当！？", "本当!？", "本当！?", "本当!?"]),
+    ];
+    for &(reading, expected) in examples {
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        assert!(
+            result.candidates.len() >= expected.len(),
+            "reading={reading}"
+        );
+        assert_eq!(
+            &result.candidates[..expected.len()],
+            expected,
+            "reading={reading}"
+        );
+        if reading.len() == 1 {
+            assert_eq!(result.candidates, expected, "reading={reading}");
+        }
     }
 }

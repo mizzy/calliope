@@ -112,6 +112,79 @@ fn unknown_scalars_pass_through_even_next_to_dictionary_words() {
 }
 
 #[test]
+fn dictionary_symbol_candidates_prefer_full_width_and_deduplicate_fallback() {
+    let dict = dictionary("?\t6\t6\t-32768\t?\n", &[(0, 6, 100), (6, 0, -50)]);
+    assert_eq!(run(&dict, "?", None, 10).candidates, ["？", "?"]);
+    assert_eq!(run(&dict, "?", None, 1).candidates, ["？"]);
+}
+
+#[test]
+fn fallback_symbol_candidates_prefer_full_width_including_wave_dash() {
+    let dict = dictionary("", &[]);
+    for (reading, full_width) in [("#", "＃"), ("~", "〜")] {
+        assert_eq!(
+            run(&dict, reading, None, 10).candidates,
+            [full_width, reading]
+        );
+    }
+}
+
+#[test]
+fn digits_and_letters_do_not_get_width_variants() {
+    let dict = dictionary("7\t6\t6\t0\t7\nA\t6\t6\t0\tA\n", &[]);
+    for reading in ["7", "A", "0", "z"] {
+        assert_eq!(run(&dict, reading, None, 10).candidates, [reading]);
+    }
+}
+
+#[test]
+fn symbol_width_variants_keep_connection_costs_and_segment_structure() {
+    let dict = dictionary(
+        "あ\t3\t5\t0\t亜\n?\t6\t5\t0\t?\nい\t1\t1\t0\t伊\n",
+        &[(5, 6, 100), (5, 1, -100), (0, 6, 50), (5, 0, 10)],
+    );
+    for boundaries in [None, Some(&[1, 2][..])] {
+        let result = run(&dict, "あ?い", boundaries, 10);
+        assert_eq!(&result.candidates[..2], ["亜？伊", "亜?伊"]);
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            ["あ", "?", "い"]
+        );
+        assert_eq!(result.segments[1].candidates, ["？", "?"]);
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.candidates[0].as_str())
+                .collect::<String>(),
+            result.candidates[0]
+        );
+    }
+}
+
+#[test]
+fn fallback_symbol_width_variants_keep_general_noun_segmentation() {
+    let dict = dictionary("あ\t1\t1\t0\t亜\n", &[]);
+    let result = run(&dict, "#あ", None, 10);
+    assert_eq!(&result.candidates[..2], ["＃亜", "#亜"]);
+    assert_eq!(result.segments.len(), 1);
+    assert_eq!(result.segments[0].reading, "#あ");
+    assert_eq!(result.segments[0].candidates[0], result.candidates[0]);
+}
+
+#[test]
+fn symbol_width_variants_require_one_reading_character_and_one_surface_character() {
+    let dict = dictionary("あ\t6\t6\t0\t?\nあい\t6\t6\t-10\t!\nう\t6\t6\t0\t!?\n", &[]);
+    assert_eq!(&run(&dict, "あ", None, 10).candidates[..2], ["？", "?"]);
+    assert_eq!(run(&dict, "あい", None, 1).candidates, ["!"]);
+    assert_eq!(run(&dict, "う", None, 1).candidates, ["!?"]);
+}
+
+#[test]
 fn empty_reading_has_neither_candidates_nor_segments() {
     let dict = dictionary("", &[]);
     let result = run(&dict, "", Some(&[]), 10);
