@@ -13,6 +13,8 @@ macOS用の日本語入力メソッド（IME）です。自作のLLM推論エン
 
 かな漢字変換は、まだありません。Pyxisも、まだ使っていません。
 
+SwiftのIMEと、子プロセスとして起動するRustの`calliope-server`の2プロセスで動きます。標準入出力のJSON-RPC 2.0で通信し、現在は`ping`で起動を確認します。ひらがなの入力と確定はSwiftで行うため、サーバーの応答が遅い場合や停止中も使えます。
+
 ## リリースを入れる
 
 Apple Silicon専用です。macOS 14以降で動きます。
@@ -32,7 +34,7 @@ xattr -dr com.apple.quarantine ~/Library/Input\ Methods/Calliope.app
 
 ## ソースから入れる
 
-Swift 6のツールチェーンが要ります。Command Line Toolsだけで足り、Xcodeは要りません。
+Swift 6のツールチェーンとRust 1.85以降（cargo）が要ります。Rustはedition 2024を使います。SwiftはCommand Line Toolsだけで足り、Xcodeは要りません。
 
 ```sh
 make test       # テスト
