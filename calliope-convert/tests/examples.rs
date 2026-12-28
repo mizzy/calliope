@@ -79,6 +79,48 @@ const KNOWN_MISSES: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const SEGMENT_EXAMPLES: &[(&str, &[&str])] = &[
+    (
+        "わたしのなまえはなかのです",
+        &["わたしの", "なまえは", "なかのです"],
+    ),
+    // 簡易規則の限界として「いい」は分けない。
+    (
+        "きょうはいいてんきですね",
+        &["きょうは", "いいてんきですね"],
+    ),
+    (
+        "にほんごをにゅうりょくする",
+        &["にほんごを", "にゅうりょくする"],
+    ),
+    ("でんしゃにのります", &["でんしゃに", "のります"]),
+    ("わたしはがくせいです", &["わたしは", "がくせいです"]),
+];
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_bunsetsu_readings() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let mut misses = Vec::new();
+    for &(reading, expected) in SEGMENT_EXAMPLES {
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        let actual: Vec<_> = result
+            .segments
+            .into_iter()
+            .map(|segment| segment.reading)
+            .collect();
+        if actual != expected {
+            misses.push((reading, expected, actual));
+        }
+    }
+    assert!(misses.is_empty(), "期待と異なる文節: {misses:#?}");
+}
+
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
 fn real_dictionary_examples_and_known_misses() {

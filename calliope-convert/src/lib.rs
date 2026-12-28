@@ -6,6 +6,7 @@ use calliope_dict::{Dictionary, PosClass};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 pub const MAX_READING_SCALARS: usize = 200;
 pub const DEFAULT_LIMIT: usize = 10;
@@ -168,6 +169,7 @@ impl<'a> Lattice<'a> {
 
     fn nbest(&self, limit: usize) -> Vec<Path> {
         let mut queue = BinaryHeap::new();
+        let mut arena = Vec::<SearchState>::new();
         let mut serial = 0;
         for &index in self.ending.last().expect("EOS位置がある") {
             let node = &self.nodes[index];
@@ -176,29 +178,46 @@ impl<'a> Lattice<'a> {
                 estimate: node.best_cost + suffix_cost,
                 serial,
                 suffix_cost,
-                surface: node.surface.to_owned(),
-                reverse_nodes: vec![index],
+                node: index,
+                parent: None,
             });
             serial += 1;
         }
-        let mut expanded = vec![HashSet::new(); self.nodes.len()];
+        let mut expanded = vec![HashSet::<Rc<str>>::new(); self.nodes.len()];
         let mut surfaces = HashSet::new();
         let mut results = Vec::new();
         while let Some(path) = queue.pop() {
-            let index = *path.reverse_nodes.last().expect("経路は空でない");
+            let index = path.node;
             // 同一ノードの同表記の接尾経路は最安の1件だけ残す。
             // N件の異なる接尾表記に同一の最短接頭経路を足せばN件の異なる解になる。
             // したがって各ノードの展開もN件まででよく、重複経路の指数的な列挙を避けられる。
-            if expanded[index].len() == limit || !expanded[index].insert(path.surface.clone()) {
+            if expanded[index].len() == limit {
                 continue;
             }
             let node = &self.nodes[index];
+            // 待機中の状態には表記を持たせず、取り出したときだけ作る。
+            // 展開済みの表記はarenaと重複検査集合で共有し、文字列として厳密に比較する。
+            let surface = match path.parent {
+                Some(parent) => format!("{}{}", node.surface, arena[parent].surface),
+                None => node.surface.to_owned(),
+            };
+            if expanded[index].contains(surface.as_str()) {
+                continue;
+            }
+            let surface: Rc<str> = Rc::from(surface);
+            expanded[index].insert(Rc::clone(&surface));
             if node.start == 0 {
-                if surfaces.insert(path.surface.clone()) {
-                    let mut nodes = path.reverse_nodes;
-                    nodes.reverse();
+                if surfaces.insert(Rc::clone(&surface)) {
+                    // 経路のノード列は出力する候補だけで復元する。
+                    let mut nodes = vec![index];
+                    let mut parent = path.parent;
+                    while let Some(index) = parent {
+                        let state = &arena[index];
+                        nodes.push(state.node);
+                        parent = state.parent;
+                    }
                     results.push(Path {
-                        surface: path.surface,
+                        surface: surface.to_string(),
                         nodes,
                     });
                     if results.len() == limit {
@@ -207,19 +226,26 @@ impl<'a> Lattice<'a> {
                 }
                 continue;
             }
+            let parent = arena.len();
+            arena.push(SearchState {
+                node: index,
+                parent: path.parent,
+                surface,
+            });
             for &previous in &self.ending[node.start] {
+                if expanded[previous].len() == limit {
+                    continue;
+                }
                 let predecessor = &self.nodes[previous];
                 let suffix_cost = path.suffix_cost
                     + node.cost
                     + connection(self.dictionary, predecessor.rid, node.lid);
-                let mut reverse_nodes = path.reverse_nodes.clone();
-                reverse_nodes.push(previous);
                 queue.push(SearchPath {
                     estimate: predecessor.best_cost + suffix_cost,
                     serial,
                     suffix_cost,
-                    surface: format!("{}{}", predecessor.surface, path.surface),
-                    reverse_nodes,
+                    node: previous,
+                    parent: Some(parent),
                 });
                 serial += 1;
             }
@@ -233,13 +259,19 @@ struct Path {
     nodes: Vec<usize>,
 }
 
+struct SearchState {
+    node: usize,
+    parent: Option<usize>,
+    surface: Rc<str>,
+}
+
 #[derive(PartialEq, Eq)]
 struct SearchPath {
     estimate: i64,
     serial: usize,
     suffix_cost: i64,
-    surface: String,
-    reverse_nodes: Vec<usize>,
+    node: usize,
+    parent: Option<usize>,
 }
 
 impl Ord for SearchPath {
@@ -258,16 +290,19 @@ impl PartialOrd for SearchPath {
 }
 
 fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
-    // ponytail: Mozcのsegmenter.defによる規則表は同梱しないため、複合名詞と接頭詞だけを例外にする粗い文節分割。
+    // ponytail: Mozcのsegmenter.defによる規則表は同梱しないため、複合名詞・接頭詞・サ変名詞＋するだけを例外にする粗い文節分割。
     matches!(
         current,
         PosClass::GeneralNoun
             | PosClass::ContentNoun
+            | PosClass::SahenNoun
             | PosClass::ContentOther
+            | PosClass::SuruVerb
             | PosClass::Prefix
             | PosClass::Symbol
     ) && previous != PosClass::Prefix
         && !(previous.is_noun() && current.is_noun())
+        && !(previous == PosClass::SahenNoun && current == PosClass::SuruVerb)
 }
 
 pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conversion {
@@ -284,7 +319,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
         let mut cuts = vec![0];
         for pair in best.nodes.windows(2) {
             let previous = dictionary
-                .pos_class(lattice.nodes[pair[0]].lid)
+                .pos_class(lattice.nodes[pair[0]].rid)
                 .expect("検証済みの品詞ID");
             let current = &lattice.nodes[pair[1]];
             if starts_bunsetsu(

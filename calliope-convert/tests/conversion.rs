@@ -25,17 +25,19 @@ fn dictionary(words: &str, costs: &[(usize, usize, i16)]) -> Dictionary {
             "4 接頭詞,名詞接続,*,*,*,*,*\n",
             "5 助詞,格助詞,*,*,*,*,*\n",
             "6 記号,一般,*,*,*,*,*\n",
+            "7 名詞,サ変接続,*,*,*,*,*\n",
+            "8 動詞,自立,*,*,サ変・スル,基本形,*\n",
         ),
     )
     .unwrap();
-    let mut matrix = [0_i16; 49];
+    let mut matrix = [0_i16; 81];
     for &(rid, lid, cost) in costs {
-        matrix[rid * 7 + lid] = cost;
+        matrix[rid * 9 + lid] = cost;
     }
     fs::write(
         dir.join("connection_single_column.txt"),
         format!(
-            "7\n{}",
+            "9\n{}",
             matrix
                 .iter()
                 .map(|cost| format!("{cost}\n"))
@@ -174,6 +176,67 @@ fn bunsetsu_attaches_prefixes_compound_nouns_and_particles() {
 }
 
 #[test]
+fn bunsetsu_splits_after_a_noun_entry_ending_as_a_particle() {
+    let dict = dictionary("わたしの\t1\t5\t0\t私の\nともだち\t1\t1\t0\t友達\n", &[]);
+    let result = run(&dict, "わたしのともだち", None, 10);
+    assert_eq!(result.candidates[0], "私の友達");
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["わたしの", "ともだち"]
+    );
+}
+
+#[test]
+fn bunsetsu_splits_after_a_prefix_entry_ending_as_a_noun() {
+    let dict = dictionary("おちゃ\t4\t1\t0\tお茶\nのむ\t3\t3\t0\t飲む\n", &[]);
+    let result = run(&dict, "おちゃのむ", None, 10);
+    assert_eq!(result.candidates[0], "お茶飲む");
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["おちゃ", "のむ"]
+    );
+}
+
+#[test]
+fn bunsetsu_joins_sahen_nouns_only_with_suru_verbs() {
+    for (words, reading, expected) in [
+        (
+            "にゅうりょく\t1\t7\t0\t入力\nする\t8\t3\t0\tする\n",
+            "にゅうりょくする",
+            vec!["にゅうりょくする"],
+        ),
+        (
+            "ほん\t1\t1\t0\t本\nする\t8\t3\t0\tする\n",
+            "ほんする",
+            vec!["ほん", "する"],
+        ),
+        (
+            "にゅうりょく\t1\t7\t0\t入力\nよむ\t3\t3\t0\t読む\n",
+            "にゅうりょくよむ",
+            vec!["にゅうりょく", "よむ"],
+        ),
+    ] {
+        let result = run(&dictionary(words, &[]), reading, None, 10);
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn bunsetsu_rule_handles_all_class_transitions() {
     for (ids, expected) in [
         (vec![1, 2, 1], vec!["あいう"]),
@@ -182,6 +245,13 @@ fn bunsetsu_rule_handles_all_class_transitions() {
         (vec![1, 4, 3], vec!["あ", "いう"]),
         (vec![4, 6, 1], vec!["あい", "う"]),
         (vec![5, 1, 6], vec!["あ", "い", "う"]),
+        (vec![7, 1, 2], vec!["あいう"]),
+        (vec![1, 7, 2], vec!["あいう"]),
+        (vec![3, 7, 8], vec!["あ", "いう"]),
+        (vec![7, 8, 5], vec!["あいう"]),
+        (vec![1, 8, 5], vec!["あ", "いう"]),
+        (vec![7, 3, 5], vec!["あ", "いう"]),
+        (vec![8, 3, 1], vec!["あ", "い", "う"]),
     ] {
         let words = "あいう"
             .chars()

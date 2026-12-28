@@ -79,6 +79,14 @@ fn v2_layout_matches_golden_bytes() {
         "うえ\t1\t0\t33\tUV\nい\t0\t1\t22\t試作\na\t1\t0\t-4660\txy\na\t0\t1\t257\tZ\n",
     );
     fixture.write("dictionary09.txt", "");
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("4\n0\n-7\n13\n32767\n{}", "0\n".repeat(12)),
+    );
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,サ変接続,*,*,*,*,*\n3 動詞,自立,*,*,サ変・スル,基本形,*\n",
+    );
     let bytes = fixture.bytes();
 
     // v2の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
@@ -88,7 +96,7 @@ fn v2_layout_matches_golden_bytes() {
         4, 0, 0, 0, // 候補数
         10, 0, 0, 0, // 読み文字列のバイト数
         11, 0, 0, 0, // 表記文字列のバイト数
-        2, 0, 0, 0, // 品詞数
+        4, 0, 0, 0, // 品詞数
         6, 0, 0, 0, // 最長読みのバイト数
     ];
     assert_eq!(&bytes[..36], &header);
@@ -100,9 +108,48 @@ fn v2_layout_matches_golden_bytes() {
     // 読み索引3件の直後。表記xy、lid=1、rid=0、cost=-4660。
     let entry: [u8; 14] = [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xcc, 0xed];
     assert_eq!(&bytes[84..98], &entry);
-    // 行列の直後に品詞分類を1バイトずつ格納する。0=BOS/EOS、1=一般名詞。
-    assert_eq!(bytes.len(), 171);
-    assert_eq!(&bytes[161..], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f, 0, 1]);
+    assert_eq!(bytes.len(), 197);
+    assert_eq!(&bytes[161..169], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f]);
+    assert_eq!(&bytes[169..193], &[0; 24]);
+    // 行列の直後。0=BOS/EOS、1=一般名詞、7=サ変名詞、8=する動詞。
+    assert_eq!(&bytes[193..], &[0, 1, 7, 8]);
+}
+
+#[test]
+fn sahen_and_suru_classes_use_subcategory_and_conjugation_type() {
+    let fixture = Fixture::new();
+    let categories = [
+        ("BOS/EOS,*,*,*,*,*,*", 0, false),
+        ("名詞,一般,*,*,*,*,*", 1, true),
+        ("名詞,サ変接続,*,*,*,*,*", 7, true),
+        ("名詞,サ変接続,*,*,*,*,入力", 7, true),
+        ("動詞,自立,*,*,サ変・スル,基本形,*", 8, false),
+        ("動詞,自立,*,*,サ変・スル,連用形,する", 8, false),
+        ("動詞,自立,*,*,サ変・ズル,基本形,*", 3, false),
+        ("動詞,非自立,*,*,サ変・スル,基本形,*", 5, false),
+        ("動詞,接尾,*,*,サ変・スル,基本形,*", 5, false),
+        ("形容詞,自立,*,*,サ変・スル,基本形,*", 3, false),
+        ("名詞,一般,*,*,サ変・スル,*,*", 2, true),
+    ];
+    let dimension = categories.len();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("{dimension}\n{}", "0\n".repeat(dimension * dimension)),
+    );
+    fixture.write(
+        "id.def",
+        &categories
+            .iter()
+            .enumerate()
+            .map(|(id, (category, _, _))| format!("{id} {category}\n"))
+            .collect::<String>(),
+    );
+    let dict = fixture.load();
+    for (id, (_, expected, noun)) in categories.iter().enumerate() {
+        let class = dict.pos_class(id as u16).unwrap();
+        assert_eq!(class as u8, *expected);
+        assert_eq!(class.is_noun(), *noun);
+    }
 }
 
 #[test]

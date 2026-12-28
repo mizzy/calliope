@@ -5,7 +5,9 @@
 //! 候補[候補数]（14バイト:表記offset/len:u32、lid/rid:u16、cost:i16）、
 //! 読みUTF-8、表記UTF-8、接続コスト[N*N]:i16、品詞分類[N]:u8の順。
 //! 品詞分類は0=BOS/EOS、1=語彙指定のない一般名詞、2=その他の自立名詞、3=名詞以外の自立語、
-//! 4=接頭詞、5=付属語、6=記号。1は「名詞,一般,*,*,*,*,*」だけを表し、必ず1件とする。
+//! 4=接頭詞、5=付属語、6=記号、7=サ変名詞、8=する動詞。
+//! 7は「名詞,サ変接続」、8は「動詞,自立」かつ5番目の活用型が「サ変・スル」の品詞。
+//! 1は「名詞,一般,*,*,*,*,*」だけを表し、必ず1件とする。
 //! この一意な品詞IDを未知語に使う。
 //! offsetは各文字列領域の先頭からのバイト数。読みは昇順で一度だけ格納し、
 //! 候補は読みごとにまとめ、各領域を隙間なく覆う。同じ読みの候補は入力順を保つ。
@@ -64,6 +66,8 @@ pub enum PosClass {
     Prefix = 4,
     Functional = 5,
     Symbol = 6,
+    SahenNoun = 7,
+    SuruVerb = 8,
 }
 
 impl PosClass {
@@ -76,12 +80,17 @@ impl PosClass {
             4 => Ok(Self::Prefix),
             5 => Ok(Self::Functional),
             6 => Ok(Self::Symbol),
+            7 => Ok(Self::SahenNoun),
+            8 => Ok(Self::SuruVerb),
             _ => Err(invalid("Invalid POS class")),
         }
     }
 
     pub fn is_noun(self) -> bool {
-        matches!(self, Self::GeneralNoun | Self::ContentNoun)
+        matches!(
+            self,
+            Self::GeneralNoun | Self::ContentNoun | Self::SahenNoun
+        )
     }
 }
 
@@ -344,7 +353,9 @@ fn read_pos_classes(source_dir: &Path, dimension: usize) -> Result<Vec<PosClass>
             | ("動詞" | "形容詞", "接尾" | "非自立")
             | ("助詞" | "助動詞", _) => PosClass::Functional,
             ("名詞", "一般") if fields[1] == "名詞,一般,*,*,*,*,*" => PosClass::GeneralNoun,
+            ("名詞", "サ変接続") => PosClass::SahenNoun,
             ("名詞", _) => PosClass::ContentNoun,
+            ("動詞", "自立") if category[4] == "サ変・スル" => PosClass::SuruVerb,
             ("動詞" | "形容詞", "自立")
             | ("副詞" | "連体詞" | "接続詞" | "感動詞" | "フィラー" | "その他", _) => {
                 PosClass::ContentOther
