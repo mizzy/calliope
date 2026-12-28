@@ -179,11 +179,81 @@ fn symbol_normalization_does_not_change_other_readings_or_multi_character_nodes(
 
 #[test]
 fn non_symbol_readings_keep_ascii_symbol_surfaces_without_width_variants() {
-    for (reading, surface) in [("あ", "?"), ("7", "!"), ("A", "~"), ("？", "?")] {
+    for (reading, surface) in [("あ", "?"), ("7", "!"), ("A", "~"), ("Ａ", "?")] {
         let dict = dictionary(&format!("{reading}\t6\t6\t0\t{surface}\n"), &[]);
         let result = run(&dict, reading, None, 10);
         assert_eq!(result.candidates, [surface, reading]);
         assert_eq!(result.segments[0].candidates, [surface, reading]);
+    }
+}
+
+#[test]
+fn ascii_and_full_width_readings_share_symbol_entries_costs_and_segments() {
+    let dict = dictionary(
+        "あ\t1\t1\t0\t甲\nあ\t3\t5\t20\t乙\n?\t6\t5\t-100\t?\n~\t6\t5\t-100\t~\nい\t1\t1\t0\t伊\n",
+        &[(1, 6, 100), (5, 6, -100), (5, 1, -20)],
+    );
+    for (half_width, full_width) in [("?", "？"), ("~", "〜")] {
+        for boundaries in [None, Some(&[1, 2][..])] {
+            for limit in [1, 2, 10] {
+                let ascii_reading = format!("あ{half_width}い");
+                let full_width_reading = format!("あ{full_width}い");
+                let ascii = run(&dict, &ascii_reading, boundaries, limit);
+                let full = run(&dict, &full_width_reading, boundaries, limit);
+                assert_eq!(ascii.candidates[0], format!("乙{full_width}伊"));
+                assert_eq!(full.candidates, ascii.candidates);
+                assert_eq!(
+                    full.segments
+                        .iter()
+                        .map(|segment| segment.reading.as_str())
+                        .collect::<Vec<_>>(),
+                    ["あ", full_width, "い"]
+                );
+                assert_eq!(
+                    ascii
+                        .segments
+                        .iter()
+                        .map(|segment| segment.reading.as_str())
+                        .collect::<Vec<_>>(),
+                    ["あ", half_width, "い"]
+                );
+                assert_eq!(
+                    full.segments
+                        .iter()
+                        .map(|segment| &segment.candidates)
+                        .collect::<Vec<_>>(),
+                    ascii
+                        .segments
+                        .iter()
+                        .map(|segment| &segment.candidates)
+                        .collect::<Vec<_>>()
+                );
+                assert_eq!(
+                    full.segments
+                        .iter()
+                        .map(|segment| segment.candidates[0].as_str())
+                        .collect::<String>(),
+                    full.candidates[0]
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn symbol_lookup_keeps_multi_character_words_and_forced_scalar_boundaries() {
+    let dict = dictionary(
+        "?\t6\t6\t0\t?\n？\t1\t1\t-32768\t誤\nあ\t1\t1\t0\t亜\n?あ\t1\t1\t-5000\t半角語\n？あ\t1\t1\t-5000\t全角語\n",
+        &[],
+    );
+    for (reading, expected, symbol) in [("?あ", "半角語", "?"), ("？あ", "全角語", "？")]
+    {
+        assert_eq!(run(&dict, reading, None, 1).candidates, [expected]);
+        let forced = run(&dict, reading, Some(&[1]), 10);
+        assert_eq!(&forced.candidates[..2], ["？亜", "?亜"]);
+        assert_eq!(forced.segments[0].reading, symbol);
+        assert_eq!(forced.segments[0].candidates, ["？", "?"]);
+        assert_eq!(forced.segments[1].reading, "あ");
     }
 }
 
@@ -195,13 +265,16 @@ fn typed_symbols_with_full_width_dictionary_entries_keep_half_width_candidates()
     );
     for (reading, expected) in [
         ("?", ["？", "?"]),
+        ("？", ["？", "?"]),
         ("~", ["〜", "~"]),
+        ("〜", ["〜", "~"]),
         ("あ?~", ["亜？〜", "亜?~"]),
+        ("あ？〜", ["亜？〜", "亜?~"]),
     ] {
         let result = run(&dict, reading, None, 10);
         assert!(result.candidates.len() >= 2, "reading={reading}");
         assert_eq!(&result.candidates[..2], expected);
-        if reading.len() == 1 {
+        if reading.chars().count() == 1 {
             assert_eq!(result.candidates, expected);
             assert_eq!(result.segments[0].candidates, expected);
         }
@@ -314,22 +387,40 @@ fn segment_symbol_candidates_keep_the_whole_path_half_width_variant_second() {
 #[test]
 fn symbol_candidates_respect_limits_and_keep_the_segment_reading_without_duplicates() {
     let dict = dictionary("", &[]);
-    for (reading, full_width) in [
-        ("#", "＃"),
-        ("~", "〜"),
-        ("!?#~", "！？＃〜"),
-        ("？?〜~", "？？〜〜"),
+    for (reading, full_width, half_width) in [
+        ("#", "＃", "#"),
+        ("＃", "＃", "#"),
+        ("~", "〜", "~"),
+        ("〜", "〜", "~"),
+        ("!?#~", "！？＃〜", "!?#~"),
+        ("！？＃〜", "！？＃〜", "!?#~"),
     ] {
         for limit in [1, 2, 3, 10] {
             let result = run(&dict, reading, None, limit);
             let candidates = if limit == 1 {
                 vec![full_width]
             } else {
-                vec![full_width, reading]
+                vec![full_width, half_width]
             };
             assert_eq!(result.candidates, candidates);
             assert_eq!(result.segments[0].candidates, candidates);
         }
+    }
+
+    for (limit, segment_expected) in [
+        (1, vec!["？？〜〜"]),
+        (2, vec!["？？〜〜", "？?〜~"]),
+        (3, vec!["？？〜〜", "??~~", "？?〜~"]),
+        (10, vec!["？？〜〜", "??~~", "？?〜~"]),
+    ] {
+        let result = run(&dict, "？?〜~", None, limit);
+        let expected = if limit == 1 {
+            vec!["？？〜〜"]
+        } else {
+            vec!["？？〜〜", "??~~"]
+        };
+        assert_eq!(result.candidates, expected);
+        assert_eq!(result.segments[0].candidates, segment_expected);
     }
 
     let dict = dictionary("あ\t1\t1\t0\t甲\n", &[]);

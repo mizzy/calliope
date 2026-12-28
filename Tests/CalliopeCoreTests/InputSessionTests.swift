@@ -3,6 +3,17 @@ import Testing
 
 struct InputSessionTests {
     @Test
+    func enterCommitsFullWidthSymbolWithoutConversion() {
+        var session = InputSession()
+        let typed = session.handle(.character("?"))
+        #expect(typed.handled)
+        #expect(typed.update.commit == nil)
+        #expect(session.markedText == "？")
+        #expect(session.handle(.enter).update.commit == "？")
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test
     func charactersStayMarkedUntilEnter() {
         var session = InputSession()
         for character in "kana" {

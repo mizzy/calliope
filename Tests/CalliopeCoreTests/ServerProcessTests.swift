@@ -94,8 +94,16 @@ struct ServerProcessTests {
         if: ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"] != nil
             && ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"] != nil,
         "CALLIOPE_SERVER_PATHまたはCALLIOPE_DICTIONARY_PATHが未設定です。make testで実行します。"
-    ))
-    func realServerConversionUpdatesSession() async throws {
+    ), arguments: [
+        ("nihongowonyuuryokusuru", "にほんごをにゅうりょくする", ["日本語を入力する"]),
+        (
+            "kyouhaiitenkidesuka?", "きょうはいいてんきですか？",
+            ["今日はいい天気ですか？", "今日はいい天気ですか?"]
+        ),
+    ])
+    func realServerConversionUpdatesSession(
+        input: String, expectedReading: String, expectedCandidates: [String]
+    ) async throws {
         let executable = try #require(ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"])
         let dictionary = try #require(ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"])
         try await withServer(executableURL: URL(fileURLWithPath: executable), arguments: [dictionary]) { fixture in
@@ -105,26 +113,29 @@ struct ServerProcessTests {
             let ready = try await fixture.waitForReply(timeout: .seconds(30))
             try #require(ready == .success)
             var session = InputSession()
-            for character in "nihongowonyuuryokusuru" { _ = session.handle(.character(character)) }
+            for character in input { _ = session.handle(.character(character)) }
+            #expect(session.markedText == expectedReading)
             let effect = try #require(session.handle(.space(shift: false)).effect)
             guard case .requestConversion(let id, let reading) = effect else {
                 Issue.record("Spaceで変換要求が必要")
                 return
             }
-            #expect(reading == "にほんごをにゅうりょくする")
+            #expect(reading == expectedReading)
             let replies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 30) {
                 (result: Result<ConversionResult, ServerError>) in replies.continuation.yield(result)
             }
             #expect(session.markedText == reading)
             let reply = try await next(replies.stream, timeout: .seconds(30))
-            #expect(try reply.get().candidates.first == "日本語を入力する")
+            #expect(try Array(reply.get().candidates.prefix(expectedCandidates.count)) == expectedCandidates)
             let update = session.receiveConversion(id: id, result: reply)
             let result = try #require(update)
             #expect(result.refreshMarkedText)
-            #expect(session.markedText == "日本語を入力する")
-            #expect(session.candidateSelection?.candidates.last == reading)
-            #expect(session.handle(.enter).update.commit == "日本語を入力する")
+            #expect(session.markedText == expectedCandidates[0])
+            let selection = try #require(session.candidateSelection)
+            #expect(Array(selection.candidates.prefix(expectedCandidates.count)) == expectedCandidates)
+            #expect(selection.candidates.last == reading)
+            #expect(session.handle(.enter).update.commit == expectedCandidates[0])
         }
     }
 

@@ -5,7 +5,9 @@ const EXAMPLES: &[(&str, &str)] = &[
     ("わたしのなまえはなかのです", "私の名前は中野です"),
     ("きょうはいいてんきですね", "今日はいい天気ですね"),
     ("きょうはいいてんきですか?", "今日はいい天気ですか？"),
+    ("きょうはいいてんきですか？", "今日はいい天気ですか？"),
     ("?", "？"),
+    ("？", "？"),
     ("!", "！"),
     ("(", "（"),
     ("ほんとう!?", "本当！？"),
@@ -222,19 +224,20 @@ fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
     assert_eq!(symbols.len(), 32);
     let mut misses = Vec::new();
     for symbol in symbols {
-        let reading = symbol.to_string();
         let full_width = if symbol == '~' {
             '\u{301C}'
         } else {
             char::from_u32(u32::from(symbol) + 0xFEE0).unwrap()
         };
-        let expected = [full_width.to_string(), reading.clone()];
-        let result = convert(
-            &dictionary,
-            &ConversionRequest::new(&reading, None, DEFAULT_LIMIT).unwrap(),
-        );
-        if result.candidates.get(..2) != Some(expected.as_slice()) {
-            misses.push((reading, expected, result.candidates));
+        let expected = [full_width.to_string(), symbol.to_string()];
+        for reading in [&expected[1], &expected[0]] {
+            let result = convert(
+                &dictionary,
+                &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            );
+            if result.candidates.get(..2) != Some(expected.as_slice()) {
+                misses.push((reading.clone(), expected.clone(), result.candidates));
+            }
         }
     }
     assert!(misses.is_empty(), "期待と異なる記号候補: {misses:#?}");
@@ -248,7 +251,17 @@ fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
                 "きょうはいい天気ですか？",
             ],
         ),
+        (
+            "きょうはいいてんきですか？",
+            &[
+                "今日はいい天気ですか？",
+                "今日はいい天気ですか?",
+                "今日は良い天気ですか？",
+                "きょうはいい天気ですか？",
+            ],
+        ),
         ("?", &["？", "?"]),
+        ("？", &["？", "?"]),
         ("!", &["！", "!"]),
         ("(", &["（", "("]),
         (

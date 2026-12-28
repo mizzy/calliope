@@ -102,18 +102,19 @@ struct Lattice<'a> {
     ending: Vec<Vec<usize>>,
 }
 
-fn full_width_symbol(reading: &str) -> Option<&'static str> {
-    const SYMBOLS: &str = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
-    let index = match reading.as_bytes() {
-        [symbol @ b'!'..=b'/'] => *symbol - b'!',
-        [symbol @ b':'..=b'@'] => *symbol - b':' + 15,
-        [symbol @ b'['..=b'`'] => *symbol - b'[' + 22,
-        [symbol @ b'{'..=b'~'] => *symbol - b'{' + 28,
+fn symbol_forms(reading: &str) -> Option<(&'static str, &'static str)> {
+    const HALF_WIDTH: &str = r##"!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~"##;
+    const FULL_WIDTH: &str = "！＂＃＄％＆＇（）＊＋，－．／：；＜＝＞？＠［＼］＾＿｀｛｜｝〜";
+    // 全角記号はすべてUTF-8で3バイト。末尾の~には波ダッシュを使う。
+    let index = match reading.len() {
+        1 => HALF_WIDTH.find(reading)?,
+        3 => FULL_WIDTH.find(reading)? / 3,
         _ => return None,
     };
-    // 全角記号はすべてUTF-8で3バイト。末尾の~には波ダッシュを使う。
-    let start = usize::from(index) * 3;
-    Some(&SYMBOLS[start..start + 3])
+    Some((
+        &HALF_WIDTH[index..index + 1],
+        &FULL_WIDTH[index * 3..index * 3 + 3],
+    ))
 }
 
 fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
@@ -140,7 +141,16 @@ impl<'a> Lattice<'a> {
                 .map_or(request.reading.len(), |cuts| {
                     cuts[cuts.partition_point(|&cut| cut <= start)]
                 });
-            for (len, entry) in dictionary.common_prefixes(&request.reading[start..end]) {
+            let symbol = symbol_forms(&request.reading[start..next]);
+            let single_entries = symbol.into_iter().flat_map(|(half_width, _)| {
+                dictionary
+                    .lookup(half_width)
+                    .map(move |entry| (next - start, entry))
+            });
+            let prefixes = dictionary
+                .common_prefixes(&request.reading[start..end])
+                .filter(|(len, _)| symbol.is_none() || *len != next - start);
+            for (len, entry) in single_entries.chain(prefixes) {
                 lattice.push(Node {
                     start,
                     end: start + len,
@@ -166,9 +176,11 @@ impl<'a> Lattice<'a> {
 
     fn push(&mut self, mut node: Node<'a>) {
         let reading = &self.reading[node.start..node.end];
-        // 読みと同じASCII記号だけを全角に置き換える。
-        if let Some(symbol) = full_width_symbol(reading).filter(|_| node.surface == reading) {
-            node.surface = symbol;
+        // 読みの全半角にかかわらず、同じASCII記号の表記だけを全角にそろえる。
+        if let Some((_, full_width)) =
+            symbol_forms(reading).filter(|&(half_width, _)| node.surface == half_width)
+        {
+            node.surface = full_width;
         }
         // 前向きViterbi。各ノードまでの最小コストを後ろ向きA*の完全なヒューリスティックにする。
         let prefix = if node.start == 0 {
@@ -286,11 +298,11 @@ impl<'a> Lattice<'a> {
             let node = &self.nodes[index];
             let reading = &self.reading[node.start..node.end];
             best.push_str(node.surface);
-            half_width.push_str(if full_width_symbol(reading) == Some(node.surface) {
-                reading
-            } else {
-                node.surface
-            });
+            half_width.push_str(
+                symbol_forms(reading)
+                    .filter(|&(_, full_width)| node.surface == full_width)
+                    .map_or(node.surface, |(half_width, _)| half_width),
+            );
         }
         let mut candidates = vec![best];
         // ponytail: 全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
@@ -431,10 +443,10 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
 
 #[cfg(test)]
 mod tests {
-    use super::full_width_symbol;
+    use super::symbol_forms;
 
     #[test]
-    fn full_width_symbol_maps_all_32_ascii_symbols() {
+    fn symbol_forms_maps_all_32_ascii_symbols_and_their_full_width_forms() {
         let symbols: Vec<_> = ('!'..='~').filter(char::is_ascii_punctuation).collect();
         assert_eq!(symbols.len(), 32);
         for symbol in symbols {
@@ -443,21 +455,25 @@ mod tests {
             } else {
                 char::from_u32(u32::from(symbol) + 0xFEE0).unwrap()
             };
-            assert_eq!(
-                full_width_symbol(&symbol.to_string()),
-                Some(expected.to_string().as_str()),
-                "reading={symbol}"
-            );
+            let half_width = symbol.to_string();
+            let full_width = expected.to_string();
+            for reading in [&half_width, &full_width] {
+                assert_eq!(
+                    symbol_forms(reading),
+                    Some((half_width.as_str(), full_width.as_str())),
+                    "reading={reading}"
+                );
+            }
         }
     }
 
     #[test]
-    fn full_width_symbol_rejects_letters_digits_and_other_readings() {
+    fn symbol_forms_rejects_letters_digits_and_other_readings() {
         for symbol in "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz".chars() {
-            assert_eq!(full_width_symbol(&symbol.to_string()), None);
+            assert_eq!(symbol_forms(&symbol.to_string()), None);
         }
-        for reading in ["", " ", "\t", "\n", "\u{7f}", "？", "〜", "あ", "!?"] {
-            assert_eq!(full_width_symbol(reading), None);
+        for reading in ["", " ", "\t", "\n", "\u{7f}", "あ", "!?", "Ａ", "１", "～"] {
+            assert_eq!(symbol_forms(reading), None);
         }
     }
 }
