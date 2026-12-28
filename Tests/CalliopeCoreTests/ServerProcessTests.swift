@@ -95,14 +95,14 @@ struct ServerProcessTests {
             && ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"] != nil,
         "CALLIOPE_SERVER_PATHまたはCALLIOPE_DICTIONARY_PATHが未設定です。make testで実行します。"
     ), arguments: [
-        ("nihongowonyuuryokusuru", "にほんごをにゅうりょくする", ["日本語を入力する"]),
+        ("nihongowonyuuryokusuru", "にほんごをにゅうりょくする", "日本語を入力する"),
         (
             "kyouhaiitenkidesuka?", "きょうはいいてんきですか？",
-            ["今日はいい天気ですか？", "今日はいい天気ですか?"]
+            "今日はいい天気ですか？"
         ),
     ])
     func realServerConversionUpdatesSession(
-        input: String, expectedReading: String, expectedCandidates: [String]
+        input: String, expectedReading: String, expectedText: String
     ) async throws {
         let executable = try #require(ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"])
         let dictionary = try #require(ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"])
@@ -116,26 +116,52 @@ struct ServerProcessTests {
             for character in input { _ = session.handle(.character(character)) }
             #expect(session.markedText == expectedReading)
             let effect = try #require(session.handle(.space(shift: false)).effect)
-            guard case .requestConversion(let id, let reading) = effect else {
+            guard case .requestConversion(let id, let reading, let segmentation) = effect else {
                 Issue.record("Spaceで変換要求が必要")
                 return
             }
             #expect(reading == expectedReading)
+            #expect(segmentation == .automatic)
             let replies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
-            fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 30) {
+            fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10, segmentation: segmentation), timeout: 30) {
                 (result: Result<ConversionResult, ServerError>) in replies.continuation.yield(result)
             }
             #expect(session.markedText == reading)
             let reply = try await next(replies.stream, timeout: .seconds(30))
-            #expect(try Array(reply.get().candidates.prefix(expectedCandidates.count)) == expectedCandidates)
+            let segments = try reply.get().segments
+            #expect(segments.map { $0.candidates[0] }.joined() == expectedText)
             let update = session.receiveConversion(id: id, result: reply)
             let result = try #require(update)
             #expect(result.refreshMarkedText)
-            #expect(session.markedText == expectedCandidates[0])
-            let selection = try #require(session.candidateSelection)
-            #expect(Array(selection.candidates.prefix(expectedCandidates.count)) == expectedCandidates)
-            #expect(selection.candidates.last == reading)
-            #expect(session.handle(.enter).update.commit == expectedCandidates[0])
+            #expect(session.markedText == expectedText)
+            for (index, segment) in segments.enumerated() {
+                if index > 0 { _ = session.handle(.right(shift: false)) }
+                let selection = try #require(session.candidateSelection)
+                #expect(selection.candidates == segment.candidates)
+                #expect(selection.candidates.contains(segment.reading))
+            }
+            for _ in 1..<segments.count { _ = session.handle(.left(shift: false)) }
+            let resizeEffect = try #require(session.handle(.left(shift: true)).effect)
+            guard case .requestConversion(let resizeID, let resizeReading, let resizeSegmentation) = resizeEffect else {
+                Issue.record("Shift+左で再変換要求が必要")
+                return
+            }
+            #expect(resizeSegmentation == .resegmentTail([segments[0].reading.unicodeScalars.count - 1]))
+            let resizedReplies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
+            fixture.server.send(method: "convert", params: ConversionParams(
+                reading: resizeReading, limit: 10, segmentation: resizeSegmentation
+            ), timeout: 30) {
+                (result: Result<ConversionResult, ServerError>) in resizedReplies.continuation.yield(result)
+            }
+            #expect(session.markedText == expectedText)
+            let resizedReply = try await next(resizedReplies.stream, timeout: .seconds(30))
+            let resizedSegments = try resizedReply.get().segments
+            #expect(resizedSegments.map(\.reading).joined() == expectedReading)
+            #expect(resizedSegments[0].reading.unicodeScalars.count == segments[0].reading.unicodeScalars.count - 1)
+            #expect(session.receiveConversion(id: resizeID, result: resizedReply) != nil)
+            let resizedText = resizedSegments.map { $0.candidates[0] }.joined()
+            #expect(session.markedText == resizedText)
+            #expect(session.handle(.enter).update.commit == resizedText)
         }
     }
 

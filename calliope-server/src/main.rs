@@ -1,4 +1,4 @@
-use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, convert};
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
 use calliope_dict::Dictionary;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -99,7 +99,7 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
             return Some(error_response(
                 id.clone(),
                 -32602,
-                "Invalid params: reading, boundaries or limit",
+                "Invalid params: reading, boundaries, resegment_tail or limit",
             ));
         };
         let Some(dictionary) = dictionary else {
@@ -150,7 +150,18 @@ fn conversion_request(params: Option<&Value>) -> Result<ConversionRequest<'_>, (
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
-    ConversionRequest::new(reading, boundaries.as_deref(), limit).map_err(|_| ())
+    let resegment_tail = params
+        .get("resegment_tail")
+        .map(|value| value.as_bool().ok_or(()))
+        .transpose()?
+        .unwrap_or(false);
+    let segmentation = match (boundaries.as_deref(), resegment_tail) {
+        (None, false) => Segmentation::Automatic,
+        (Some(boundaries), false) => Segmentation::Exact(boundaries),
+        (Some(boundaries), true) => Segmentation::ResegmentTail(boundaries),
+        (None, true) => return Err(()),
+    };
+    ConversionRequest::new(reading, segmentation, limit).map_err(|_| ())
 }
 
 fn error_response(id: Value, code: i32, message: &'static str) -> String {
