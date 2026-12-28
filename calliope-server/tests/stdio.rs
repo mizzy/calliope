@@ -122,12 +122,14 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
         json!({"jsonrpc": "2.0", "method": "convert", "params": {"reading": "あい"}}),
         json!({"jsonrpc": "2.0", "id": "empty", "method": "convert", "params": {"reading": ""}}),
         json!({"jsonrpc": "2.0", "id": "ping", "method": "ping"}),
+        json!({"jsonrpc": "2.0", "id": "symbol", "method": "convert", "params": {"reading": "#", "limit": 2}}),
+        json!({"jsonrpc": "2.0", "id": "full-width-symbol", "method": "convert", "params": {"reading": "＃", "limit": 2}}),
     ].iter().map(|request| format!("{request}\n")).collect::<String>();
     let output = exchange(Some(&path), requests.as_bytes());
     std::fs::remove_dir_all(dir).unwrap();
     assert!(output.stderr.is_empty());
     let replies = replies(&output);
-    assert_eq!(replies.len(), 5);
+    assert_eq!(replies.len(), 7);
     assert_eq!(
         replies[0]["result"],
         json!({"candidates": ["愛", "亜伊"], "segments": [{"reading": "あい", "candidates": ["愛", "あい"]}]})
@@ -145,6 +147,20 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
         json!({"candidates": [], "segments": []})
     );
     assert_eq!(replies[4]["result"], json!({}));
+    assert_eq!(
+        replies[5],
+        json!({"jsonrpc": "2.0", "id": "symbol", "result": {
+            "candidates": ["＃", "#"],
+            "segments": [{"reading": "#", "candidates": ["＃", "#"]}]
+        }})
+    );
+    assert_eq!(
+        replies[6],
+        json!({"jsonrpc": "2.0", "id": "full-width-symbol", "result": {
+            "candidates": ["＃", "#"],
+            "segments": [{"reading": "＃", "candidates": ["＃", "#"]}]
+        }})
+    );
 }
 
 #[test]

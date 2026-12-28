@@ -97,7 +97,7 @@ struct RomajiConverterTests {
         ("kanya", "かにゃ"), ("na", "な"), ("nya", "にゃ"),
         ("nka", "んか"), ("nnna", "んな"),
         ("sumimasen.", "すみません。"), ("hon.", "ほん。"), ("hon,", "ほん、"),
-        ("kan-", "かんー"), ("san1", "さん1"), ("n!", "ん!"),
+        ("kan-", "かんー"), ("san1", "さん1"), ("n!", "ん！"),
         ("ny.", "んy。"), ("nyka", "んyか"),
     ])
     func nasalRules(input: String, expected: String) {
@@ -112,16 +112,35 @@ struct RomajiConverterTests {
         #expect(convert(input) == expected)
     }
 
+    private static let addedSymbols = (UInt32(0x21)...UInt32(0x7E)).compactMap { value -> Character? in
+        let character = Character(UnicodeScalar(value)!)
+        guard !character.isLetter, !character.isNumber, !"-.,[]".contains(character) else { return nil }
+        return character
+    }
+
+    @Test(arguments: addedSymbols)
+    func asciiSymbolsComposeImmediatelyAndDoNotProduceSokuon(symbol: Character) {
+        #expect(Self.addedSymbols.count == 27)
+        let value = UInt32(symbol.asciiValue!)
+        let expected = String(UnicodeScalar(symbol == "~" ? 0x301C : value + 0xFEE0)!)
+        var converter = RomajiConverter()
+        converter.append(symbol)
+        #expect(converter.markedText == expected)
+        converter.append(symbol)
+        #expect(converter.markedText == expected + expected)
+        #expect(converter.flush() == expected + expected)
+        #expect(!RomajiTable.prefixes.contains(String(symbol)))
+    }
+
     @Test(arguments: [
         ("0123456789", "0123456789"), ("ABCXYZ", "ABCXYZ"),
-        ("!?/@#$%^&*()_+=:;{}\\|\"'<>~`", "!?/@#$%^&*()_+=:;{}\\|\"'<>~`"),
-        ("Ka2!", "Kあ2!"), ("q", "q"), ("k1a", "k1あ"),
+        ("Ka2!", "Kあ2！"), ("q", "q"), ("k1a", "k1あ"),
     ])
     func passthrough(input: String, expected: String) {
         #expect(convert(input) == expected)
     }
 
-    @Test(arguments: [("kza", "kざ"), ("shka", "shか"), ("kya!", "きゃ!"), ("kA", "kA")])
+    @Test(arguments: [("kza", "kざ"), ("shka", "shか"), ("kya!", "きゃ！"), ("kA", "kA")])
     func brokenSequences(input: String, expected: String) {
         #expect(convert(input) == expected)
     }
@@ -129,6 +148,15 @@ struct RomajiConverterTests {
     @Test(arguments: [
         ("kanya", ["k", "か", "かn", "かny", "かにゃ"]),
         ("tcha", ["t", "tc", "っch", "っちゃ"]),
+        ("k?", ["k", "k？"]),
+        ("n?", ["n", "ん？"]),
+        ("nn!", ["n", "ん", "ん！"]),
+        ("'", ["＇"]),
+        ("a'", ["あ", "あ＇"]),
+        ("k'", ["k", "k＇"]),
+        ("n'", ["n", "ん"]),
+        ("nn'", ["n", "ん", "ん＇"]),
+        ("n''", ["n", "ん", "ん＇"]),
     ])
     func incrementalComposition(input: String, expected: [String]) {
         #expect(input.count == expected.count)

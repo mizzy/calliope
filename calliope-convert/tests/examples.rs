@@ -4,6 +4,13 @@ use calliope_dict::Dictionary;
 const EXAMPLES: &[(&str, &str)] = &[
     ("わたしのなまえはなかのです", "私の名前は中野です"),
     ("きょうはいいてんきですね", "今日はいい天気ですね"),
+    ("きょうはいいてんきですか?", "今日はいい天気ですか？"),
+    ("きょうはいいてんきですか？", "今日はいい天気ですか？"),
+    ("?", "？"),
+    ("？", "？"),
+    ("!", "！"),
+    ("(", "（"),
+    ("ほんとう!?", "本当！？"),
     ("にほんごをにゅうりょくする", "日本語を入力する"),
     ("おはようございます", "おはようございます"),
     ("ありがとうございます", "ありがとうございます"),
@@ -204,5 +211,80 @@ fn real_dictionary_examples_and_known_misses() {
             result.candidates[0], actual,
             "reading={reading}, expected={expected}"
         );
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let symbols: Vec<_> = ('!'..='~').filter(char::is_ascii_punctuation).collect();
+    assert_eq!(symbols.len(), 32);
+    let mut misses = Vec::new();
+    for symbol in symbols {
+        let full_width = if symbol == '~' {
+            '\u{301C}'
+        } else {
+            char::from_u32(u32::from(symbol) + 0xFEE0).unwrap()
+        };
+        let expected = [full_width.to_string(), symbol.to_string()];
+        for reading in [&expected[1], &expected[0]] {
+            let result = convert(
+                &dictionary,
+                &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            );
+            if result.candidates.get(..2) != Some(expected.as_slice()) {
+                misses.push((reading.clone(), expected.clone(), result.candidates));
+            }
+        }
+    }
+    assert!(misses.is_empty(), "期待と異なる記号候補: {misses:#?}");
+    let examples: &[(&str, &[&str])] = &[
+        (
+            "きょうはいいてんきですか?",
+            &[
+                "今日はいい天気ですか？",
+                "今日はいい天気ですか?",
+                "今日は良い天気ですか？",
+                "きょうはいい天気ですか？",
+            ],
+        ),
+        (
+            "きょうはいいてんきですか？",
+            &[
+                "今日はいい天気ですか？",
+                "今日はいい天気ですか?",
+                "今日は良い天気ですか？",
+                "きょうはいい天気ですか？",
+            ],
+        ),
+        ("?", &["？", "?"]),
+        ("？", &["？", "?"]),
+        ("!", &["！", "!"]),
+        ("(", &["（", "("]),
+        (
+            "ほんとう!?",
+            &["本当！？", "本当!?", "ほんとう！？", "本島！？"],
+        ),
+    ];
+    for &(reading, expected) in examples {
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        assert!(
+            result.candidates.len() >= expected.len(),
+            "reading={reading}"
+        );
+        assert_eq!(
+            &result.candidates[..expected.len()],
+            expected,
+            "reading={reading}"
+        );
+        if reading.len() == 1 {
+            assert_eq!(result.candidates, expected, "reading={reading}");
+        }
     }
 }
