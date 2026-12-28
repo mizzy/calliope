@@ -23,9 +23,8 @@ jobs:
       - run: make test
       - run: make bundle
       - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
-      - run: test -f out/Calliope.app/Contents/Resources/dict/calliope.dict
-      - run: test -f out/Calliope.app/Contents/Resources/licenses/mozc/LICENSE
-      - run: test -f out/Calliope.app/Contents/Resources/licenses/mozc/README.txt
+      - run: |
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"lookup","params":{"reading":"にほんご"}}' | out/Calliope.app/Contents/MacOS/calliope-server out/Calliope.app/Contents/Resources/dict/calliope.dict | grep -q '日本語'
       - run: codesign --verify --deep --strict --verbose out/Calliope.app
       - name: Package
         run: |

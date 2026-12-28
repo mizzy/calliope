@@ -7,14 +7,12 @@ fn main() -> io::Result<()> {
         Some(path) => match Dictionary::load(&path) {
             Ok(dictionary) => Some(dictionary),
             Err(error) => {
-                eprintln!("calliope-server: Failed to load dictionary: {error}");
+                eprintln!("Failed to load dictionary: {error}");
                 std::process::exit(1);
             }
         },
         None => {
-            eprintln!(
-                "calliope-server: Dictionary path was not provided; continuing without a dictionary"
-            );
+            eprintln!("Dictionary path was not provided; continuing without a dictionary");
             None
         }
     };
