@@ -270,27 +270,6 @@ struct ConversionSessionTests {
         expectUpdate(session.selectCandidate("かな"), commit: "かな", refresh: true, listChanged: true)
     }
 
-    @Test
-    func panelHighlightChangesCoreSelectionWithoutCommitting() throws {
-        var (session, _) = try selecting()
-        expectUpdate(session.highlightCandidate("加奈"), refresh: true)
-        #expect(session.candidateSelection?.index == 1)
-        #expect(session.markedText == "加奈")
-        expectIgnored(session.highlightCandidate("加奈"))
-        expectIgnored(session.highlightCandidate("無関係"))
-        #expect(session.markedText == "加奈")
-        expectResult(session.handle(.enter), handled: true, commit: "加奈", refresh: true, listChanged: true)
-        expectIgnored(session.highlightCandidate("仮名"))
-    }
-
-    @Test(arguments: [false, true])
-    func panelHighlightOutsideSelectionIsIgnored(isWaiting: Bool) throws {
-        var (session, _) = try waiting()
-        if !isWaiting { _ = session.handle(.escape) }
-        expectIgnored(session.highlightCandidate("かな"))
-        #expect(session.markedText == "かな")
-    }
-
     @Test(arguments: [Key.escape, .backspace])
     func cancellingKanaCandidateEndsSelectionWithoutTextRefresh(key: Key) throws {
         var (session, _) = try selecting()
@@ -321,6 +300,27 @@ struct ConversionSessionTests {
         #expect(session.markedText == "かな")
         _ = session.handle(.space(shift: false))
         expectIgnored(session.selectCandidate("かな"))
+    }
+
+    @Test
+    func stateKindFollowsSessionTransitionsWithoutExposingInput() throws {
+        var session = InputSession()
+        #expect(session.stateKind == "composing")
+        type("kana", into: &session)
+        #expect(session.stateKind == "composing")
+        let request = try conversionRequest(session.handle(.space(shift: false)))
+        #expect(session.stateKind == "converting")
+        _ = session.receiveConversion(id: request.id, result: response)
+        #expect(session.stateKind == "selecting")
+        _ = session.handle(.space(shift: false))
+        #expect(session.stateKind == "selecting")
+        _ = session.selectCandidate("加奈")
+        #expect(session.stateKind == "composing")
+        type("kana", into: &session)
+        let retry = try conversionRequest(session.handle(.space(shift: false)))
+        #expect(session.stateKind == "converting")
+        _ = session.receiveConversion(id: retry.id, result: .failure(.timeout))
+        #expect(session.stateKind == "composing")
     }
 
     private var response: Result<ConversionResult, ServerError> {

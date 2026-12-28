@@ -1,6 +1,7 @@
 import Cocoa
 import InputMethodKit
 import CalliopeCore
+import os
 
 signal(SIGPIPE, SIG_IGN)
 
@@ -11,6 +12,8 @@ guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethod
     NSLog("Calliope: missing input method bundle metadata.")
     exit(1)
 }
+
+let candidateLogger = Logger(subsystem: bundleIdentifier, category: "candidates")
 
 // IMKServerをプロセスの終了まで保持する。
 guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {

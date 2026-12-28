@@ -76,6 +76,15 @@ public struct InputSession {
     private var state = State.composing(RomajiConverter())
     private var nextRequestID = 0
 
+    /// 診断用の状態名。入力内容や候補は含めない。
+    public var stateKind: String {
+        switch state {
+        case .composing: return "composing"
+        case .converting: return "converting"
+        case .selecting: return "selecting"
+        }
+    }
+
     public var markedText: String {
         switch state {
         case .composing(let converter): return converter.markedText
@@ -173,17 +182,6 @@ public struct InputSession {
         }
         state = .selecting(reading: reading, selection: selection)
         return handle(.enter).update
-    }
-
-    public mutating func highlightCandidate(_ candidate: String) -> InputUpdate? {
-        guard case .selecting(let reading, var selection) = state,
-              selection.selectedCandidate != candidate, selection.select(candidate) else {
-            return nil
-        }
-        let before = markedText
-        let previousCandidates = candidateSelection?.candidates
-        state = .selecting(reading: reading, selection: selection)
-        return update(before: before, previousCandidates: previousCandidates)
     }
 
     public mutating func commitComposition() -> InputUpdate {

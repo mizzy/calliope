@@ -1,6 +1,7 @@
 import Cocoa
 import InputMethodKit
 import CalliopeCore
+import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
@@ -16,7 +17,18 @@ class CalliopeInputController: IMKInputController {
             shift: event.modifierFlags.contains(.shift),
             commandLike: !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
         )
+        let kind = keyKind(key)
+        let stateBefore = session.stateKind
+        let indexBefore = session.candidateSelection?.index ?? -1
         let result = session.handle(key)
+        let stateAfter = session.stateKind
+        let indexAfter = session.candidateSelection?.index ?? -1
+        let count = session.candidateSelection?.candidates.count ?? 0
+        candidateLogger.notice("""
+            event=key kind=\(kind, privacy: .public) state_before=\(stateBefore, privacy: .public) \
+            state_after=\(stateAfter, privacy: .public) index_before=\(indexBefore, privacy: .public) \
+            index_after=\(indexAfter, privacy: .public) count=\(count, privacy: .public) handled=\(result.handled, privacy: .public)
+            """)
         updateClient(result.update, client: client)
         if let effect = result.effect { perform(effect, client: client) }
         return result.handled
@@ -39,6 +51,8 @@ class CalliopeInputController: IMKInputController {
     }
 
     override func candidateSelected(_ candidateString: NSAttributedString!) {
+        let index = candidateIndex(candidateString)
+        candidateLogger.notice("event=candidateSelected index=\(index, privacy: .public)")
         guard let candidateString, let client = client() else { return }
         if let update = session.selectCandidate(candidateString.string) {
             updateClient(update, client: client)
@@ -46,10 +60,9 @@ class CalliopeInputController: IMKInputController {
     }
 
     override func candidateSelectionChanged(_ candidateString: NSAttributedString!) {
-        guard let candidateString, let client = client() else { return }
-        if let update = session.highlightCandidate(candidateString.string) {
-            updateClient(update, client: client)
-        }
+        let index = candidateIndex(candidateString)
+        let selectedIndex = session.candidateSelection?.index ?? -1
+        candidateLogger.notice("event=candidateSelectionChanged index=\(index, privacy: .public) selected_index=\(selectedIndex, privacy: .public)")
     }
 
     private func updateClient(_ update: InputUpdate, client: IMKTextInput) {
@@ -73,19 +86,46 @@ class CalliopeInputController: IMKInputController {
 
     private func updateCandidateWindow(_ update: InputUpdate) {
         guard session.candidateSelection != nil else {
-            candidateWindow.hide()
+            hideCandidateWindow()
             return
         }
-        if update.candidateListChanged { candidateWindow.update() }
-        candidateWindow.show(kIMKLocateCandidatesBelowHint)
-        // update()やshow()の同期コールバックで選択が変わることがある。
+        if update.candidateListChanged {
+            candidateLogger.notice("event=window action=update")
+            candidateWindow.update()
+            candidateLogger.notice("event=window action=show")
+            candidateWindow.show(kIMKLocateCandidatesBelowHint)
+        }
+        // パネル操作中の同期コールバックに備え、現在の選択を読み直す。
         guard let selection = session.candidateSelection else {
-            candidateWindow.hide()
+            hideCandidateWindow()
             return
         }
         let identifier = candidateWindow.candidateStringIdentifier(selection.selectedCandidate)
-        if !candidateWindow.selectCandidate(withIdentifier: identifier) {
-            NSLog("Calliope: failed to select candidate identifier %ld", identifier)
+        candidateLogger.notice("event=window action=candidateStringIdentifier identifier=\(identifier, privacy: .public)")
+        let selected = candidateWindow.selectCandidate(withIdentifier: identifier)
+        candidateLogger.notice("event=window action=selectCandidate result=\(selected, privacy: .public)")
+    }
+
+    private func hideCandidateWindow() {
+        candidateLogger.notice("event=window action=hide")
+        candidateWindow.hide()
+    }
+
+    private func candidateIndex(_ candidateString: NSAttributedString?) -> Int {
+        guard let candidateString else { return -1 }
+        return session.candidateSelection?.candidates.firstIndex(of: candidateString.string) ?? -1
+    }
+
+    private func keyKind(_ key: Key) -> String {
+        switch key {
+        case .character: return "char"
+        case .space: return "space"
+        case .enter: return "enter"
+        case .backspace: return "backspace"
+        case .escape: return "escape"
+        case .up: return "up"
+        case .down: return "down"
+        case .other: return "other"
         }
     }
 
@@ -96,7 +136,24 @@ class CalliopeInputController: IMKInputController {
             conversionServer.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 2) {
                 [weak self] (response: Result<ConversionResult, ServerError>) in
                 guard let self else { return }
-                if let update = self.session.receiveConversion(id: id, result: response) {
+                let kind: String
+                let responseCount: Int
+                switch response {
+                case .success(let conversion):
+                    kind = "success"
+                    responseCount = conversion.candidates.count
+                case .failure:
+                    kind = "failure"
+                    responseCount = 0
+                }
+                let update = self.session.receiveConversion(id: id, result: response)
+                let applied = update != nil
+                let count = self.session.candidateSelection?.candidates.count ?? 0
+                candidateLogger.notice("""
+                    event=conversion kind=\(kind, privacy: .public) applied=\(applied, privacy: .public) \
+                    response_count=\(responseCount, privacy: .public) count=\(count, privacy: .public)
+                    """)
+                if let update {
                     // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
                     self.updateClient(update, client: client)
                 }
