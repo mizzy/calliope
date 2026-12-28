@@ -168,21 +168,22 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
-        ("chokp", "ちょkp", "ちょk", Character("u"), "ちょく"),
+        ("chokp", "ちょkp", "ちょk", "u", "ちょく"),
         ("kyp", "kyp", "ky", "o", "きょ"),
         ("kkp", "っkp", "っk", "a", "っか"),
         ("kstp", "kstp", "kst", "u", "ksつ"),
         ("np", "んp", "ん", "a", "んあ"),
+        ("tcp", "tcp", "tc", "hi", "っち"),
     ])
     func appendAfterBackspaceResumesTrailingRomaji(
-        input: String, marked: String, deleted: String, character: Character, expected: String
+        input: String, marked: String, deleted: String, continuation: String, expected: String
     ) {
         var converter = RomajiConverter()
         input.forEach { converter.append($0) }
         #expect(converter.markedText == marked)
         converter.backspace()
         #expect(converter.markedText == deleted)
-        converter.append(character)
+        continuation.forEach { converter.append($0) }
         #expect(converter.markedText == expected)
         #expect(converter.flush() == expected)
         #expect(converter.markedText.isEmpty)
@@ -204,15 +205,16 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
-        ("ちょk", Character("u"), "ちょく"),
+        ("ちょk", "u", "ちょく"),
         ("ky", "o", "きょ"),
         ("xts", "u", "っ"),
         ("kst", "u", "ksつ"),
+        ("tc", "hi", "っち"),
     ])
-    func restoredTrailingRomajiResumesComposition(reading: String, character: Character, expected: String) {
+    func restoredTrailingRomajiResumesComposition(reading: String, continuation: String, expected: String) {
         var converter = RomajiConverter(composed: reading)
         #expect(converter.markedText == reading)
-        converter.append(character)
+        continuation.forEach { converter.append($0) }
         #expect(converter.markedText == expected)
         #expect(converter.flush() == expected)
         #expect(converter.markedText.isEmpty)
