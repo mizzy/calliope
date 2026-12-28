@@ -1,4 +1,4 @@
-use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, convert};
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
 use calliope_dict::Dictionary;
 
 const EXAMPLES: &[(&str, &str)] = &[
@@ -141,7 +141,7 @@ fn real_dictionary_bunsetsu_readings() {
     for &(reading, expected) in SEGMENT_EXAMPLES {
         let result = convert(
             &dictionary,
-            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
         );
         let actual: Vec<_> = result
             .segments
@@ -157,7 +157,7 @@ fn real_dictionary_bunsetsu_readings() {
         assert_ne!(expected, actual);
         let result = convert(
             &dictionary,
-            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
         );
         assert_eq!(
             result
@@ -182,7 +182,7 @@ fn real_dictionary_examples_and_known_misses() {
     for &(reading, expected) in EXAMPLES {
         let result = convert(
             &dictionary,
-            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
         );
         if result.candidates[0] != expected {
             misses.push((reading, expected, result.candidates[0].clone()));
@@ -205,7 +205,7 @@ fn real_dictionary_examples_and_known_misses() {
         assert_ne!(expected, actual);
         let result = convert(
             &dictionary,
-            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
         );
         assert_eq!(
             result.candidates[0], actual,
@@ -233,7 +233,7 @@ fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
         for reading in [&expected[1], &expected[0]] {
             let result = convert(
                 &dictionary,
-                &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+                &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
             );
             if result.candidates.get(..2) != Some(expected.as_slice()) {
                 misses.push((reading.clone(), expected.clone(), result.candidates));
@@ -272,7 +272,7 @@ fn real_dictionary_symbol_candidates_prefer_full_width_then_half_width() {
     for &(reading, expected) in examples {
         let result = convert(
             &dictionary,
-            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+            &ConversionRequest::new(reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap(),
         );
         assert!(
             result.candidates.len() >= expected.len(),

@@ -76,7 +76,7 @@ struct InputSessionTests {
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .other])
+    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .left(shift: false), .right(shift: false), .left(shift: true), .right(shift: true), .other])
     func idleKeysPassThrough(key: Key) {
         var session = InputSession()
         let result = session.handle(key)

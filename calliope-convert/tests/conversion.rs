@@ -1,4 +1,4 @@
-use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, convert};
+use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert};
 use calliope_dict::Dictionary;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -56,7 +56,12 @@ fn dictionary(words: &str, costs: &[(usize, usize, i16)]) -> Dictionary {
 fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: usize) -> Conversion {
     convert(
         dict,
-        &ConversionRequest::new(reading, boundaries, limit).unwrap(),
+        &ConversionRequest::new(
+            reading,
+            boundaries.map_or(Segmentation::Automatic, Segmentation::Exact),
+            limit,
+        )
+        .unwrap(),
     )
 }
 
@@ -502,6 +507,114 @@ fn fallback_is_available_where_forced_boundaries_remove_all_real_words() {
 }
 
 #[test]
+fn resegment_tail_preserves_exact_prefix_cuts_and_uses_scalar_offsets() {
+    let dict = dictionary(
+        "あ\t3\t3\t0\t亜\nい\t3\t3\t0\t伊\nう\t3\t3\t0\t宇\nえ\t3\t3\t0\t絵\nお\t3\t3\t0\t尾\nあい😀うえお\t1\t1\t-100\t全部\n",
+        &[],
+    );
+    let request =
+        ConversionRequest::new("あい😀うえお", Segmentation::ResegmentTail(&[1, 4]), 10).unwrap();
+    let result = convert(&dict, &request);
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["あ", "い😀う", "え", "お"]
+    );
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.candidates[0].as_str())
+            .collect::<String>(),
+        result.candidates[0]
+    );
+    assert!(
+        !result
+            .candidates
+            .iter()
+            .any(|candidate| candidate.contains("全部"))
+    );
+    for segment in &result.segments {
+        assert!(segment.candidates.contains(&segment.reading));
+    }
+}
+
+#[test]
+fn resegment_tail_uses_normal_bunsetsu_rules_including_particle_attachment() {
+    let dict = dictionary(
+        "あ\t3\t3\t0\t亜\nい\t3\t3\t0\t伊\nにほん\t2\t2\t0\t日本\nご\t1\t1\t0\t語\nを\t5\t5\t0\tを\nよむ\t3\t3\t0\t読む\n。\t6\t6\t0\t。\n",
+        &[],
+    );
+    let reading = "あいにほんごをよむ。";
+    let result = convert(
+        &dict,
+        &ConversionRequest::new(reading, Segmentation::ResegmentTail(&[2]), 10).unwrap(),
+    );
+    assert_eq!(
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["あい", "にほんごを", "よむ", "。"]
+    );
+    assert_eq!(run(&dict, reading, Some(&[2]), 10).segments.len(), 2);
+    assert_eq!(
+        convert(
+            &dict,
+            &ConversionRequest::new(reading, Segmentation::ResegmentTail(&[]), 10).unwrap()
+        ),
+        run(&dict, reading, None, 10)
+    );
+}
+
+#[test]
+fn segmentation_modes_distinguish_empty_exact_boundaries_from_automatic() {
+    let dict = dictionary(
+        "あ\t3\t3\t0\t亜\nい\t3\t3\t0\t伊\nう\t3\t3\t0\t宇\nえ\t3\t3\t0\t絵\n",
+        &[],
+    );
+    for (segmentation, expected) in [
+        (Segmentation::Automatic, vec!["あ", "い", "う", "え"]),
+        (Segmentation::Exact(&[]), vec!["あいうえ"]),
+        (Segmentation::Exact(&[2]), vec!["あい", "うえ"]),
+        (
+            Segmentation::ResegmentTail(&[]),
+            vec!["あ", "い", "う", "え"],
+        ),
+        (Segmentation::ResegmentTail(&[2]), vec!["あい", "う", "え"]),
+    ] {
+        let result = convert(
+            &dict,
+            &ConversionRequest::new("あいうえ", segmentation, 10).unwrap(),
+        );
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn resegment_tail_validates_boundaries_at_construction() {
+    for reading in ["", "あい"] {
+        assert!(ConversionRequest::new(reading, Segmentation::ResegmentTail(&[]), 10).is_ok());
+    }
+    for boundaries in [&[0][..], &[2], &[1, 1], &[usize::MAX]] {
+        assert!(
+            ConversionRequest::new("あい", Segmentation::ResegmentTail(boundaries), 10).is_err()
+        );
+    }
+}
+
+#[test]
 fn bunsetsu_attaches_prefixes_compound_nouns_and_particles() {
     let dict = dictionary(
         "お\t4\t4\t0\tお\nにほん\t2\t2\t0\t日本\nご\t1\t1\t0\t語\nを\t5\t5\t0\tを\nよむ\t3\t3\t0\t読む\n。\t6\t6\t0\t。\n",
@@ -682,14 +795,28 @@ fn segment_reading_keeps_its_nbest_rank_when_already_within_limit() {
 #[test]
 fn invalid_boundaries_and_limits_are_rejected_once_at_construction() {
     for boundaries in [&[0][..], &[3], &[4], &[2, 1], &[1, 1], &[usize::MAX]] {
-        assert!(ConversionRequest::new("あ😀い", Some(boundaries), 10).is_err());
+        assert!(ConversionRequest::new("あ😀い", Segmentation::Exact(boundaries), 10).is_err());
     }
-    assert!(ConversionRequest::new("", Some(&[1]), 10).is_err());
+    assert!(ConversionRequest::new("", Segmentation::Exact(&[1]), 10).is_err());
     for limit in [0, 101, usize::MAX] {
-        assert!(ConversionRequest::new("あ", None, limit).is_err());
+        assert!(ConversionRequest::new("あ", Segmentation::Automatic, limit).is_err());
     }
-    assert!(ConversionRequest::new(&"あ".repeat(MAX_READING_SCALARS + 1), None, 10).is_err());
-    assert!(ConversionRequest::new(&"😀".repeat(MAX_READING_SCALARS), None, 100).is_ok());
+    assert!(
+        ConversionRequest::new(
+            &"あ".repeat(MAX_READING_SCALARS + 1),
+            Segmentation::Automatic,
+            10
+        )
+        .is_err()
+    );
+    assert!(
+        ConversionRequest::new(
+            &"😀".repeat(MAX_READING_SCALARS),
+            Segmentation::Automatic,
+            100
+        )
+        .is_ok()
+    );
 }
 
 #[test]

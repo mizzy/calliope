@@ -1,3 +1,5 @@
+import Foundation
+
 public enum Key: Equatable, Sendable {
     case character(Character)
     case space(shift: Bool)
@@ -6,6 +8,8 @@ public enum Key: Equatable, Sendable {
     case escape
     case down
     case up
+    case left(shift: Bool)
+    case right(shift: Bool)
     case other
 
     public init(keyCode: UInt16, characters: String?, shift: Bool, commandLike: Bool) {
@@ -17,6 +21,8 @@ public enum Key: Equatable, Sendable {
         case 53: self = .escape
         case 125: self = .down
         case 126: self = .up
+        case 123: self = .left(shift: shift)
+        case 124: self = .right(shift: shift)
         default:
             guard let characters, characters.count == 1,
                   let character = characters.first, let ascii = character.asciiValue,
@@ -27,7 +33,7 @@ public enum Key: Equatable, Sendable {
 }
 
 public enum InputEffect: Equatable, Sendable {
-    case requestConversion(id: Int, reading: String)
+    case requestConversion(id: Int, reading: String, segmentation: Segmentation)
 }
 
 public struct InputUpdate: Sendable {
@@ -64,12 +70,92 @@ public struct CandidateSelection: Equatable, Sendable {
     }
 }
 
+/// 空でない文節列、元の読み、範囲内の注目位置を一緒に保持する。
+private struct SegmentSelection {
+    private struct Segment {
+        let reading: String
+        var selection: CandidateSelection
+    }
+
+    let reading: String
+    private var segments: [Segment]
+    private var focusedIndex = 0
+
+    init?(reading: String, segments: [ConversionSegment]) {
+        guard !segments.isEmpty,
+              segments.map(\.reading).joined().unicodeScalars.elementsEqual(reading.unicodeScalars) else { return nil }
+        var normalized: [Segment] = []
+        for segment in segments {
+            guard !segment.reading.isEmpty,
+                  let selection = CandidateSelection(reading: segment.reading, candidates: segment.candidates) else { return nil }
+            normalized.append(Segment(reading: segment.reading, selection: selection))
+        }
+        self.reading = reading
+        self.segments = normalized
+    }
+
+    var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
+    var candidateSelection: CandidateSelection { segments[focusedIndex].selection }
+    var focusedReadingLength: Int { segments[focusedIndex].reading.unicodeScalars.count }
+    var focusedRange: NSRange {
+        NSRange(
+            location: segments[..<focusedIndex].reduce(0) { $0 + $1.selection.selectedCandidate.utf16.count },
+            length: candidateSelection.selectedCandidate.utf16.count
+        )
+    }
+
+    mutating func moveFocus(by offset: Int) {
+        let index = focusedIndex + offset
+        if segments.indices.contains(index) { focusedIndex = index }
+    }
+
+    mutating func moveCandidate(by offset: Int) {
+        segments[focusedIndex].selection.move(by: offset)
+    }
+
+    mutating func selectCandidate(at index: Int) -> Bool {
+        segments[focusedIndex].selection.select(at: index)
+    }
+
+    func resize(by offset: Int) -> Segmentation? {
+        let length = focusedReadingLength + offset
+        var boundaries: [Int] = []
+        var start = 0
+        for segment in segments[..<focusedIndex] {
+            start += segment.reading.unicodeScalars.count
+            boundaries.append(start)
+        }
+        let end = start + length
+        guard length >= 1, end <= reading.unicodeScalars.count else { return nil }
+        if end < reading.unicodeScalars.count {
+            boundaries.append(end)
+            return .resegmentTail(boundaries)
+        }
+        return .exact(boundaries)
+    }
+
+    func replacingTail(with segments: [ConversionSegment], focusedLength: Int) -> Self? {
+        guard var replacement = Self(reading: reading, segments: segments),
+              replacement.segments.indices.contains(focusedIndex),
+              replacement.segments[focusedIndex].reading.unicodeScalars.count == focusedLength else { return nil }
+        for index in 0..<focusedIndex {
+            guard replacement.segments[index].reading.unicodeScalars.elementsEqual(self.segments[index].reading.unicodeScalars) else {
+                return nil
+            }
+            replacement.segments[index] = self.segments[index]
+        }
+        replacement.focusedIndex = focusedIndex
+        return replacement
+    }
+}
+
 public struct InputSession {
     public static let fullWidthSpace = "\u{3000}"
     private enum State {
         case composing(RomajiConverter)
         case converting(reading: String, requestID: Int)
-        case selecting(reading: String, selection: CandidateSelection)
+        case selecting(SegmentSelection)
+        case resizing(previous: SegmentSelection, requestID: Int, focusedLength: Int)
     }
 
     private var state = State.composing(RomajiConverter())
@@ -79,7 +165,7 @@ public struct InputSession {
     public var stateKind: String {
         switch state {
         case .composing: return "composing"
-        case .converting: return "converting"
+        case .converting, .resizing: return "converting"
         case .selecting: return "selecting"
         }
     }
@@ -88,19 +174,31 @@ public struct InputSession {
         switch state {
         case .composing(let converter): return converter.markedText
         case .converting(let reading, _): return reading
-        case .selecting(_, let selection): return selection.selectedCandidate
+        case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }
 
     public var candidateSelection: CandidateSelection? {
-        guard case .selecting(_, let selection) = state else { return nil }
-        return selection
+        segmentSelection?.candidateSelection
+    }
+
+    /// 未確定文字列の中の注目文節の範囲。AppKitへ渡すUTF-16単位。
+    public var focusedSegmentRange: NSRange? {
+        segmentSelection?.focusedRange
+    }
+
+    private var segmentSelection: SegmentSelection? {
+        switch state {
+        case .selecting(let selection), .resizing(let selection, _, _): return selection
+        default: return nil
+        }
     }
 
     public init() {}
 
     public mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
+        let rangeBefore = focusedSegmentRange
         var handled = true
         var commit: String? = nil
         var effect: InputEffect? = nil
@@ -115,17 +213,34 @@ public struct InputSession {
                 let reading = converter.flush()
                 nextRequestID += 1
                 state = .converting(reading: reading, requestID: nextRequestID)
-                effect = .requestConversion(id: nextRequestID, reading: reading)
+                effect = .requestConversion(id: nextRequestID, reading: reading, segmentation: .automatic)
             }
-        case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down):
+        case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
+             (.converting, .left), (.converting, .right),
+             (.resizing, .space(shift: false)), (.resizing, .up), (.resizing, .down),
+             (.resizing, .left), (.resizing, .right):
             break
-        case (.selecting(let reading, var selection), .space(shift: false)),
-             (.selecting(let reading, var selection), .down):
-            selection.move(by: 1)
-            state = .selecting(reading: reading, selection: selection)
-        case (.selecting(let reading, var selection), .up):
-            selection.move(by: -1)
-            state = .selecting(reading: reading, selection: selection)
+        case (.selecting(var selection), .space(shift: false)),
+             (.selecting(var selection), .down):
+            selection.moveCandidate(by: 1)
+            state = .selecting(selection)
+        case (.selecting(var selection), .up):
+            selection.moveCandidate(by: -1)
+            state = .selecting(selection)
+        case (.selecting(var selection), .left(shift: false)),
+             (.selecting(var selection), .right(shift: false)):
+            selection.moveFocus(by: key == .left(shift: false) ? -1 : 1)
+            state = .selecting(selection)
+        case (.selecting(let selection), .left(shift: true)),
+             (.selecting(let selection), .right(shift: true)):
+            let offset = key == .left(shift: true) ? -1 : 1
+            if let segmentation = selection.resize(by: offset) {
+                nextRequestID += 1
+                state = .resizing(previous: selection, requestID: nextRequestID, focusedLength: selection.focusedReadingLength + offset)
+                effect = .requestConversion(
+                    id: nextRequestID, reading: selection.reading, segmentation: segmentation
+                )
+            }
         case (_, .space(shift: true)):
             commit = (takeDisplayedText() ?? "") + Self.fullWidthSpace
         case (_, .character(let character)):
@@ -133,10 +248,12 @@ public struct InputSession {
             var converter = RomajiConverter()
             converter.append(character)
             state = .composing(converter)
-        case (.converting(let reading, _), .escape), (.converting(let reading, _), .backspace),
-             (.selecting(let reading, _), .escape), (.selecting(let reading, _), .backspace):
+        case (.converting(let reading, _), .escape), (.converting(let reading, _), .backspace):
             // 読みはローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。
             state = .composing(RomajiConverter(composed: reading))
+        case (.selecting(let selection), .escape), (.selecting(let selection), .backspace),
+             (.resizing(let selection, _, _), .escape), (.resizing(let selection, _, _), .backspace):
+            state = .composing(RomajiConverter(composed: selection.reading))
         case (.composing(var converter), .backspace):
             converter.backspace()
             state = .composing(converter)
@@ -144,41 +261,49 @@ public struct InputSession {
         case (.composing, .escape):
             state = .composing(RomajiConverter())
             handled = !before.isEmpty
-        case (_, .enter), (_, .other), (_, .down), (_, .up):
+        case (_, .enter), (_, .other), (_, .down), (_, .up), (_, .left), (_, .right):
             commit = takeDisplayedText()
             handled = key == .enter && commit != nil
         }
         return KeyResult(
             handled: handled, effect: effect,
-            update: update(commit: commit, before: before)
+            update: update(commit: commit, before: before, rangeBefore: rangeBefore)
         )
     }
 
     public mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> InputUpdate? {
         // 待機中だけが要求IDを持つ。取り消しや確定のあとには照合先がない。
-        guard case .converting(let reading, let requestID) = state, id == requestID else {
-            return nil
-        }
         let before = markedText
-        switch result {
-        case .success(let conversion):
-            if let selection = CandidateSelection(reading: reading, candidates: conversion.candidates) {
-                state = .selecting(reading: reading, selection: selection)
+        let rangeBefore = focusedSegmentRange
+        switch state {
+        case .converting(let reading, let requestID) where id == requestID:
+            if case .success(let conversion) = result,
+               let selection = SegmentSelection(reading: reading, segments: conversion.segments) {
+                state = .selecting(selection)
             } else {
                 state = .composing(RomajiConverter(composed: reading))
             }
-        case .failure:
-            state = .composing(RomajiConverter(composed: reading))
+        case .resizing(let previous, let requestID, let focusedLength) where id == requestID:
+            if case .success(let conversion) = result,
+               let selection = previous.replacingTail(with: conversion.segments, focusedLength: focusedLength) {
+                state = .selecting(selection)
+            } else {
+                state = .selecting(previous)
+            }
+        default:
+            return nil
         }
-        return update(before: before)
+        return update(before: before, rangeBefore: rangeBefore)
     }
 
     public mutating func selectCandidate(at index: Int) -> InputUpdate? {
-        guard case .selecting(let reading, var selection) = state, selection.select(at: index) else {
+        let before = markedText
+        let rangeBefore = focusedSegmentRange
+        guard case .selecting(var selection) = state, selection.selectCandidate(at: index) else {
             return nil
         }
-        state = .selecting(reading: reading, selection: selection)
-        return handle(.enter).update
+        state = .selecting(selection)
+        return update(before: before, rangeBefore: rangeBefore)
     }
 
     public mutating func commitComposition() -> InputUpdate {
@@ -192,15 +317,16 @@ public struct InputSession {
             let text = converter.flush()
             return text.isEmpty ? nil : text
         case .converting(let reading, _): return reading
-        case .selecting(_, let selection): return selection.selectedCandidate
+        case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }
 
-    private func update(commit: String? = nil, before: String) -> InputUpdate {
+    private func update(commit: String? = nil, before: String, rangeBefore: NSRange?) -> InputUpdate {
         InputUpdate(
             commit: commit,
             // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
-            refreshMarkedText: markedText != before || (commit != nil && !markedText.isEmpty)
+            refreshMarkedText: markedText != before || focusedSegmentRange != rangeBefore
+                || (commit != nil && !markedText.isEmpty)
         )
     }
 }

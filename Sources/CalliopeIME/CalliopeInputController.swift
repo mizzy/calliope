@@ -62,10 +62,13 @@ class CalliopeInputController: IMKInputController {
             client.insertText(commit, replacementRange: replacementRange)
         }
         if update.refreshMarkedText {
-            let marked = NSAttributedString(
+            let marked = NSMutableAttributedString(
                 string: session.markedText,
                 attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
             )
+            if let range = session.focusedSegmentRange {
+                marked.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: range)
+            }
             client.setMarkedText(
                 marked,
                 selectionRange: NSRange(location: marked.length, length: 0),
@@ -81,8 +84,8 @@ class CalliopeInputController: IMKInputController {
             return
         }
         var rect = NSRect.zero
-        // インデックスは未確定領域からの相対位置。0で先頭にそろえる。
-        _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
+        // インデックスは未確定領域からの相対位置。注目文節の先頭にそろえる。
+        _ = client.attributes(forCharacterIndex: session.focusedSegmentRange?.location ?? 0, lineHeightRectangle: &rect)
         if rect == .zero {
             rect = NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 1, height: 1))
         }
@@ -114,21 +117,25 @@ class CalliopeInputController: IMKInputController {
         case .escape: return "escape"
         case .up: return "up"
         case .down: return "down"
+        case .left(let shift): return shift ? "shift_left" : "left"
+        case .right(let shift): return shift ? "shift_right" : "right"
         case .other: return "other"
         }
     }
 
     private func perform(_ effect: InputEffect, client: IMKTextInput) {
         switch effect {
-        case .requestConversion(let id, let reading):
-            // 2秒で読みの編集に戻す。待機中もEnterで確定でき、キー処理は応答を待たない。
-            conversionServer.send(method: "convert", params: ConversionParams(reading: reading, limit: 10), timeout: 2) {
+        case .requestConversion(let id, let reading, let segmentation):
+            // 2秒で初回は読みの編集、伸縮時は直前の選択に戻す。キー処理は応答を待たない。
+            conversionServer.send(method: "convert", params: ConversionParams(
+                reading: reading, limit: 10, segmentation: segmentation
+            ), timeout: 2) {
                 [weak self] (response: Result<ConversionResult, ServerError>) in
                 guard let self else { return }
                 let responseCount: Int
                 switch response {
                 case .success(let conversion):
-                    responseCount = conversion.candidates.count
+                    responseCount = conversion.segments.count
                 case .failure:
                     responseCount = 0
                 }

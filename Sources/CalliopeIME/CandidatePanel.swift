@@ -90,7 +90,7 @@ final class CandidatePanel: NSPanel {
 }
 
 private final class CandidateListView: NSView {
-    // 短いクリックでも押下色を認識できるよう、確定前に120ms保持する。
+    // 短いクリックでも押下色を認識できるよう、選択前に120ms保持する。
     private static let pressedFeedbackDuration: TimeInterval = 0.12
     private let font = NSFont.systemFont(ofSize: 15)
     private let rowHeight: CGFloat = 28
@@ -100,7 +100,7 @@ private final class CandidateListView: NSView {
     private var selectedIndex = 0
     private var hoveredIndex: Int?
     private var pressedIndex: Int?
-    private var pendingCommitID: UUID?
+    private var pendingSelectionID: UUID?
     private var pointerTrackingArea: NSTrackingArea?
     var onSelect: ((Int) -> Void)?
 
@@ -144,7 +144,7 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         let index = rowIndex(at: convert(event.locationInWindow, from: nil))
         hoveredIndex = index
         pressedIndex = index
@@ -153,7 +153,7 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         let releasedIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
         hoveredIndex = releasedIndex
         needsDisplay = true
@@ -161,11 +161,11 @@ private final class CandidateListView: NSView {
             pressedIndex = nil
             return
         }
-        let commitID = UUID()
-        pendingCommitID = commitID
+        let selectionID = UUID()
+        pendingSelectionID = selectionID
         displayIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pressedFeedbackDuration) { [weak self] in
-            guard let self, self.pendingCommitID == commitID else { return }
+            guard let self, self.pendingSelectionID == selectionID else { return }
             let visible = self.window?.isVisible == true
             self.clearMouseFeedback()
             if visible { self.onSelect?(index) }
@@ -177,13 +177,13 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         hoveredIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else {
             clearMouseFeedback()
@@ -194,7 +194,7 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         clearMouseFeedback()
     }
 
@@ -211,7 +211,7 @@ private final class CandidateListView: NSView {
     }
 
     func clearMouseFeedback() {
-        pendingCommitID = nil
+        pendingSelectionID = nil
         hoveredIndex = nil
         pressedIndex = nil
         needsDisplay = true
