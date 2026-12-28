@@ -54,6 +54,28 @@ struct InputSessionTests {
         #expect(session.markedText == "き")
     }
 
+    @Test
+    func appendAfterBackspaceResumesTrailingRomaji() {
+        var session = InputSession()
+        type("chokp", into: &session)
+        #expect(session.markedText == "ちょkp")
+        let deleted = session.handle(.backspace)
+        #expect(deleted.handled)
+        #expect(deleted.update.commit == nil)
+        #expect(deleted.update.refreshMarkedText)
+        #expect(session.markedText == "ちょk")
+        let appended = session.handle(.character("u"))
+        #expect(appended.handled)
+        #expect(appended.update.commit == nil)
+        #expect(appended.update.refreshMarkedText)
+        #expect(session.markedText == "ちょく")
+        let committed = session.handle(.enter)
+        #expect(committed.handled)
+        #expect(committed.update.commit == "ちょく")
+        #expect(committed.update.refreshMarkedText)
+        #expect(session.markedText.isEmpty)
+    }
+
     @Test(arguments: [("kan", "かん"), ("n", "ん"), ("ky", "ky"), ("kony", "こんy")])
     func enterFlushesPending(input: String, expected: String) {
         var session = InputSession()
@@ -97,6 +119,42 @@ struct InputSessionTests {
         #expect(result.update.commit == nil)
         #expect(result.update.refreshMarkedText == (before != reading))
         #expect(session.markedText == reading)
+    }
+
+    @Test(arguments: [
+        nil,
+        [ConversionSegment(reading: "ちょk", candidates: ["候補"])],
+        [
+            ConversionSegment(reading: "ちょ", candidates: ["候"]),
+            ConversionSegment(reading: "k", candidates: ["補"]),
+        ],
+    ] as [[ConversionSegment]?])
+    func cancelledConversionResumesTrailingRomaji(segments: [ConversionSegment]?) {
+        var session = InputSession()
+        type("chok", into: &session)
+        #expect(session.markedText == "ちょk")
+        let conversion = session.handle(.space(shift: false))
+        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk", segmentation: .automatic))
+        #expect(conversion.update.commit == nil)
+        if let segments {
+            _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: segments)))
+            #expect(session.stateKind == "selecting")
+            #expect(session.markedText == "候補")
+        } else {
+            #expect(session.stateKind == "converting")
+        }
+        let cancellation = session.handle(.escape)
+        #expect(cancellation.handled)
+        #expect(cancellation.update.commit == nil)
+        #expect(session.stateKind == "composing")
+        #expect(session.candidateSelection == nil)
+        #expect(session.markedText == "ちょk")
+        let appended = session.handle(.character("u"))
+        #expect(appended.handled)
+        #expect(appended.update.commit == nil)
+        #expect(appended.update.refreshMarkedText)
+        #expect(session.markedText == "ちょく")
+        #expect(session.handle(.enter).update.commit == "ちょく")
     }
 
     @Test

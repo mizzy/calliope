@@ -259,7 +259,7 @@ public struct InputSession {
             converter.append(character)
             state = .composing(converter)
         case (.converting(let reading, _), .escape), (.converting(let reading, _), .backspace):
-            // 読みはローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。
+            // 仮名はローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。末尾に残った英小文字は次の入力とつながる。
             state = .composing(RomajiConverter(composed: reading))
         case (.selecting(let selection), .escape), (.selecting(let selection), .backspace),
              (.resizing(let selection, _, _), .escape), (.resizing(let selection, _, _), .backspace):
