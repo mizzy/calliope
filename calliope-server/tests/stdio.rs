@@ -96,13 +96,66 @@ fn corrupt_dictionary_logs_reason_and_exits() {
 }
 
 #[test]
+fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
+    let dir = std::env::temp_dir().join(format!("calliope-stdio-convert-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for index in 0..10 {
+        std::fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
+    }
+    std::fs::write(
+        dir.join("dictionary00.txt"),
+        "あ\t1\t1\t1\t亜\nい\t1\t1\t2\t伊\nあい\t1\t1\t0\t愛\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("connection_single_column.txt"), "2\n0\n0\n0\n0\n").unwrap();
+    std::fs::write(
+        dir.join("id.def"),
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n",
+    )
+    .unwrap();
+    let path = dir.join("test.dict");
+    calliope_dict::build(&dir, &path).unwrap();
+    let requests = [
+        json!({"jsonrpc": "2.0", "id": "best", "method": "convert", "params": {"reading": "あい", "limit": 2}}),
+        json!({"jsonrpc": "2.0", "id": "forced", "method": "convert", "params": {"reading": "あい", "boundaries": [1], "limit": 2}}),
+        json!({"jsonrpc": "2.0", "id": "bad", "method": "convert", "params": {"reading": "あい", "boundaries": [2]}}),
+        json!({"jsonrpc": "2.0", "method": "convert", "params": {"reading": "あい"}}),
+        json!({"jsonrpc": "2.0", "id": "empty", "method": "convert", "params": {"reading": ""}}),
+        json!({"jsonrpc": "2.0", "id": "ping", "method": "ping"}),
+    ].iter().map(|request| format!("{request}\n")).collect::<String>();
+    let output = exchange(Some(&path), requests.as_bytes());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(output.stderr.is_empty());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 5);
+    assert_eq!(
+        replies[0]["result"],
+        json!({"candidates": ["愛", "亜伊"], "segments": [{"reading": "あい", "candidates": ["愛", "あい"]}]})
+    );
+    assert_eq!(
+        replies[1]["result"],
+        json!({"candidates": ["亜伊", "亜い"], "segments": [
+            {"reading": "あ", "candidates": ["亜", "あ"]},
+            {"reading": "い", "candidates": ["伊", "い"]}
+        ]})
+    );
+    assert_eq!(replies[2]["error"]["code"], -32602);
+    assert_eq!(
+        replies[3]["result"],
+        json!({"candidates": [], "segments": []})
+    );
+    assert_eq!(replies[4]["result"], json!({}));
+}
+
+#[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
-fn real_dictionary_lookup_and_ping() {
+fn real_dictionary_lookup_convert_and_ping() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let requests = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"lookup\",\"params\":{\"reading\":\"にほんご\"}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"convert\",\"params\":{\"reading\":\"にほんごをにゅうりょくする\"}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"ping\"}\n",
     );
     let output = exchange(Some(Path::new(&path)), requests.as_bytes());
     assert!(
@@ -111,7 +164,7 @@ fn real_dictionary_lookup_and_ping() {
         String::from_utf8_lossy(&output.stderr)
     );
     let replies = replies(&output);
-    assert_eq!(replies.len(), 2);
+    assert_eq!(replies.len(), 3);
     assert!(
         replies[0]["result"]["entries"]
             .as_array()
@@ -119,5 +172,6 @@ fn real_dictionary_lookup_and_ping() {
             .iter()
             .any(|entry| entry["surface"] == "日本語")
     );
-    assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
+    assert_eq!(replies[1]["result"]["candidates"][0], "日本語を入力する");
+    assert_eq!(replies[2], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
 }

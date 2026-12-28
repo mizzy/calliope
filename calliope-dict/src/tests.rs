@@ -24,6 +24,7 @@ impl Fixture {
         );
         fixture.write("dictionary09.txt", "あい\t0\t1\t15\t試作己\n");
         fixture.write("connection_single_column.txt", "2\n0\n-7\n13\n32767\n");
+        fixture.write("id.def", "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n");
         fixture
     }
 
@@ -71,23 +72,31 @@ fn set_number(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 #[test]
-fn v1_layout_matches_golden_bytes() {
+fn v2_layout_matches_golden_bytes() {
     let fixture = Fixture::new();
     fixture.write(
         "dictionary00.txt",
         "うえ\t1\t0\t33\tUV\nい\t0\t1\t22\t試作\na\t1\t0\t-4660\txy\na\t0\t1\t257\tZ\n",
     );
     fixture.write("dictionary09.txt", "");
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("5\n0\n-7\n13\n32767\n{}", "0\n".repeat(21)),
+    );
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,サ変接続,*,*,*,*,*\n3 動詞,自立,*,*,サ変・スル,基本形,*\n4 名詞,接尾,サ変接続,*,*,*,化\n",
+    );
     let bytes = fixture.bytes();
 
-    // v1の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
+    // v2の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
     let header: [u8; 36] = [
-        b'C', b'L', b'P', b'E', b'D', b'I', b'C', b'T', 1, 0, 0, 0, // バージョン
+        b'C', b'L', b'P', b'E', b'D', b'I', b'C', b'T', 2, 0, 0, 0, // バージョン
         3, 0, 0, 0, // 読み数
         4, 0, 0, 0, // 候補数
         10, 0, 0, 0, // 読み文字列のバイト数
         11, 0, 0, 0, // 表記文字列のバイト数
-        2, 0, 0, 0, // 品詞数
+        5, 0, 0, 0, // 品詞数
         6, 0, 0, 0, // 最長読みのバイト数
     ];
     assert_eq!(&bytes[..36], &header);
@@ -99,6 +108,267 @@ fn v1_layout_matches_golden_bytes() {
     // 読み索引3件の直後。表記xy、lid=1、rid=0、cost=-4660。
     let entry: [u8; 14] = [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xcc, 0xed];
     assert_eq!(&bytes[84..98], &entry);
+    assert_eq!(bytes.len(), 216);
+    assert_eq!(&bytes[161..169], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f]);
+    assert_eq!(&bytes[169..211], &[0; 42]);
+    // 行列の直後。0=BOS/EOS、1=一般名詞、7=サ変名詞、8=する動詞、9=サ変接尾辞。
+    assert_eq!(&bytes[211..], &[0, 1, 7, 8, 9]);
+}
+
+#[test]
+fn sahen_and_suru_classes_use_subcategory_and_conjugation_type() {
+    let fixture = Fixture::new();
+    let categories = [
+        ("BOS/EOS,*,*,*,*,*,*", 0, false),
+        ("名詞,一般,*,*,*,*,*", 1, true),
+        ("名詞,サ変接続,*,*,*,*,*", 7, true),
+        ("名詞,サ変接続,*,*,*,*,入力", 7, true),
+        ("動詞,自立,*,*,サ変・スル,基本形,*", 8, false),
+        ("動詞,自立,*,*,サ変・スル,連用形,する", 8, false),
+        ("動詞,自立,*,*,サ変・ズル,基本形,*", 3, false),
+        ("動詞,非自立,*,*,サ変・スル,基本形,*", 5, false),
+        ("動詞,接尾,*,*,サ変・スル,基本形,*", 5, false),
+        ("形容詞,自立,*,*,サ変・スル,基本形,*", 3, false),
+        ("名詞,一般,*,*,サ変・スル,*,*", 2, true),
+        ("名詞,接尾,サ変接続,*,*,*,化", 9, false),
+        ("名詞,接尾,一般,*,*,*,たち", 5, false),
+    ];
+    let dimension = categories.len();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("{dimension}\n{}", "0\n".repeat(dimension * dimension)),
+    );
+    fixture.write(
+        "id.def",
+        &categories
+            .iter()
+            .enumerate()
+            .map(|(id, (category, _, _))| format!("{id} {category}\n"))
+            .collect::<String>(),
+    );
+    let dict = fixture.load();
+    for (id, (_, expected, noun)) in categories.iter().enumerate() {
+        let class = dict.pos_class(id as u16).unwrap();
+        assert_eq!(class as u8, *expected);
+        assert_eq!(class.is_noun(), *noun);
+    }
+}
+
+#[test]
+fn pos_classes_round_trip_and_invalid_ids_are_rejected() {
+    use super::PosClass;
+    let fixture = Fixture::new();
+    let dict = fixture.load();
+    assert_eq!(dict.pos_class(0).unwrap(), PosClass::BosEos);
+    assert_eq!(dict.pos_class(1).unwrap(), PosClass::GeneralNoun);
+    assert_eq!(dict.general_noun_id(), 1);
+    assert!(dict.pos_class(2).is_err());
+    assert!(dict.pos_class(u16::MAX).is_err());
+}
+
+#[test]
+fn pos_lexeme_can_contain_a_quoted_comma_as_in_mozc() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 記号,読点,*,*,*,*,\",\"\n",
+    );
+    assert_eq!(
+        fixture.load().pos_class(2).unwrap(),
+        super::PosClass::Symbol
+    );
+}
+
+#[test]
+fn general_noun_id_uses_only_the_plain_category_even_after_lexicalised_ids() {
+    use super::PosClass;
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    for lexicalised in [
+        "名詞,一般,*,*,*,*,あと",
+        "名詞,一般,*,*,*,*,\",\"",
+        "名詞,一般,特殊,*,*,*,*",
+        "名詞,一般,*,特殊,*,*,*",
+        "名詞,一般,*,*,特殊,*,*",
+        "名詞,一般,*,*,*,特殊,*",
+    ] {
+        fixture.write(
+            "id.def",
+            &format!("0 BOS/EOS,*,*,*,*,*,*\n1 {lexicalised}\n2 名詞,一般,*,*,*,*,*\n"),
+        );
+        let dict = fixture.load();
+        assert_eq!(dict.general_noun_id(), 2, "{lexicalised}");
+        assert_eq!(dict.pos_class(1).unwrap(), PosClass::ContentNoun);
+        assert_eq!(dict.pos_class(2).unwrap(), PosClass::GeneralNoun);
+    }
+}
+
+#[test]
+fn builder_requires_exactly_one_plain_general_noun_with_file_and_line() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,一般,*,*,*,*,*\n",
+    );
+    fixture.source_error("id.def", 3);
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,あと\n2 名詞,固有名詞,*,*,*,*,*\n",
+    );
+    fixture.source_error("id.def", 4);
+}
+
+#[test]
+fn loader_requires_exactly_one_general_noun_class() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,固有名詞,*,*,*,*,*\n",
+    );
+    let bytes = fixture.bytes();
+    for classes in [[0, 2, 2], [0, 1, 1]] {
+        let mut corrupt = bytes.clone();
+        let start = corrupt.len() - 3;
+        corrupt[start..].copy_from_slice(&classes);
+        fixture.reject(&corrupt);
+    }
+}
+
+#[test]
+fn every_supported_pos_category_is_classified() {
+    use super::PosClass;
+    let fixture = Fixture::new();
+    let categories = [
+        ("BOS/EOS,*", PosClass::BosEos),
+        ("名詞,一般", PosClass::GeneralNoun),
+        ("名詞,サ変接続", PosClass::SahenNoun),
+        ("名詞,固有名詞", PosClass::ContentNoun),
+        ("名詞,数", PosClass::ContentNoun),
+        ("名詞,代名詞", PosClass::ContentNoun),
+        ("名詞,副詞可能", PosClass::ContentNoun),
+        ("名詞,形容動詞語幹", PosClass::ContentNoun),
+        ("名詞,接尾可能", PosClass::ContentNoun),
+        ("名詞,ナイ形容詞語幹", PosClass::ContentNoun),
+        ("名詞,引用文字列", PosClass::ContentNoun),
+        ("名詞,接続詞的", PosClass::ContentNoun),
+        ("名詞,動詞非自立的", PosClass::Functional),
+        ("名詞,特殊", PosClass::Functional),
+        ("動詞,自立", PosClass::ContentOther),
+        ("形容詞,自立", PosClass::ContentOther),
+        ("副詞,一般", PosClass::ContentOther),
+        ("連体詞,*", PosClass::ContentOther),
+        ("接続詞,*", PosClass::ContentOther),
+        ("感動詞,*", PosClass::ContentOther),
+        ("フィラー,*", PosClass::ContentOther),
+        ("その他,間投", PosClass::ContentOther),
+        ("接頭詞,名詞接続", PosClass::Prefix),
+        ("助詞,格助詞", PosClass::Functional),
+        ("助動詞,*", PosClass::Functional),
+        ("動詞,非自立", PosClass::Functional),
+        ("動詞,接尾", PosClass::Functional),
+        ("形容詞,非自立", PosClass::Functional),
+        ("形容詞,接尾", PosClass::Functional),
+        ("名詞,非自立", PosClass::Functional),
+        ("名詞,接尾", PosClass::Functional),
+        ("記号,一般", PosClass::Symbol),
+    ];
+    let dimension = categories.len();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("{dimension}\n{}", "0\n".repeat(dimension * dimension)),
+    );
+    fixture.write(
+        "id.def",
+        &categories
+            .iter()
+            .enumerate()
+            .map(|(id, (text, _))| format!("{id} {text},*,*,*,*,*\n"))
+            .collect::<String>(),
+    );
+    let dict = fixture.load();
+    for (id, (_, expected)) in categories.iter().enumerate() {
+        assert_eq!(dict.pos_class(id as u16).unwrap(), *expected);
+    }
+}
+
+#[test]
+fn unknown_noun_subcategory_is_rejected_with_file_line_and_category_error() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "connection_single_column.txt",
+        &format!("3\n{}", "0\n".repeat(9)),
+    );
+    for subcategory in ["未定義", "*"] {
+        fixture.write(
+            "id.def",
+            &format!(
+                "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 名詞,{subcategory},*,*,*,*,*\n"
+            ),
+        );
+        let error = build(&fixture.0, fixture.output()).unwrap_err().to_string();
+        assert!(error.contains("id.def:3"), "{error}");
+        assert!(error.contains("Unclassified POS category"), "{error}");
+    }
+}
+
+#[test]
+fn malformed_missing_and_duplicate_pos_ids_name_file_and_line() {
+    let fixture = Fixture::new();
+    for text in [
+        "1 不明,一般,*,*,*,*,*",
+        "1 動詞,不明,*,*,*,*,*",
+        "1 形容詞,不明,*,*,*,*,*",
+        "1 名詞",
+        "x 名詞,一般,*,*,*,*,*",
+        "2 名詞,一般,*,*,*,*,*",
+        "0 名詞,一般,*,*,*,*,*",
+        "1 BOS/EOS,*,*,*,*,*,*",
+        "1 名詞,一般,*,*,*,*,* extra",
+        "",
+    ] {
+        fixture.write("id.def", &format!("0 BOS/EOS,*,*,*,*,*,*\n{text}\n"));
+        fixture.source_error("id.def", 2);
+    }
+    fixture.write("id.def", "0 BOS/EOS,*,*,*,*,*,*\n");
+    fixture.source_error("id.def", 2);
+    fixture.write(
+        "id.def",
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n",
+    );
+    fixture.source_error("id.def", 3);
+    fixture.write("id.def", "0 BOS/EOS,*,*,*,*,*,*\n1 助詞,格助詞,*,*,*,*,*\n");
+    fixture.source_error("id.def", 3);
+}
+
+#[test]
+fn invalid_pos_class_bytes_and_missing_general_noun_are_rejected() {
+    let fixture = Fixture::new();
+    let bytes = fixture.bytes();
+    for (offset, value) in [
+        (bytes.len() - 1, 255),
+        (bytes.len() - 2, 1),
+        (bytes.len() - 1, 0),
+        (bytes.len() - 1, 5),
+    ] {
+        let mut corrupt = bytes.clone();
+        corrupt[offset] = value;
+        fixture.reject(&corrupt);
+    }
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, convert};
 use calliope_dict::Dictionary;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
@@ -93,9 +94,63 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
             "surface": entry.surface, "lid": entry.lid, "rid": entry.rid, "cost": entry.cost,
         })).collect();
         json!({"jsonrpc": "2.0", "id": id, "result": {"entries": entries}}).to_string()
+    } else if method == "convert" {
+        let Ok(conversion_request) = conversion_request(request.get("params")) else {
+            return Some(error_response(
+                id.clone(),
+                -32602,
+                "Invalid params: reading, boundaries or limit",
+            ));
+        };
+        let Some(dictionary) = dictionary else {
+            return Some(error_response(
+                id.clone(),
+                -32000,
+                "Dictionary is not loaded",
+            ));
+        };
+        let result = convert(dictionary, &conversion_request);
+        let segments: Vec<_> = result
+            .segments
+            .into_iter()
+            .map(|segment| {
+                json!({
+                    "reading": segment.reading, "candidates": segment.candidates,
+                })
+            })
+            .collect();
+        json!({"jsonrpc": "2.0", "id": id, "result": {"candidates": result.candidates, "segments": segments}}).to_string()
     } else {
         error_response(id.clone(), -32601, "Method not found")
     })
+}
+
+fn conversion_request(params: Option<&Value>) -> Result<ConversionRequest<'_>, ()> {
+    let params = params.and_then(Value::as_object).ok_or(())?;
+    let reading = params.get("reading").and_then(Value::as_str).ok_or(())?;
+    let integer = |value: &Value| {
+        value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or(())
+    };
+    let limit = params
+        .get("limit")
+        .map(integer)
+        .transpose()?
+        .unwrap_or(DEFAULT_LIMIT);
+    let boundaries = params
+        .get("boundaries")
+        .map(|value| {
+            value
+                .as_array()
+                .ok_or(())?
+                .iter()
+                .map(integer)
+                .collect::<Result<Vec<_>, _>>()
+        })
+        .transpose()?;
+    ConversionRequest::new(reading, boundaries.as_deref(), limit).map_err(|_| ())
 }
 
 fn error_response(id: Value, code: i32, message: &'static str) -> String {
@@ -131,6 +186,11 @@ mod tests {
         std::fs::write(
             path.join("connection_single_column.txt"),
             "2\n0\n-1\n2\n3\n",
+        )
+        .unwrap();
+        std::fs::write(
+            path.join("id.def"),
+            "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n",
         )
         .unwrap();
         let output = path.join("test.dict");
@@ -176,6 +236,101 @@ mod tests {
             response(r#"{"jsonrpc":"2.0","id":1,"method":"lookup","params":{"reading":"あい"}}"#);
         assert_eq!(reply["error"]["code"], -32000);
         assert_eq!(reply["error"]["message"], "Dictionary is not loaded");
+    }
+
+    #[test]
+    fn convert_returns_nbest_and_segment_candidates_with_default_limit() {
+        let dict = dictionary();
+        let request = json!({"jsonrpc": "2.0", "id": "convert", "method": "convert", "params": {"reading": "あい"}});
+        let reply: Value = serde_json::from_str(
+            &handle_line(request.to_string().as_bytes(), Some(&dict)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            reply,
+            json!({"jsonrpc": "2.0", "id": "convert", "result": {
+                "candidates": ["試作甲", "試作乙", "あい"],
+                "segments": [{"reading": "あい", "candidates": ["試作甲", "試作乙", "あい"]}]
+            }})
+        );
+    }
+
+    #[test]
+    fn convert_empty_reading_and_no_dictionary() {
+        let dict = dictionary();
+        let request = br#"{"jsonrpc":"2.0","id":1,"method":"convert","params":{"reading":""}}"#;
+        let reply: Value =
+            serde_json::from_str(&handle_line(request, Some(&dict)).unwrap()).unwrap();
+        assert_eq!(reply["result"], json!({"candidates": [], "segments": []}));
+        let reply: Value = serde_json::from_str(&handle_line(request, None).unwrap()).unwrap();
+        assert_eq!(reply["error"]["code"], -32000);
+        assert_eq!(reply["error"]["message"], "Dictionary is not loaded");
+    }
+
+    #[test]
+    fn convert_rejects_invalid_params_with_or_without_dictionary() {
+        let dict = dictionary();
+        let mut bad_params = vec![
+            json!({}),
+            json!([]),
+            json!({"reading": null}),
+            json!({"reading": 1}),
+            json!({"reading": []}),
+            json!({"reading": "あ".repeat(201)}),
+        ];
+        for limit in [
+            json!(0),
+            json!(-1),
+            json!(101),
+            json!(1.0),
+            json!("1"),
+            json!(null),
+            json!(true),
+            json!(u64::MAX),
+        ] {
+            bad_params.push(json!({"reading": "あいう", "limit": limit}));
+        }
+        for boundaries in [
+            json!([0]),
+            json!([3]),
+            json!([4]),
+            json!([2, 1]),
+            json!([1, 1]),
+            json!([-1]),
+            json!([1.0]),
+            json!([true]),
+            json!([null]),
+            json!(["1"]),
+            json!([u64::MAX]),
+            json!(null),
+            json!(1),
+            json!("1"),
+        ] {
+            bad_params.push(json!({"reading": "あいう", "boundaries": boundaries}));
+        }
+        for dictionary in [None, Some(&dict)] {
+            for params in &bad_params {
+                let request =
+                    json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": params});
+                let reply: Value = serde_json::from_str(
+                    &handle_line(request.to_string().as_bytes(), dictionary).unwrap(),
+                )
+                .unwrap();
+                assert_eq!(
+                    reply["error"]["code"], -32602,
+                    "params={params}, reply={reply}"
+                );
+            }
+            let reply: Value = serde_json::from_str(
+                &handle_line(
+                    br#"{"jsonrpc":"2.0","id":1,"method":"convert"}"#,
+                    dictionary,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            assert_eq!(reply["error"]["code"], -32602);
+        }
     }
 
     #[test]
@@ -269,7 +424,7 @@ mod tests {
 
     #[test]
     fn unknown_method_returns_method_not_found() {
-        let reply = response(r#"{"jsonrpc":"2.0","id":"missing","method":"convert"}"#);
+        let reply = response(r#"{"jsonrpc":"2.0","id":"missing","method":"missing"}"#);
         assert_eq!(
             reply,
             json!({"jsonrpc": "2.0", "id": "missing", "error": {"code": -32601, "message": "Method not found"}})

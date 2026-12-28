@@ -24,7 +24,7 @@ jobs:
       - run: make bundle
       - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
       - run: |
-          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"lookup","params":{"reading":"にほんご"}}' | out/Calliope.app/Contents/MacOS/calliope-server out/Calliope.app/Contents/Resources/dict/calliope.dict | grep -q '日本語'
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"convert","params":{"reading":"にほんご"}}' | out/Calliope.app/Contents/MacOS/calliope-server out/Calliope.app/Contents/Resources/dict/calliope.dict | grep -q '日本語'
       - run: codesign --verify --deep --strict --verbose out/Calliope.app
       - name: Package
         run: |

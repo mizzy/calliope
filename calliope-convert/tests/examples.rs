@@ -1,0 +1,208 @@
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, convert};
+use calliope_dict::Dictionary;
+
+const EXAMPLES: &[(&str, &str)] = &[
+    ("わたしのなまえはなかのです", "私の名前は中野です"),
+    ("きょうはいいてんきですね", "今日はいい天気ですね"),
+    ("にほんごをにゅうりょくする", "日本語を入力する"),
+    ("おはようございます", "おはようございます"),
+    ("ありがとうございます", "ありがとうございます"),
+    ("あしたはやすみです", "明日は休みです"),
+    ("きょうはげつようびです", "今日は月曜日です"),
+    ("でんしゃにのります", "電車に乗ります"),
+    ("えきまであるきます", "駅まで歩きます"),
+    ("とうきょうにすんでいます", "東京に住んでいます"),
+    ("みずをのみます", "水を飲みます"),
+    ("ほんをよみます", "本を読みます"),
+    ("おんがくをききます", "音楽を聞きます"),
+    ("がっこうにいきます", "学校に行きます"),
+    ("かいしゃではたらいています", "会社で働いています"),
+    ("でんわをかけます", "電話をかけます"),
+    ("しごとがおわりました", "仕事が終わりました"),
+    ("じかんがありません", "時間がありません"),
+    ("すこしまってください", "少し待ってください"),
+    ("もういちどおねがいします", "もう一度お願いします"),
+    ("にほんごのべんきょうをします", "日本語の勉強をします"),
+    (
+        "あたらしいぱそこんをかいました",
+        "新しいパソコンを買いました",
+    ),
+    ("あしたのてんきをしらべます", "明日の天気を調べます"),
+    ("としょかんでほんをかります", "図書館で本を借ります"),
+    ("かいものにいきます", "買い物に行きます"),
+    ("どうぞよろしく", "どうぞよろしく"),
+    ("おなかがすきました", "お腹が空きました"),
+    (
+        "きょうのよていをおしえてください",
+        "今日の予定を教えてください",
+    ),
+    ("ちかくのこうえんをさんぽします", "近くの公園を散歩します"),
+    ("にちようびにえいがをみます", "日曜日に映画を見ます"),
+    ("ゆうびんきょくにいきます", "郵便局に行きます"),
+    ("わたしはがくせいです", "私は学生です"),
+    ("ともだちとあそびます", "友達と遊びます"),
+    ("きょうもいちにちがんばります", "今日も一日頑張ります"),
+    (
+        "きょうはいいてんきなのでさんぽにいきます",
+        "今日はいい天気なので散歩に行きます",
+    ),
+];
+
+// 最良候補が期待から外れる例も、期待・実際を分けて固定する。
+const KNOWN_MISSES: &[(&str, &str, &str)] = &[
+    ("きかいかこうじょう", "機械化工場", "機械加工上"),
+    (
+        "よろしくおねがいします",
+        "よろしくお願いします",
+        "よろしくおねがいします",
+    ),
+    (
+        "あさごはんをたべます",
+        "朝ご飯を食べます",
+        "朝ごはんを食べます",
+    ),
+    ("きのうはあめでした", "昨日は雨でした", "機能は雨でした"),
+    ("しゃしんをとります", "写真を撮ります", "写真を取ります"),
+    (
+        "かんじにへんかんします",
+        "漢字に変換します",
+        "感じに変換します",
+    ),
+    (
+        "おいしいりょうりをつくります",
+        "おいしい料理を作ります",
+        "美味しい料理を作ります",
+    ),
+    (
+        "きょうはいいてんきなのでさんぽにいきますこうえんでともだちといっしょにあそびますかえりにほんやであたらしいほんをかいます",
+        "今日はいい天気なので散歩に行きます公園で友達と一緒に遊びます帰りに本屋で新しい本を買います",
+        "今日はいい天気なので散歩に行きます公演で友達と一緒に遊びます帰りに本屋で新しい本を買います",
+    ),
+];
+
+const SEGMENT_EXAMPLES: &[(&str, &[&str])] = &[
+    (
+        "わたしのなまえはなかのです",
+        &["わたしの", "なまえは", "なかのです"],
+    ),
+    (
+        "にほんごをにゅうりょくする",
+        &["にほんごを", "にゅうりょくする"],
+    ),
+    ("でんしゃにのります", &["でんしゃに", "のります"]),
+    ("わたしはがくせいです", &["わたしは", "がくせいです"]),
+    ("すんでいます", &["すんでいます"]),
+    ("たべてくる", &["たべてくる"]),
+    ("まってください", &["まってください"]),
+    ("たべそうです", &["たべそうです"]),
+    ("きかいかする", &["きかいかする"]),
+    ("みてごらん", &["みてごらん"]),
+    (
+        "さんさつのほんをかいました",
+        &["さんさつの", "ほんを", "かいました"],
+    ),
+    ("おちゃをのみます", &["おちゃを", "のみます"]),
+    ("とうきょうとちじ", &["とうきょうとちじ"]),
+    ("きかいかこうじょう", &["きかいかこうじょう"]),
+    (
+        "にほんごがっこうにいきます",
+        &["にほんごがっこうに", "いきます"],
+    ),
+];
+
+// 期待する区切りと実際の区切りを分け、簡易規則の限界も固定する。
+const KNOWN_SEGMENT_MISSES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "きょうはいいてんきですね",
+        &["きょうは", "いい", "てんきですね"],
+        &["きょうは", "いいてんきですね"],
+    ),
+    (
+        "にゅうりょくできる",
+        &["にゅうりょくできる"],
+        &["にゅうりょく", "できる"],
+    ),
+];
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_bunsetsu_readings() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let mut misses = Vec::new();
+    for &(reading, expected) in SEGMENT_EXAMPLES {
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        let actual: Vec<_> = result
+            .segments
+            .into_iter()
+            .map(|segment| segment.reading)
+            .collect();
+        if actual != expected {
+            misses.push((reading, expected, actual));
+        }
+    }
+    assert!(misses.is_empty(), "期待と異なる文節: {misses:#?}");
+    for &(reading, expected, actual) in KNOWN_SEGMENT_MISSES {
+        assert_ne!(expected, actual);
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            actual,
+            "reading={reading}, expected={expected:?}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_examples_and_known_misses() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    assert!(EXAMPLES.len() >= 15);
+    let mut misses = Vec::new();
+    for &(reading, expected) in EXAMPLES {
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        if result.candidates[0] != expected {
+            misses.push((reading, expected, result.candidates[0].clone()));
+        }
+        assert_eq!(
+            result
+                .segments
+                .iter()
+                .map(|segment| segment.candidates[0].as_str())
+                .collect::<String>(),
+            result.candidates[0]
+        );
+        for segment in result.segments {
+            assert!(segment.candidates.contains(&segment.reading));
+            assert!(segment.candidates.len() <= DEFAULT_LIMIT);
+        }
+    }
+    assert!(misses.is_empty(), "期待と異なる例: {misses:#?}");
+    for &(reading, expected, actual) in KNOWN_MISSES {
+        assert_ne!(expected, actual);
+        let result = convert(
+            &dictionary,
+            &ConversionRequest::new(reading, None, DEFAULT_LIMIT).unwrap(),
+        );
+        assert_eq!(
+            result.candidates[0], actual,
+            "reading={reading}, expected={expected}"
+        );
+    }
+}
