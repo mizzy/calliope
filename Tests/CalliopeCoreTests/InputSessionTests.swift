@@ -99,6 +99,30 @@ struct InputSessionTests {
         #expect(session.markedText == reading)
     }
 
+    @Test(arguments: [false, true])
+    func cancelledConversionResumesTrailingRomaji(isSelecting: Bool) {
+        var session = InputSession()
+        type("chok", into: &session)
+        #expect(session.markedText == "ちょk")
+        let conversion = session.handle(.space(shift: false))
+        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk"))
+        #expect(conversion.update.commit == nil)
+        if isSelecting {
+            _ = session.receiveConversion(id: 1, result: .success(ConversionResult(candidates: ["候補"])))
+            #expect(session.markedText == "候補")
+        }
+        let cancellation = session.handle(.escape)
+        #expect(cancellation.handled)
+        #expect(cancellation.update.commit == nil)
+        #expect(session.markedText == "ちょk")
+        let appended = session.handle(.character("u"))
+        #expect(appended.handled)
+        #expect(appended.update.commit == nil)
+        #expect(appended.update.refreshMarkedText)
+        #expect(session.markedText == "ちょく")
+        #expect(session.handle(.enter).update.commit == "ちょく")
+    }
+
     @Test
     func printableDuringConversionCommitsReadingAndStartsNewComposition() {
         var session = InputSession()

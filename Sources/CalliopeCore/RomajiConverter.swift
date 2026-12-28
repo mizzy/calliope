@@ -11,6 +11,13 @@ struct RomajiConverter {
     }
 
     mutating func append(_ character: Character) {
+        // 未確定の末尾に残った最長のローマ字接頭辞を、次の入力につなげる。
+        if pending.isEmpty, let prefix = RomajiTable.prefixes
+            .filter({ composed.hasSuffix($0) })
+            .max(by: { $0.count < $1.count }) {
+            composed.removeLast(prefix.count)
+            pending = prefix
+        }
         pending.append(character)
         while let first = pending.first {
             if let kana = RomajiTable.kana[pending] {

@@ -167,6 +167,57 @@ struct RomajiConverterTests {
         }
     }
 
+    @Test(arguments: [
+        ("chokp", "ちょkp", "ちょk", Character("u"), "ちょく"),
+        ("kyp", "kyp", "ky", "o", "きょ"),
+        ("kkp", "っkp", "っk", "a", "っか"),
+        ("kstp", "kstp", "kst", "u", "ksつ"),
+        ("np", "んp", "ん", "a", "んあ"),
+    ])
+    func appendAfterBackspaceResumesTrailingRomaji(
+        input: String, marked: String, deleted: String, character: Character, expected: String
+    ) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        #expect(converter.markedText == marked)
+        converter.backspace()
+        #expect(converter.markedText == deleted)
+        converter.append(character)
+        #expect(converter.markedText == expected)
+        #expect(converter.flush() == expected)
+        #expect(converter.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("chokp", ["ちょk", "ちょ", "ち", ""]),
+        ("kyp", ["ky", "k", ""]),
+        ("kkp", ["っk", "っ", ""]),
+        ("kstp", ["kst", "ks", "k", ""]),
+    ])
+    func backspaceRemovesOneVisibleCharacter(input: String, expected: [String]) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        for text in expected {
+            converter.backspace()
+            #expect(converter.markedText == text)
+        }
+    }
+
+    @Test(arguments: [
+        ("ちょk", Character("u"), "ちょく"),
+        ("ky", "o", "きょ"),
+        ("xts", "u", "っ"),
+        ("kst", "u", "ksつ"),
+    ])
+    func restoredTrailingRomajiResumesComposition(reading: String, character: Character, expected: String) {
+        var converter = RomajiConverter(composed: reading)
+        #expect(converter.markedText == reading)
+        converter.append(character)
+        #expect(converter.markedText == expected)
+        #expect(converter.flush() == expected)
+        #expect(converter.markedText.isEmpty)
+    }
+
     @Test(arguments: [("n", "ん"), ("kan", "かん"), ("ky", "ky"), ("nn", "ん"), ("", "")])
     func flush(input: String, expected: String) {
         var converter = RomajiConverter()
@@ -175,8 +226,8 @@ struct RomajiConverterTests {
         #expect(converter.markedText.isEmpty)
     }
 
-    @Test(arguments: [("かん", "かんあ", "かん"), ("ky", "kyあ", "ky")])
-    func restoredReadingIsLiteralAndRemainsEditable(reading: String, appended: String, deleted: String) {
+    @Test(arguments: [("かん", "かんあ", "かん", "か"), ("ky", "きゃ", "き", "")])
+    func restoredReadingRemainsEditable(reading: String, appended: String, deleted: String, deletedTwice: String) {
         var converter = RomajiConverter(composed: reading)
         #expect(converter.markedText == reading)
         converter.append("a")
@@ -184,8 +235,8 @@ struct RomajiConverterTests {
         converter.backspace()
         #expect(converter.markedText == deleted)
         converter.backspace()
-        #expect(converter.markedText == String(reading.dropLast()))
-        #expect(converter.flush() == String(reading.dropLast()))
+        #expect(converter.markedText == deletedTwice)
+        #expect(converter.flush() == deletedTwice)
         #expect(converter.markedText.isEmpty)
     }
 
