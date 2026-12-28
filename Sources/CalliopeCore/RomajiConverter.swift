@@ -11,7 +11,7 @@ struct RomajiConverter {
     }
 
     mutating func append(_ character: Character) {
-        // 見えている末尾の英小文字を pending とつなぎ、1文字ずつ変換し直す。
+        // 見えている末尾の英小文字を`pending`とつなぎ、1文字ずつ変換し直す。
         let trailingRomaji = composed.reversed()
             .prefix { $0.isASCII && $0.isLowercase }
             .reversed()

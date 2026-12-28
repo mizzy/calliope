@@ -164,6 +164,102 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
 }
 
 #[test]
+fn resegment_tail_keeps_forced_prefix_and_automatically_splits_only_the_tail() {
+    let dir = std::env::temp_dir().join(format!("calliope-stdio-tail-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    for index in 0..10 {
+        std::fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
+    }
+    std::fs::write(
+        dir.join("dictionary00.txt"),
+        "あ\t2\t2\t0\t亜\nい\t2\t2\t0\t伊\nう\t2\t2\t0\t宇\nえ\t2\t2\t0\t絵\nお\t2\t2\t0\t尾\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("connection_single_column.txt"),
+        "3\n0\n0\n0\n0\n0\n0\n0\n0\n0\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("id.def"),
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n2 動詞,自立,*,*,*,*,*\n",
+    )
+    .unwrap();
+    let path = dir.join("test.dict");
+    calliope_dict::build(&dir, &path).unwrap();
+    let requests = [
+        json!({"reading": "あいうえお", "boundaries": [1, 3], "resegment_tail": true}),
+        json!({"reading": "あいうえお", "boundaries": [1, 3], "resegment_tail": false}),
+        json!({"reading": "あいうえお", "boundaries": [1, 3]}),
+        json!({"reading": "あいうえお", "boundaries": [], "resegment_tail": true}),
+        json!({"reading": "あいうえお", "boundaries": []}),
+        json!({"reading": "あいうえお", "boundaries": [], "resegment_tail": false}),
+        json!({"reading": "あいうえお"}),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(id, params)| {
+        format!(
+            "{}\n",
+            json!({"jsonrpc": "2.0", "id": id, "method": "convert", "params": params})
+        )
+    })
+    .collect::<String>();
+    let output = exchange(Some(&path), requests.as_bytes());
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(output.stderr.is_empty());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 7);
+    for (reply, expected) in replies.iter().zip([
+        vec!["あ", "いう", "え", "お"],
+        vec!["あ", "いう", "えお"],
+        vec!["あ", "いう", "えお"],
+        vec!["あ", "い", "う", "え", "お"],
+        vec!["あいうえお"],
+        vec!["あいうえお"],
+        vec!["あ", "い", "う", "え", "お"],
+    ]) {
+        assert_eq!(
+            reply["result"]["segments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|segment| segment["reading"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn resegment_tail_rejects_missing_boundaries_and_non_boolean_values() {
+    let params = [
+        json!({"reading": "あい", "resegment_tail": true}),
+        json!({"reading": "あい", "boundaries": [1], "resegment_tail": null}),
+        json!({"reading": "あい", "boundaries": [1], "resegment_tail": 1}),
+        json!({"reading": "あい", "boundaries": [1], "resegment_tail": "true"}),
+        json!({"reading": "あい", "boundaries": [1], "resegment_tail": []}),
+        json!({"reading": "あい", "boundaries": [1], "resegment_tail": {}}),
+    ];
+    let requests = params
+        .iter()
+        .enumerate()
+        .map(|(id, params)| {
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": id, "method": "convert", "params": params})
+            )
+        })
+        .collect::<String>();
+    let output = exchange(None, requests.as_bytes());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), params.len());
+    for reply in replies {
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
+    }
+}
+
+#[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
 fn real_dictionary_lookup_convert_and_ping() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")

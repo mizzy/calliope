@@ -8,7 +8,7 @@ final class CandidatePanel: NSPanel {
             if oldValue !== owner { list.clearMouseFeedback() }
         }
     }
-    var onSelect: ((Int) -> Void)?
+    var onSelect: ((Int, UUID) -> Void)?
     private let list = CandidateListView(frame: .zero)
 
     override var canBecomeKey: Bool { false }
@@ -39,14 +39,14 @@ final class CandidatePanel: NSPanel {
         list.autoresizingMask = [.width, .height]
         background.addSubview(list)
         contentView = background
-        list.onSelect = { [weak self] index in
+        list.onSelect = { [weak self] index, generation in
             inputLogger.debug("event=panel action=click index=\(index, privacy: .public)")
             guard let self, self.owner != nil else { return }
-            self.onSelect?(index)
+            self.onSelect?(index, generation)
         }
     }
 
-    func show(candidates: [String], selectedIndex: Int, near rect: NSRect, clientWindowLevel: Int) {
+    func show(candidates: [String], selectedIndex: Int, generation: UUID, near rect: NSRect, clientWindowLevel: Int) {
         let screens = NSScreen.screens
         guard owner != nil, candidates.indices.contains(selectedIndex),
               let screenIndex = candidatePanelScreenIndex(lineRect: rect, screenFrames: screens.map(\.frame)) else {
@@ -55,7 +55,7 @@ final class CandidatePanel: NSPanel {
         }
         let screen = screens[screenIndex]
         if !isVisible { list.clearMouseFeedback() }
-        var size = list.update(candidates: candidates, selectedIndex: selectedIndex)
+        var size = list.update(candidates: candidates, selectedIndex: selectedIndex, generation: generation)
         size.width = min(size.width, screen.visibleFrame.width)
         let origin = candidatePanelOrigin(lineRect: rect, panelSize: size, visibleFrame: screen.visibleFrame)
         let appliedLevel = max(NSWindow.Level.popUpMenu.rawValue, clientWindowLevel + 1)
@@ -90,7 +90,7 @@ final class CandidatePanel: NSPanel {
 }
 
 private final class CandidateListView: NSView {
-    // 短いクリックでも押下色を認識できるよう、確定前に120ms保持する。
+    // 短いクリックでも押下色を認識できるよう、選択前に120ms保持する。
     private static let pressedFeedbackDuration: TimeInterval = 0.12
     private let font = NSFont.systemFont(ofSize: 15)
     private let rowHeight: CGFloat = 28
@@ -99,16 +99,18 @@ private final class CandidateListView: NSView {
     private var candidates: [String] = []
     private var selectedIndex = 0
     private var hoveredIndex: Int?
-    private var pressedIndex: Int?
-    private var pendingCommitID: UUID?
+    private var generation: UUID?
+    private var pressedSelection: (index: Int, generation: UUID)?
+    private var pendingSelectionID: UUID?
     private var pointerTrackingArea: NSTrackingArea?
-    var onSelect: ((Int) -> Void)?
+    var onSelect: ((Int, UUID) -> Void)?
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func update(candidates: [String], selectedIndex: Int) -> NSSize {
-        if self.candidates != candidates || self.selectedIndex != selectedIndex { clearMouseFeedback() }
+    func update(candidates: [String], selectedIndex: Int, generation: UUID) -> NSSize {
+        if self.generation != generation { clearMouseFeedback() }
+        self.generation = generation
         self.candidates = candidates
         self.selectedIndex = selectedIndex
         needsDisplay = true
@@ -122,7 +124,7 @@ private final class CandidateListView: NSView {
         paragraph.lineBreakMode = .byTruncatingTail
         for (index, candidate) in candidates.enumerated() {
             let row = NSRect(x: 0, y: inset + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
-            let pressed = index == pressedIndex && index == hoveredIndex
+            let pressed = index == pressedSelection?.index && index == hoveredIndex
             let selected = index == selectedIndex || pressed
             let highlight = NSBezierPath(roundedRect: row.insetBy(dx: 4, dy: 1), xRadius: 3, yRadius: 3)
             if selected {
@@ -144,31 +146,32 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil, let generation else { return }
         let index = rowIndex(at: convert(event.locationInWindow, from: nil))
         hoveredIndex = index
-        pressedIndex = index
+        pressedSelection = index.map { (index: $0, generation: generation) }
         needsDisplay = true
         displayIfNeeded()
     }
 
     override func mouseUp(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         let releasedIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
         hoveredIndex = releasedIndex
         needsDisplay = true
-        guard let index = releasedIndex, index == pressedIndex else {
-            pressedIndex = nil
+        guard let pressedSelection, let index = releasedIndex, index == pressedSelection.index else {
+            pressedSelection = nil
             return
         }
-        let commitID = UUID()
-        pendingCommitID = commitID
+        let generation = pressedSelection.generation
+        let selectionID = UUID()
+        pendingSelectionID = selectionID
         displayIfNeeded()
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.pressedFeedbackDuration) { [weak self] in
-            guard let self, self.pendingCommitID == commitID else { return }
+            guard let self, self.pendingSelectionID == selectionID else { return }
             let visible = self.window?.isVisible == true
             self.clearMouseFeedback()
-            if visible { self.onSelect?(index) }
+            if visible { self.onSelect?(index, generation) }
         }
     }
 
@@ -177,13 +180,13 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseMoved(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         hoveredIndex = rowIndex(at: convert(event.locationInWindow, from: nil))
         needsDisplay = true
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         let point = convert(event.locationInWindow, from: nil)
         guard bounds.contains(point) else {
             clearMouseFeedback()
@@ -194,7 +197,7 @@ private final class CandidateListView: NSView {
     }
 
     override func mouseExited(with event: NSEvent) {
-        guard pendingCommitID == nil else { return }
+        guard pendingSelectionID == nil else { return }
         clearMouseFeedback()
     }
 
@@ -211,9 +214,9 @@ private final class CandidateListView: NSView {
     }
 
     func clearMouseFeedback() {
-        pendingCommitID = nil
+        pendingSelectionID = nil
         hoveredIndex = nil
-        pressedIndex = nil
+        pressedSelection = nil
         needsDisplay = true
     }
 

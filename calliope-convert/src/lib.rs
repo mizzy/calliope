@@ -19,24 +19,32 @@ pub struct InvalidRequest;
 
 impl fmt::Display for InvalidRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("Invalid conversion reading, boundaries or limit")
+        f.write_str("Invalid conversion reading, segmentation or limit")
     }
 }
 
 impl std::error::Error for InvalidRequest {}
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Segmentation<'a> {
+    Automatic,
+    Exact(&'a [usize]),
+    ResegmentTail(&'a [usize]),
+}
+
 /// 読みと境界を一緒に保持し、別の読みに検証済み境界を流用できないようにする。
 pub struct ConversionRequest<'a> {
     reading: &'a str,
     char_offsets: Vec<usize>,
-    forced_cuts: Option<Vec<usize>>,
+    forced_cuts: Vec<usize>,
+    automatic_tail_start: Option<usize>,
     limit: usize,
 }
 
 impl<'a> ConversionRequest<'a> {
     pub fn new(
         reading: &'a str,
-        boundaries: Option<&[usize]>,
+        segmentation: Segmentation<'_>,
         limit: usize,
     ) -> Result<Self, InvalidRequest> {
         let mut char_offsets: Vec<_> = reading
@@ -49,25 +57,29 @@ impl<'a> ConversionRequest<'a> {
         }
         let length = char_offsets.len();
         char_offsets.push(reading.len());
-        let forced_cuts = boundaries
-            .map(|boundaries| {
-                let mut cuts = vec![0];
-                let mut previous = 0;
-                for &offset in boundaries {
-                    if offset <= previous || offset >= length {
-                        return Err(InvalidRequest);
-                    }
-                    cuts.push(char_offsets[offset]);
-                    previous = offset;
-                }
-                cuts.push(reading.len());
-                Ok(cuts)
-            })
-            .transpose()?;
+        let boundaries = match segmentation {
+            Segmentation::Automatic => &[][..],
+            Segmentation::Exact(boundaries) | Segmentation::ResegmentTail(boundaries) => boundaries,
+        };
+        let mut forced_cuts = vec![0];
+        let mut previous = 0;
+        for &offset in boundaries {
+            if offset <= previous || offset >= length {
+                return Err(InvalidRequest);
+            }
+            forced_cuts.push(char_offsets[offset]);
+            previous = offset;
+        }
+        let automatic_tail_start = match segmentation {
+            Segmentation::Automatic | Segmentation::ResegmentTail(_) => forced_cuts.last().copied(),
+            Segmentation::Exact(_) => None,
+        };
+        forced_cuts.push(reading.len());
         Ok(Self {
             reading,
             char_offsets,
             forced_cuts,
+            automatic_tail_start,
             limit,
         })
     }
@@ -135,12 +147,7 @@ impl<'a> Lattice<'a> {
         };
         for offsets in request.char_offsets.windows(2) {
             let (start, next) = (offsets[0], offsets[1]);
-            let end = request
-                .forced_cuts
-                .as_ref()
-                .map_or(request.reading.len(), |cuts| {
-                    cuts[cuts.partition_point(|&cut| cut <= start)]
-                });
+            let end = request.forced_cuts[request.forced_cuts.partition_point(|&cut| cut <= start)];
             let symbol = symbol_forms(&request.reading[start..next]);
             let single_entries = symbol.into_iter().flat_map(|(half_width, _)| {
                 dictionary
@@ -305,7 +312,7 @@ impl<'a> Lattice<'a> {
             );
         }
         let mut candidates = vec![best];
-        // ponytail: 全角・半角の混在候補は出さず、最良経路の全角・半角だけを先頭に置く。文節ごとの候補選択（#15）が改善先。
+        // ponytail: 各候補は最良経路の全角・半角だけを先頭に置く。幅の混在は文節ごとの候補選択で行う。
         if limit >= 2 && half_width != candidates[0] {
             candidates.push(half_width);
         }
@@ -390,30 +397,34 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
         paths.iter().map(|path| path.surface.as_str()),
         request.limit,
     );
-    let cuts = request.forced_cuts.clone().unwrap_or_else(|| {
-        let mut cuts = vec![0];
+    let mut cuts = request.forced_cuts.clone();
+    if let Some(tail_start) = request.automatic_tail_start {
+        // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
+        cuts.pop();
         for pair in best.nodes.windows(2) {
             let previous = dictionary
                 .pos_class(lattice.nodes[pair[0]].rid)
                 .expect("検証済みの品詞ID");
             let current = &lattice.nodes[pair[1]];
-            if starts_bunsetsu(
-                previous,
-                dictionary.pos_class(current.lid).expect("検証済みの品詞ID"),
-            ) {
+            if current.start > tail_start
+                && starts_bunsetsu(
+                    previous,
+                    dictionary.pos_class(current.lid).expect("検証済みの品詞ID"),
+                )
+            {
                 cuts.push(current.start);
             }
         }
         cuts.push(request.reading.len());
-        cuts
-    });
+    }
     let segments = cuts
         .windows(2)
         .map(|range| {
             let reading = &request.reading[range[0]..range[1]];
             // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
-            let segment_request = ConversionRequest::new(reading, None, request.limit)
-                .expect("検証済みの読みの部分列");
+            let segment_request =
+                ConversionRequest::new(reading, Segmentation::Automatic, request.limit)
+                    .expect("検証済みの読みの部分列");
             let segment_paths = Lattice::new(dictionary, &segment_request).nbest(request.limit);
             let mut candidates = lattice.candidates(
                 best.nodes.iter().copied().filter(|&index| {

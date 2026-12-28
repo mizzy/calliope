@@ -98,7 +98,7 @@ struct InputSessionTests {
         #expect(session.markedText.isEmpty)
     }
 
-    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .other])
+    @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .left(shift: false), .right(shift: false), .left(shift: true), .right(shift: true), .other])
     func idleKeysPassThrough(key: Key) {
         var session = InputSession()
         let result = session.handle(key)
@@ -121,21 +121,33 @@ struct InputSessionTests {
         #expect(session.markedText == reading)
     }
 
-    @Test(arguments: [false, true])
-    func cancelledConversionResumesTrailingRomaji(isSelecting: Bool) {
+    @Test(arguments: [
+        nil,
+        [ConversionSegment(reading: "ちょk", candidates: ["候補"])],
+        [
+            ConversionSegment(reading: "ちょ", candidates: ["候"]),
+            ConversionSegment(reading: "k", candidates: ["補"]),
+        ],
+    ] as [[ConversionSegment]?])
+    func cancelledConversionResumesTrailingRomaji(segments: [ConversionSegment]?) {
         var session = InputSession()
         type("chok", into: &session)
         #expect(session.markedText == "ちょk")
         let conversion = session.handle(.space(shift: false))
-        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk"))
+        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk", segmentation: .automatic))
         #expect(conversion.update.commit == nil)
-        if isSelecting {
-            _ = session.receiveConversion(id: 1, result: .success(ConversionResult(candidates: ["候補"])))
+        if let segments {
+            _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: segments)))
+            #expect(session.stateKind == "selecting")
             #expect(session.markedText == "候補")
+        } else {
+            #expect(session.stateKind == "converting")
         }
         let cancellation = session.handle(.escape)
         #expect(cancellation.handled)
         #expect(cancellation.update.commit == nil)
+        #expect(session.stateKind == "composing")
+        #expect(session.candidateSelection == nil)
         #expect(session.markedText == "ちょk")
         let appended = session.handle(.character("u"))
         #expect(appended.handled)
