@@ -9,6 +9,7 @@
 //! 絵文字[絵文字数]（8バイト:絵文字offset/lenを各u32）、絵文字の読みUTF-8、絵文字UTF-8の順。
 //! 絵文字の読みはひらがな（U+3041〜U+3096）と長音「ー」だけとし、
 //! 読みごとの絵文字はemoji_data.tsvの2列目を上限なしで入力順に格納する。
+//! 肌の色の修飾（U+1F3FB〜U+1F3FF）を含む行は格納しない。
 //! 品詞分類は0=BOS/EOS、1=語彙指定のない一般名詞、2=その他の自立名詞、3=名詞以外の自立語、
 //! 4=接頭詞、5=付属語、6=記号、7=サ変名詞、8=する動詞、9=サ変接尾辞。
 //! 7は「名詞,サ変接続」、8は「動詞,自立」かつ5番目の活用型が「サ変・スル」の品詞。
@@ -348,7 +349,7 @@ impl Dictionary {
             .flat_map(move |len| self.lookup(&text[..len]).map(move |entry| (len, entry)))
     }
 
-    /// 読みが完全に一致する絵文字を、原本の行順で上限なしに返す。
+    /// 読みが完全に一致する絵文字を、原本の行順で上限なしに返す。肌の色の変種は辞書に入っていない。
     pub fn emoji<'a>(&'a self, reading: &str) -> impl Iterator<Item = &'a str> + use<'a> {
         let range = reading_range(&self.emoji_readings, &self.emoji_reading_text, reading);
         self.emojis[range].iter().map(|emoji| {
