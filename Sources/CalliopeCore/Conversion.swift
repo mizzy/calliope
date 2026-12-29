@@ -45,17 +45,6 @@ public struct ConversionReply: Decodable, Sendable {
         public let reading: String
         public let candidates: [String]
         public let emoji: [String]
-
-        private enum CodingKeys: String, CodingKey {
-            case reading, candidates, emoji
-        }
-
-        public init(from decoder: Decoder) throws {
-            let container = try decoder.container(keyedBy: CodingKeys.self)
-            reading = try container.decode(String.self, forKey: .reading)
-            candidates = try container.decode([String].self, forKey: .candidates)
-            emoji = try container.decodeIfPresent([String].self, forKey: .emoji) ?? []
-        }
     }
 
     public func result(isDrawableEmoji: (String) -> Bool) -> ConversionResult {
@@ -77,7 +66,7 @@ public struct ConversionReply: Decodable, Sendable {
 public struct ConversionResult: Sendable {
     public let segments: [ConversionSegment]
 
-    public init(segments: [ConversionSegment]) {
+    init(segments: [ConversionSegment]) {
         self.segments = segments
     }
 }
@@ -86,7 +75,7 @@ public struct ConversionSegment: Sendable {
     public let reading: String
     public let candidates: [String]
 
-    public init(reading: String, candidates: [String]) {
+    init(reading: String, candidates: [String]) {
         self.reading = reading
         self.candidates = candidates
     }

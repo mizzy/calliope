@@ -5,11 +5,11 @@ import Testing
 struct ConversionResultTests {
     @Test
     func decodesRealServerSegments() throws {
-        let response = try JSONRPCCodec.decodeResponse(Data(#"{"jsonrpc":"2.0","id":1,"result":{"candidates":["愛","亜伊"],"segments":[{"reading":"あい","candidates":["愛","あい"]}]}}"#.utf8))
+        let response = try JSONRPCCodec.decodeResponse(Data(#"{"jsonrpc":"2.0","id":1,"result":{"candidates":["愛","亜伊"],"segments":[{"reading":"あい","candidates":["愛","あい"],"emoji":[]}]}}"#.utf8))
         let reply = try JSONDecoder().decode(ConversionReply.self, from: response.result.get())
         #expect(reply.segments[0].emoji.isEmpty)
         let result = reply.result(isDrawableEmoji: { _ in
-            Issue.record("絵文字欄がなければ描画可否を確認しない")
+            Issue.record("絵文字欄が空なら描画可否を確認しない")
             return false
         })
         #expect(result.segments.count == 1)
@@ -39,18 +39,21 @@ struct ConversionResultTests {
     @Test
     func wholeSentenceCandidatesAreNotRequiredOrDecoded() throws {
         let reply = try JSONDecoder().decode(ConversionReply.self, from: Data(
-            #"{"candidates":null,"segments":[{"reading":"あい","candidates":["愛"]}]}"#.utf8
+            #"{"candidates":null,"segments":[{"reading":"あい","candidates":["愛"],"emoji":[]}]}"#.utf8
         ))
         #expect(reply.segments[0].candidates == ["愛"])
     }
 
     @Test(arguments: [
         #"{}"#, #"{"segments":null}"#, #"{"segments":[1]}"#,
-        #"{"segments":[{"candidates":["愛"]}]}"#,
-        #"{"segments":[{"reading":1,"candidates":["愛"]}]}"#,
-        #"{"segments":[{"reading":"あい"}]}"#,
-        #"{"segments":[{"reading":"あい","candidates":null}]}"#,
-        #"{"segments":[{"reading":"あい","candidates":[1]}]}"#,
+        #"{"segments":[{"candidates":["愛"],"emoji":[]}]}"#,
+        #"{"segments":[{"reading":1,"candidates":["愛"],"emoji":[]}]}"#,
+        #"{"segments":[{"reading":"あい","emoji":[]}]}"#,
+        #"{"segments":[{"reading":"あい","candidates":null,"emoji":[]}]}"#,
+        #"{"segments":[{"reading":"あい","candidates":[1],"emoji":[]}]}"#,
+        #"{"segments":[{"reading":"あい","candidates":["愛"]}]}"#,
+        #"{"segments":[{"reading":"あい","candidates":["愛"],"emoji":null}]}"#,
+        #"{"segments":[{"reading":"あい","candidates":["愛"],"emoji":"x"}]}"#,
     ])
     func rejectsMalformedSegments(json: String) {
         #expect(throws: DecodingError.self) {

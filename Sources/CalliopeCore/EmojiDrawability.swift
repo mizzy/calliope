@@ -1,14 +1,17 @@
 import CoreText
 import Foundation
 
-/// メインスレッドで共有し、文字列ごとの描画可否を再利用する。
+/// 文字列ごとの描画可否を再利用し、キャッシュの読み書きをロックで守る。
 public final class EmojiDrawability {
     private let font = CTFontCreateUIFontForLanguage(.system, 15, nil)
+    private let lock = NSLock()
     private var cache: [String: Bool] = [:]
 
     public init() {}
 
     public func isDrawable(_ emoji: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
         if let cached = cache[emoji] { return cached }
         let drawable = measure(emoji)
         cache[emoji] = drawable
@@ -24,7 +27,9 @@ public final class EmojiDrawability {
         var advancingGlyphs = 0
         for run in CTLineGetGlyphRuns(line) as! [CTRun] {
             let attributes = CTRunGetAttributes(run) as NSDictionary
-            let runFont = attributes[kCTFontAttributeName] as! CTFont
+            guard let fontAttribute = attributes[kCTFontAttributeName],
+                  CFGetTypeID(fontAttribute as CFTypeRef) == CTFontGetTypeID() else { return false }
+            let runFont = fontAttribute as! CTFont
             if (CTFontCopyPostScriptName(runFont) as String).contains("LastResort") { return false }
             let count = CTRunGetGlyphCount(run)
             var glyphs = [CGGlyph](repeating: 0, count: count)

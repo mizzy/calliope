@@ -96,6 +96,7 @@ struct ServerProcessTests {
         "CALLIOPE_SERVER_PATHまたはCALLIOPE_DICTIONARY_PATHが未設定です。make testで実行します。"
     ), arguments: [
         ("nihongowonyuuryokusuru", "にほんごをにゅうりょくする", "日本語を入力する"),
+        ("sushi", "すし", "寿司"),
         (
             "kyouhaiitenkidesuka?", "きょうはいいてんきですか？",
             "今日はいい天気ですか？"
@@ -132,6 +133,9 @@ struct ServerProcessTests {
                 .map { $0.result(isDrawableEmoji: drawability.isDrawable) }
             let segments = try reply.get().segments
             #expect(segments.map { $0.candidates[0] }.joined() == expectedText)
+            if expectedReading == "すし" {
+                #expect(segments.last?.candidates.last == "🍣")
+            }
             let update = session.receiveConversion(id: id, result: reply)
             let result = try #require(update)
             #expect(result.refreshMarkedText)
