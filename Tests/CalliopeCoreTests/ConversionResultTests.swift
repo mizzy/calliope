@@ -6,35 +6,42 @@ struct ConversionResultTests {
     @Test
     func decodesRealServerSegments() throws {
         let response = try JSONRPCCodec.decodeResponse(Data(#"{"jsonrpc":"2.0","id":1,"result":{"candidates":["愛","亜伊"],"segments":[{"reading":"あい","candidates":["愛","あい"]}]}}"#.utf8))
-        let result = try JSONDecoder().decode(ConversionResult.self, from: response.result.get())
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: response.result.get())
+        #expect(reply.segments[0].emoji.isEmpty)
+        let result = reply.result(isDrawableEmoji: { _ in
+            Issue.record("絵文字欄がなければ描画可否を確認しない")
+            return false
+        })
         #expect(result.segments.count == 1)
         #expect(result.segments[0].reading == "あい")
         #expect(result.segments[0].candidates == ["愛", "あい"])
     }
 
     @Test
-    func decodesRawAndEscapedEmojiCandidatesAsSameString() throws {
+    func decodesRawAndEscapedEmojiAsSameString() throws {
         // 生のUTF-8とサロゲートペアのエスケープを同じ絵文字として復号する。
         let response = try JSONRPCCodec.decodeResponse(Data(
-            #"{"jsonrpc":"2.0","id":1,"result":{"segments":[{"reading":"すし","candidates":["🍣","\uD83C\uDF63"]}]}}"#.utf8
+            #"{"jsonrpc":"2.0","id":1,"result":{"segments":[{"reading":"すし","candidates":["寿司"],"emoji":["🍣","\uD83C\uDF63"]}]}}"#.utf8
         ))
-        let result = try JSONDecoder().decode(ConversionResult.self, from: response.result.get())
-        #expect(result.segments.count == 1)
-        #expect(result.segments[0].candidates == ["🍣", "🍣"])
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: response.result.get())
+        #expect(reply.segments.count == 1)
+        #expect(reply.segments[0].candidates == ["寿司"])
+        #expect(reply.segments[0].emoji == ["🍣", "🍣"])
     }
 
     @Test
     func decodesEmptyConversion() throws {
-        let result = try JSONDecoder().decode(ConversionResult.self, from: Data(#"{"candidates":[],"segments":[]}"#.utf8))
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: Data(#"{"candidates":[],"segments":[]}"#.utf8))
+        let result = reply.result(isDrawableEmoji: { _ in false })
         #expect(result.segments.isEmpty)
     }
 
     @Test
     func wholeSentenceCandidatesAreNotRequiredOrDecoded() throws {
-        let result = try JSONDecoder().decode(ConversionResult.self, from: Data(
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: Data(
             #"{"candidates":null,"segments":[{"reading":"あい","candidates":["愛"]}]}"#.utf8
         ))
-        #expect(result.segments[0].candidates == ["愛"])
+        #expect(reply.segments[0].candidates == ["愛"])
     }
 
     @Test(arguments: [
@@ -47,8 +54,46 @@ struct ConversionResultTests {
     ])
     func rejectsMalformedSegments(json: String) {
         #expect(throws: DecodingError.self) {
-            try JSONDecoder().decode(ConversionResult.self, from: Data(json.utf8))
+            try JSONDecoder().decode(ConversionReply.self, from: Data(json.utf8))
         }
+    }
+
+    @Test
+    func appendsFirstTenDrawableEmojiInOrderToEachSegment() throws {
+        let emoji = ["😀", "😁", "😂", "😃", "😄", "😅", "😆", "😉", "😊", "😋", "😎", "😍", "😘", "😗", "😙"]
+        let data = try JSONSerialization.data(withJSONObject: ["segments": ["かお", "えがお"].map {
+            ["reading": $0, "candidates": ["顔", $0], "emoji": emoji] as [String: Any]
+        }])
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: data)
+        let result = reply.result(isDrawableEmoji: { $0 != emoji[1] && $0 != emoji[4] })
+        let expected = ["😀", "😂", "😃", "😅", "😆", "😉", "😊", "😋", "😎", "😍"]
+        #expect(result.segments.map(\.reading) == ["かお", "えがお"])
+        for segment in result.segments {
+            #expect(segment.candidates == ["顔", segment.reading] + expected)
+        }
+    }
+
+    @Test
+    func keepsCandidatesWhenNoEmojiAreDrawable() throws {
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: Data(
+            #"{"segments":[{"reading":"すし","candidates":["寿司","すし"],"emoji":["🍣","🍺"]}]}"#.utf8
+        ))
+        let result = reply.result(isDrawableEmoji: { _ in false })
+        #expect(result.segments[0].candidates == ["寿司", "すし"])
+    }
+
+    @Test
+    func doesNotAppendOrCheckEmojiAlreadyInCandidates() throws {
+        let reply = try JSONDecoder().decode(ConversionReply.self, from: Data(
+            #"{"segments":[{"reading":"すし","candidates":["寿司","🍣"],"emoji":["🍣","🍺","🍺","😀"]}]}"#.utf8
+        ))
+        var checked: [String] = []
+        let result = reply.result(isDrawableEmoji: {
+            checked.append($0)
+            return true
+        })
+        #expect(result.segments[0].candidates == ["寿司", "🍣", "🍺", "😀"])
+        #expect(checked == ["🍺", "😀"])
     }
 
     @Test

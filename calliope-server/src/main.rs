@@ -116,6 +116,7 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
             .map(|segment| {
                 json!({
                     "reading": segment.reading, "candidates": segment.candidates,
+                    "emoji": segment.emoji,
                 })
             })
             .collect();
@@ -262,7 +263,7 @@ mod tests {
             reply,
             json!({"jsonrpc": "2.0", "id": "convert", "result": {
                 "candidates": ["試作甲", "試作乙", "あい"],
-                "segments": [{"reading": "あい", "candidates": ["試作甲", "試作乙", "あい"]}]
+                "segments": [{"reading": "あい", "candidates": ["試作甲", "試作乙", "あい"], "emoji": []}]
             }})
         );
     }

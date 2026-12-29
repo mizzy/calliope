@@ -122,12 +122,14 @@ struct ServerProcessTests {
             }
             #expect(reading == expectedReading)
             #expect(segmentation == .automatic)
-            let replies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
+            let replies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10, segmentation: segmentation), timeout: 30) {
-                (result: Result<ConversionResult, ServerError>) in replies.continuation.yield(result)
+                (result: Result<ConversionReply, ServerError>) in replies.continuation.yield(result)
             }
             #expect(session.markedText == reading)
+            let drawability = EmojiDrawability()
             let reply = try await next(replies.stream, timeout: .seconds(30))
+                .map { $0.result(isDrawableEmoji: drawability.isDrawable) }
             let segments = try reply.get().segments
             #expect(segments.map { $0.candidates[0] }.joined() == expectedText)
             let update = session.receiveConversion(id: id, result: reply)
@@ -147,14 +149,15 @@ struct ServerProcessTests {
                 return
             }
             #expect(resizeSegmentation == .resegmentTail([segments[0].reading.unicodeScalars.count - 1]))
-            let resizedReplies = AsyncStream<Result<ConversionResult, ServerError>>.makeStream()
+            let resizedReplies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(
                 reading: resizeReading, limit: 10, segmentation: resizeSegmentation
             ), timeout: 30) {
-                (result: Result<ConversionResult, ServerError>) in resizedReplies.continuation.yield(result)
+                (result: Result<ConversionReply, ServerError>) in resizedReplies.continuation.yield(result)
             }
             #expect(session.markedText == expectedText)
             let resizedReply = try await next(resizedReplies.stream, timeout: .seconds(30))
+                .map { $0.result(isDrawableEmoji: drawability.isDrawable) }
             let resizedSegments = try resizedReply.get().segments
             #expect(resizedSegments.map(\.reading).joined() == expectedReading)
             #expect(resizedSegments[0].reading.unicodeScalars.count == segments[0].reading.unicodeScalars.count - 1)

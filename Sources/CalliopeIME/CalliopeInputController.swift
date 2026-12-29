@@ -136,8 +136,9 @@ class CalliopeInputController: IMKInputController {
             conversionServer.send(method: "convert", params: ConversionParams(
                 reading: reading, limit: 10, segmentation: segmentation
             ), timeout: 2) {
-                [weak self] (response: Result<ConversionResult, ServerError>) in
+                [weak self] (reply: Result<ConversionReply, ServerError>) in
                 guard let self else { return }
+                let response = reply.map { $0.result(isDrawableEmoji: emojiDrawability.isDrawable) }
                 let responseCount: Int
                 switch response {
                 case .success(let conversion):

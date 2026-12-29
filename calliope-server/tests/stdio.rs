@@ -133,13 +133,13 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
     assert_eq!(replies.len(), 7);
     assert_eq!(
         replies[0]["result"],
-        json!({"candidates": ["愛", "亜伊"], "segments": [{"reading": "あい", "candidates": ["愛", "あい"]}]})
+        json!({"candidates": ["愛", "亜伊"], "segments": [{"reading": "あい", "candidates": ["愛", "あい"], "emoji": []}]})
     );
     assert_eq!(
         replies[1]["result"],
         json!({"candidates": ["亜伊", "亜い"], "segments": [
-            {"reading": "あ", "candidates": ["亜", "あ"]},
-            {"reading": "い", "candidates": ["伊", "い"]}
+            {"reading": "あ", "candidates": ["亜", "あ"], "emoji": []},
+            {"reading": "い", "candidates": ["伊", "い"], "emoji": []}
         ]})
     );
     assert_eq!(replies[2]["error"]["code"], -32602);
@@ -152,14 +152,14 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
         replies[5],
         json!({"jsonrpc": "2.0", "id": "symbol", "result": {
             "candidates": ["＃", "#"],
-            "segments": [{"reading": "#", "candidates": ["＃", "#"]}]
+            "segments": [{"reading": "#", "candidates": ["＃", "#"], "emoji": []}]
         }})
     );
     assert_eq!(
         replies[6],
         json!({"jsonrpc": "2.0", "id": "full-width-symbol", "result": {
             "candidates": ["＃", "#"],
-            "segments": [{"reading": "＃", "candidates": ["＃", "#"]}]
+            "segments": [{"reading": "＃", "candidates": ["＃", "#"], "emoji": []}]
         }})
     );
 }
@@ -292,7 +292,7 @@ fn real_dictionary_lookup_convert_and_ping() {
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
-fn real_dictionary_convert_appends_emoji_only_to_segment_candidates() {
+fn real_dictionary_convert_returns_emoji_separately_from_candidates() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let requests = ["convert", "lookup"]
@@ -312,12 +312,12 @@ fn real_dictionary_convert_appends_emoji_only_to_segment_candidates() {
     let result = &replies[0]["result"];
     assert_eq!(result["segments"].as_array().unwrap().len(), 1);
     assert_eq!(result["segments"][0]["reading"], "すし");
-    assert_eq!(
-        result["segments"][0]["candidates"]
+    assert_eq!(result["segments"][0]["emoji"], json!(["🍣"]));
+    assert!(
+        !result["segments"][0]["candidates"]
             .as_array()
             .unwrap()
-            .last(),
-        Some(&json!("🍣"))
+            .contains(&json!("🍣"))
     );
     assert_eq!(result["candidates"][0], "寿司");
     assert!(

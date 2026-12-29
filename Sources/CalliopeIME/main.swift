@@ -23,6 +23,7 @@ guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdent
 
 // 候補パネルもアプリで1つだけ保持し、選択位置は各controllerのsessionに従わせる。
 let candidateWindow = CandidatePanel()
+let emojiDrawability = EmojiDrawability()
 
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),
