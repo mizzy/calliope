@@ -47,6 +47,9 @@ struct RomajiConverter {
                 || pending == Self.sokuonCluster {
                 composed += "っ"
             } else {
+                if first.isASCII && first.isUppercase {
+                    convertTrailingSymbols(using: RomajiTable.halfwidthSymbols)
+                }
                 composed.append(first)
             }
             pending.removeFirst()
@@ -54,11 +57,23 @@ struct RomajiConverter {
     }
 
     mutating func backspace() {
+        let keptAlphabet = keepsAlphabet
         if !pending.isEmpty {
             pending.removeLast()
         } else if !composed.isEmpty {
             composed.removeLast()
         }
+        if keptAlphabet && !keepsAlphabet {
+            convertTrailingSymbols(using: RomajiTable.kana)
+        }
+    }
+
+    private mutating func convertTrailingSymbols(using table: [String: String]) {
+        let symbols = composed.reversed()
+            .prefix { ($0.isPunctuation || $0.isSymbol) && table[String($0)] != nil }
+            .reversed()
+        composed.removeLast(symbols.count)
+        composed += symbols.compactMap { table[String($0)] }.joined()
     }
 
     mutating func flush() -> String {

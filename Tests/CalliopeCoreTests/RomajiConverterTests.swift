@@ -137,6 +137,13 @@ struct RomajiConverterTests {
         ("Ka2!", "Ka2!"), ("q", "q"), ("k1a", "k1あ"),
         ("Calliope", "Calliope"), ("Calliope-1.0!", "Calliope-1.0!"),
         ("kyouhaCalliope", "きょうはCalliope"), ("nAn", "んAn"),
+        ("(Claude)", "(Claude)"), ("[Calliope]", "[Calliope]"),
+        ("\"Hello\"", "\"Hello\""), ("@Claude", "@Claude"), ("~/Library", "~/Library"),
+        ("kyouha(Claude)", "きょうは(Claude)"),
+        ("desu.Claude", "です。Claude"), ("ko-hi-C", "こーひーC"),
+        ("sugoi!C", "すごい！C"), ("desu.(Claude)", "です。(Claude)"),
+        ("(.C", "（。C"), ("(,C", "（、C"), ("(?C", "（？C"),
+        ("(1C", "（1C"), ("(aC", "（あC"), ("(kC", "（kC"),
     ])
     func passthrough(input: String, expected: String) {
         #expect(convert(input) == expected)
@@ -171,6 +178,7 @@ struct RomajiConverterTests {
         ("shka", ["s", "sh", "shk", "shか"]),
         ("kya!", ["k", "ky", "きゃ", "きゃ！"]),
         ("kA", ["k", "kA"]),
+        ("[(C", ["「", "「（", "[(C"]),
         ("Ka2!", ["K", "Ka", "Ka2", "Ka2!"]),
         ("k1a", ["k", "k1", "k1あ"]),
         ("q", ["q"]),
@@ -211,6 +219,8 @@ struct RomajiConverterTests {
         ("Kp", "Kp", ["K"], "a", "Ka"),
         ("Ca", "Ca", ["C", ""], "ka", "か"),
         ("aB", "あB", ["あ"], "ka", "あか"),
+        ("(C", "(C", ["（"], "ka", "（か"),
+        ("[(C", "[(C", ["「（"], "ka", "「（か"),
         ("k1p", "k1p", ["k1"], "a", "k1あ"),
         ("kyp", "kyp", ["ky"], "o", "きょ"),
         ("kp", "kp", ["k"], "k", "っk"),

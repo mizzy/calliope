@@ -52,6 +52,15 @@ enum RomajiTable {
         "_": "＿", "`": "｀", "{": "｛", "|": "｜", "}": "｝", "~": "〜",
     ]
 
+    static let preservedKanaSymbols = Set(",.-!?")
+
+    static let halfwidthSymbols: [String: String] = Dictionary(uniqueKeysWithValues: kana.compactMap { key, value in
+        guard key.count == 1, let character = key.first, character.isASCII,
+            character.isPunctuation || character.isSymbol,
+            !preservedKanaSymbols.contains(character) else { return nil }
+        return (value, key)
+    })
+
     static let prefixes = Set(kana.keys.flatMap { entry in
         (1..<entry.count).map { String(entry.prefix($0)) }
     })
