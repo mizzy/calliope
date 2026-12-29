@@ -18,14 +18,14 @@ struct EmojiDrawabilityTests {
         ("\u{1F1FF}\u{1F1FF}", false),
         ("\u{1FFFD}", false),
     ])
-    func recognizesAndCachesEmojiDrawability(emoji: String, expected: Bool) {
+    func recognizesEmojiDrawabilityConsistently(emoji: String, expected: Bool) {
         let drawability = EmojiDrawability()
         #expect(drawability.isDrawable(emoji) == expected)
         #expect(drawability.isDrawable(emoji) == expected)
     }
 
     @Test
-    func concurrentChecksShareCache() {
+    func concurrentChecksReturnSameAnswer() {
         let drawability = EmojiDrawability()
         let examples = [("🍣", true), ("👩‍💻", true), ("寿司", false), ("", false)]
         DispatchQueue.concurrentPerform(iterations: 100) { index in
@@ -52,6 +52,6 @@ struct EmojiDrawabilityTests {
                 checked += 1
             }
         }
-        #expect(checked > 0)
+        #expect(checked >= 1000)
     }
 }
