@@ -122,14 +122,17 @@ struct InputSessionTests {
     }
 
     @Test(arguments: [
-        ("Claude", "Code", "Claude Code"),
-        ("kyouhaC", "", "きょうはC "),
+        ("Claude", false, "Code", "Claude Code"),
+        ("Claude", true, "Code", "Claude Code"),
+        ("HELLO", true, "WORLD", "HELLO WORLD"),
+        ("kyouhaC", false, "", "きょうはC "),
+        ("kyouhaC", true, "", "きょうはC "),
     ])
-    func plainSpacePreservesAlphabetComposition(input: String, continuation: String, expected: String) {
+    func spaceKeepsAlphabetComposition(input: String, shift: Bool, continuation: String, expected: String) {
         var session = InputSession()
         type(input, into: &session)
         let before = session.markedText
-        let result = session.handle(.space(shift: false))
+        let result = session.handle(.space(shift: shift))
         #expect(result.handled)
         #expect(result.effect == nil)
         #expect(result.update.commit == nil)
@@ -147,15 +150,24 @@ struct InputSessionTests {
     @Test
     func plainSpaceStartsConversionAfterDeletingUppercase() {
         var session = InputSession()
-        type("aB", into: &session)
+        type("aBc", into: &session)
+        _ = session.handle(.backspace)
         _ = session.handle(.backspace)
         let result = session.handle(.space(shift: false))
         #expect(session.stateKind == "converting")
         #expect(result.effect == .requestConversion(id: 1, reading: "あ", segmentation: .automatic))
     }
 
+    @Test(arguments: [Key.enter, .escape])
+    func alphabetCompositionResetsAfterEnterOrEscape(key: Key) {
+        var session = InputSession()
+        type("Claude", into: &session)
+        _ = session.handle(key)
+        type("ka", into: &session)
+        #expect(session.markedText == "か")
+    }
+
     @Test(arguments: [
-        (.space(shift: true), "Claude" + InputSession.fullWidthSpace, "", true),
         (.escape, nil, "", true),
         (.left(shift: false), "Claude", "", false),
         (.other, "Claude", "", false),

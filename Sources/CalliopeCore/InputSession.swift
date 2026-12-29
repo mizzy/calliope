@@ -214,11 +214,11 @@ public struct InputSession {
         case (.composing(var converter), .character(let character)):
             converter.append(character)
             state = .composing(converter)
+        case (.composing(var converter), .space) where converter.keepsAlphabet:
+            converter.append(" ")
+            state = .composing(converter)
         case (.composing(var converter), .space(shift: false)):
-            if converter.keepsAlphabet {
-                converter.append(" ")
-                state = .composing(converter)
-            } else if before.isEmpty {
+            if before.isEmpty {
                 handled = false
             } else {
                 let reading = converter.flush()
