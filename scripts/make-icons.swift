@@ -85,9 +85,10 @@ func writeAppIcon(pixelSize: Int, to url: URL) throws {
     )
     context.restoreGState()
 
-    let symbolWidth: CGFloat = 520
+    let symbolWidth: CGFloat = 512
     let inset = (canvasSize - symbolWidth) / 2
-    context.translateBy(x: inset, y: inset)
+    // 小さいサイズで下線を画素の行に合わせ、見た目の重心も中央に寄せるため、図案を1升上にずらす。
+    context.translateBy(x: inset, y: inset + 32)
     context.scaleBy(x: symbolWidth / symbolSize, y: symbolWidth / symbolSize)
     drawSymbol(
         in: context,
