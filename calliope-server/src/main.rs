@@ -2,6 +2,10 @@ use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
 use calliope_dict::Dictionary;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
+use std::path::PathBuf;
+use user_dictionary::UserDictionaryFile;
+
+mod user_dictionary;
 
 fn main() -> io::Result<()> {
     let dictionary = match std::env::args_os().nth(1) {
@@ -17,6 +21,8 @@ fn main() -> io::Result<()> {
             None
         }
     };
+    let mut user_dictionary =
+        UserDictionaryFile::new(std::env::args_os().nth(2).map(PathBuf::from));
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut line = Vec::new();
@@ -25,7 +31,7 @@ fn main() -> io::Result<()> {
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some(response) = handle_line(&line, dictionary.as_ref()) {
+        if let Some(response) = handle_line(&line, dictionary.as_ref(), &mut user_dictionary) {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
@@ -33,7 +39,11 @@ fn main() -> io::Result<()> {
     Ok(())
 }
 
-fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
+fn handle_line(
+    line: &[u8],
+    dictionary: Option<&Dictionary>,
+    user_dictionary: &mut UserDictionaryFile,
+) -> Option<String> {
     let Ok(line) = std::str::from_utf8(line) else {
         return Some(error_response(Value::Null, -32700, "Parse error"));
     };
@@ -109,7 +119,10 @@ fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
                 "Dictionary is not loaded",
             ));
         };
-        let result = convert(dictionary, &conversion_request);
+        let result = convert(
+            (dictionary, user_dictionary.dictionary()),
+            &conversion_request,
+        );
         let segments: Vec<_> = result
             .segments
             .into_iter()
@@ -171,8 +184,12 @@ fn error_response(id: Value, code: i32, message: &'static str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Dictionary, handle_line};
+    use super::{Dictionary, UserDictionaryFile};
     use serde_json::{Value, json};
+
+    fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
+        super::handle_line(line, dictionary, &mut UserDictionaryFile::new(None))
+    }
 
     fn response(line: impl AsRef<[u8]>) -> Value {
         serde_json::from_str(&handle_line(line.as_ref(), None).expect("応答が必要")).unwrap()

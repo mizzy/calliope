@@ -27,7 +27,13 @@ let emojiDrawability = EmojiDrawability()
 
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),
-    arguments: [resourceURL.appendingPathComponent("dict/calliope.dict").path],
+    arguments: [
+        resourceURL.appendingPathComponent("dict/calliope.dict").path,
+        userDictionaryPath(
+            defaultsValue: UserDefaults.standard.string(forKey: "UserDictionaryPath"),
+            homeDirectory: NSHomeDirectory()
+        ),
+    ],
     log: { NSLog("%@", $0) }
 )
 conversionServer.start {

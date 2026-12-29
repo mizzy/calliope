@@ -1,5 +1,6 @@
 use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert};
 use calliope_dict::Dictionary;
+use calliope_dict::user_dict::UserDictionary;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -937,6 +938,97 @@ fn segment_candidates_keep_whole_path_first_and_reserve_reading_fallback() {
     assert_eq!(single.candidates, ["甲伊"]);
     assert_eq!(single.segments[0].candidates, ["甲"]);
     assert_eq!(single.segments[1].candidates, ["伊"]);
+}
+
+#[test]
+fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits() {
+    let dict = dictionary(
+        "あ\t5\t5\t0\t亜\nあ\t1\t1\t1000\t阿\nい\t3\t3\t0\t伊\n",
+        &[],
+    );
+    // 1位と同じ登録表記も重複させず、残りの登録表記を行順に続ける。
+    for text in [
+        "あ\t甲\nあ\t亜\nあ\t乙\nあ\t甲\n",
+        "あ\t甲\nあ\t乙\nあ\t甲\n",
+    ] {
+        let user = UserDictionary::parse(text);
+        for segmentation in [
+            Segmentation::Automatic,
+            Segmentation::Exact(&[1]),
+            Segmentation::ResegmentTail(&[1]),
+        ] {
+            for (limit, expected) in [
+                (1, vec!["亜"]),
+                (2, vec!["亜", "甲"]),
+                (3, vec!["亜", "甲", "乙"]),
+                (4, vec!["亜", "甲", "乙", "あ"]),
+            ] {
+                let request = ConversionRequest::new("あい", segmentation, limit).unwrap();
+                let result = convert((&dict, &user), &request);
+                assert_eq!(result.candidates[0], "亜伊");
+                assert_eq!(result.segments[0].reading, "あ");
+                assert_eq!(result.segments[0].candidates, expected);
+                assert!(result.candidates.len() <= limit);
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_user_candidates_reserve_reading_only_after_registered_surfaces() {
+    let dict = dictionary("あ\t5\t5\t0\t亜\n", &[]);
+    let user = UserDictionary::parse("あ\t甲\nあ\t乙\nあ\t甲\n");
+    for segmentation in [
+        Segmentation::Automatic,
+        Segmentation::Exact(&[]),
+        Segmentation::ResegmentTail(&[]),
+    ] {
+        for (limit, expected) in [
+            (1, vec!["甲"]),
+            (2, vec!["甲", "乙"]),
+            (3, vec!["甲", "乙", "あ"]),
+            (4, vec!["甲", "乙", "亜", "あ"]),
+        ] {
+            let request = ConversionRequest::new("あ", segmentation, limit).unwrap();
+            let result = convert((&dict, &user), &request);
+            assert_eq!(
+                &result.candidates[..limit.min(2)],
+                &expected[..limit.min(2)]
+            );
+            assert_eq!(result.segments[0].candidates, expected);
+        }
+    }
+}
+
+#[test]
+fn one_registered_surface_leaves_room_for_reading_in_small_candidate_limits() {
+    let dict = dictionary("あ\t5\t5\t0\t亜\nい\t3\t3\t0\t伊\n", &[]);
+    let user = UserDictionary::parse("あ\t甲\n");
+    for (reading, limit, expected) in [
+        ("あ", 1, vec!["甲"]),
+        ("あ", 2, vec!["甲", "あ"]),
+        ("あい", 1, vec!["亜"]),
+        ("あい", 2, vec!["亜", "甲"]),
+        ("あい", 3, vec!["亜", "甲", "あ"]),
+    ] {
+        let request = ConversionRequest::new(reading, Segmentation::Automatic, limit).unwrap();
+        let result = convert((&dict, &user), &request);
+        assert_eq!(result.segments[0].candidates, expected);
+    }
+}
+
+#[test]
+fn registered_reading_is_not_duplicated_or_promoted_past_the_lattice_best_in_sentences() {
+    let dict = dictionary("あ\t5\t5\t0\t亜\nい\t3\t3\t0\t伊\n", &[]);
+    let user = UserDictionary::parse("あ\tあ\nあ\t甲\nあ\tあ\n");
+    for (reading, expected) in [
+        ("あ", vec!["あ", "甲", "亜"]),
+        ("あい", vec!["亜", "あ", "甲"]),
+    ] {
+        let request = ConversionRequest::new(reading, Segmentation::Automatic, 3).unwrap();
+        let result = convert((&dict, &user), &request);
+        assert_eq!(result.segments[0].candidates, expected);
+    }
 }
 
 #[test]

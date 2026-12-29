@@ -1,10 +1,13 @@
 //! 辞書と接続コストを使うかな漢字変換。
 //! 入力は最大200Unicodeスカラー値、通常候補数は1〜100件。
-//! 全文・文節とも通常候補はlimit件まで。limitが2以上なら文節の読み自体も候補に含める。
+//! 全文・文節とも通常候補はlimit件まで。読み全体に一致するユーザー語は行順で先頭に置く。
+//! 文中の文節ではラティスの1位を保ち、一致するユーザー語を行順で続ける。
+//! limitが2以上で、優先する候補で上限に達しない場合は文節の読み自体も候補に含める。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
 
+use calliope_dict::user_dict::{Reading, UserDictionary};
 use calliope_dict::{Dictionary, PosClass};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet};
@@ -101,6 +104,28 @@ pub struct Segment {
     pub emoji: Vec<String>,
 }
 
+/// 変換に使う辞書。タプルで両辞書を渡せ、従来のシステム辞書だけの呼び出しも保つ。
+#[derive(Clone, Copy)]
+pub struct Dictionaries<'a> {
+    system: &'a Dictionary,
+    user: Option<&'a UserDictionary>,
+}
+
+impl<'a> From<&'a Dictionary> for Dictionaries<'a> {
+    fn from(system: &'a Dictionary) -> Self {
+        Self { system, user: None }
+    }
+}
+
+impl<'a> From<(&'a Dictionary, &'a UserDictionary)> for Dictionaries<'a> {
+    fn from((system, user): (&'a Dictionary, &'a UserDictionary)) -> Self {
+        Self {
+            system,
+            user: Some(user),
+        }
+    }
+}
+
 struct Node<'a> {
     start: usize,
     end: usize,
@@ -141,8 +166,25 @@ fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
     )
 }
 
+/// 登録語は名詞として扱うため、同じ読みの名詞の最小コストを基準にする。
+fn user_word_cost(dictionary: &Dictionary, reading: &Reading) -> i64 {
+    // 実辞書の一般名詞268477語のコスト中央値。同じ読みの名詞がなければこの値を使う。
+    dictionary
+        .lookup(reading.as_str())
+        .filter(|entry| {
+            dictionary
+                .pos_class(entry.lid)
+                .expect("検証済みの品詞ID")
+                .is_noun()
+        })
+        .map(|entry| i64::from(entry.cost))
+        .min()
+        .map_or(7820, |cost| cost - 500)
+}
+
 impl<'a> Lattice<'a> {
-    fn new(dictionary: &'a Dictionary, request: &ConversionRequest<'a>) -> Self {
+    fn new(dictionaries: Dictionaries<'a>, request: &ConversionRequest<'a>) -> Self {
+        let dictionary = dictionaries.system;
         let mut lattice = Self {
             dictionary,
             reading: request.reading,
@@ -169,6 +211,21 @@ impl<'a> Lattice<'a> {
                     lid: entry.lid,
                     rid: entry.rid,
                     cost: i64::from(entry.cost),
+                    best_cost: 0,
+                });
+            }
+            for (len, entry) in dictionaries
+                .user
+                .into_iter()
+                .flat_map(|user| user.common_prefixes(&request.reading[start..end]))
+            {
+                lattice.push(Node {
+                    start,
+                    end: start + len,
+                    surface: entry.surface().as_str(),
+                    lid: dictionary.general_noun_id(),
+                    rid: dictionary.general_noun_id(),
+                    cost: user_word_cost(dictionary, entry.reading()),
                     best_cost: 0,
                 });
             }
@@ -386,17 +443,61 @@ fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
             && current == PosClass::SuruVerb)
 }
 
-pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conversion {
+fn prefer_user_candidates(
+    dictionaries: Dictionaries<'_>,
+    reading: &str,
+    candidates: Vec<String>,
+    limit: usize,
+    keep_first: bool,
+) -> (Vec<String>, usize) {
+    let mut preferred = Vec::new();
+    if keep_first {
+        preferred.push(candidates[0].clone());
+    }
+    for entry in dictionaries
+        .user
+        .into_iter()
+        .flat_map(|user| user.lookup(reading))
+    {
+        if preferred.len() == limit {
+            break;
+        }
+        let surface = entry.surface().as_str();
+        if !preferred.iter().any(|candidate| candidate == surface) {
+            preferred.push(surface.to_owned());
+        }
+    }
+    let count = preferred.len();
+    if count == 0 {
+        return (candidates, 0);
+    }
+    for surface in candidates {
+        if preferred.len() == limit {
+            break;
+        }
+        if !preferred.contains(&surface) {
+            preferred.push(surface);
+        }
+    }
+    (preferred, count)
+}
+
+pub fn convert<'a>(
+    dictionaries: impl Into<Dictionaries<'a>>,
+    request: &ConversionRequest<'_>,
+) -> Conversion {
+    let dictionaries = dictionaries.into();
+    let dictionary = dictionaries.system;
     if request.reading.is_empty() {
         return Conversion {
             candidates: Vec::new(),
             segments: Vec::new(),
         };
     }
-    let lattice = Lattice::new(dictionary, request);
+    let lattice = Lattice::new(dictionaries, request);
     let paths = lattice.nbest(request.limit);
     let best = &paths[0];
-    let candidates = lattice.candidates(
+    let mut candidates = lattice.candidates(
         best.nodes.iter().copied(),
         paths.iter().map(|path| path.surface.as_str()),
         request.limit,
@@ -421,7 +522,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
         }
         cuts.push(request.reading.len());
     }
-    let segments = cuts
+    let segments: Vec<Segment> = cuts
         .windows(2)
         .map(|range| {
             let reading = &request.reading[range[0]..range[1]];
@@ -429,8 +530,8 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
             let segment_request =
                 ConversionRequest::new(reading, Segmentation::Automatic, request.limit)
                     .expect("検証済みの読みの部分列");
-            let segment_paths = Lattice::new(dictionary, &segment_request).nbest(request.limit);
-            let mut candidates = lattice.candidates(
+            let segment_paths = Lattice::new(dictionaries, &segment_request).nbest(request.limit);
+            let candidates = lattice.candidates(
                 best.nodes.iter().copied().filter(|&index| {
                     let node = &lattice.nodes[index];
                     node.start >= range[0] && node.end <= range[1]
@@ -438,7 +539,17 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
                 segment_paths.iter().map(|path| path.surface.as_str()),
                 request.limit,
             );
-            if request.limit >= 2 && !candidates.iter().any(|surface| surface == reading) {
+            let (mut candidates, preferred_count) = prefer_user_candidates(
+                dictionaries,
+                reading,
+                candidates,
+                request.limit,
+                cuts.len() > 2,
+            );
+            if request.limit >= 2
+                && preferred_count < request.limit
+                && !candidates.iter().any(|surface| surface == reading)
+            {
                 if candidates.len() == request.limit {
                     candidates.pop();
                 }
@@ -455,11 +566,24 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
             }
         })
         .collect();
+    if segments.len() == 1 {
+        candidates = prefer_user_candidates(
+            dictionaries,
+            request.reading,
+            candidates,
+            request.limit,
+            false,
+        )
+        .0;
+    }
     Conversion {
         candidates,
         segments,
     }
 }
+
+#[cfg(test)]
+mod user_dictionary_tests;
 
 #[cfg(test)]
 mod tests {
