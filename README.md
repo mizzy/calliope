@@ -61,7 +61,7 @@ make uninstall  # 取り除く
 
 2回目からの`make install`は、動いているプロセスを止めます。次に入力欄にフォーカスしたときに、macOSが新しいビルドを起動します。切り替わらないときは、ログアウトとログインをしてください。
 
-アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。
+アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。アイコンを入れ替えたあと、メニューバーの入力メニューの絵が古いままのときは、`killall TextInputMenuAgent`で入力メニューを起動し直すか、ログアウトとログインをしてください。
 
 ## 辞書
 
