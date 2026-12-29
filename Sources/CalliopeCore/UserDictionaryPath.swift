@@ -9,3 +9,10 @@ public func userDictionaryPath(defaultsValue: String?, homeDirectory: String) ->
     }
     return path
 }
+
+public func userDictionaryDisplayPath(_ path: String, homeDirectory: String) -> String {
+    if path == homeDirectory { return "~" }
+    let prefix = homeDirectory.hasSuffix("/") ? homeDirectory : homeDirectory + "/"
+    if path.hasPrefix(prefix) { return "~/" + path.dropFirst(prefix.count) }
+    return path
+}

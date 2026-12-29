@@ -8,6 +8,18 @@ import os
 class CalliopeInputController: IMKInputController {
     private var session = InputSession()
 
+    override func menu() -> NSMenu! {
+        let menu = NSMenu()
+        let item = NSMenuItem(title: "ユーザー辞書…", action: #selector(openUserDictionary(_:)), keyEquivalent: "")
+        item.target = self
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func openUserDictionary(_ sender: Any?) {
+        UserDictionaryWindow.shared.open()
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event, event.type == .keyDown, let client = sender as? IMKTextInput else {
             return false

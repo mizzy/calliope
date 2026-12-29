@@ -87,6 +87,20 @@ impl Server {
         reply["result"].clone()
     }
 
+    fn rpc(&mut self, method: &str, params: Value) -> Value {
+        let input = self.input.as_mut().unwrap();
+        writeln!(
+            input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 2, "method": method, "params": params})
+        )
+        .unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert_ne!(self.output.read_line(&mut line).unwrap(), 0);
+        serde_json::from_str(&line).unwrap()
+    }
+
     fn convert(&mut self) -> Value {
         self.request("convert")
     }
@@ -278,5 +292,379 @@ fn symlink_follows_changes_and_absence_of_its_target() {
     assert_eq!(server.convert()["candidates"][0], "更新後の登録語");
     fs::remove_file(&target).unwrap();
     assert_eq!(server.convert(), baseline);
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn word_rpcs_read_current_bytes_keep_order_and_remove_all_duplicates() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user-dictionary.tsv");
+    let original = [
+        b"\xef\xbb\xbf".as_slice(),
+        "さとう\t左藤\r\nあい\t愛\nさとう\t左藤\n".as_bytes(),
+        b"\xff\r\n",
+        "読めない行".as_bytes(),
+    ]
+    .concat();
+    fs::write(&path, &original).unwrap();
+    let mut server = Server::new(&directory.dictionary(), &path);
+    let listed = server.rpc("list_user_words", json!({}));
+    assert_eq!(
+        listed["result"],
+        json!({"entries": [{"reading":"さとう","surface":"左藤"},{"reading":"あい","surface":"愛"}], "invalid_line_count":2})
+    );
+    let duplicate = server.rpc(
+        "register_user_word",
+        json!({"reading":"さとう","surface":"左藤"}),
+    );
+    assert_eq!(
+        duplicate["error"],
+        json!({"code":-32003,"message":"もう登録されています。"})
+    );
+    assert_eq!(fs::read(&path).unwrap(), original);
+    let registered = server.rpc(
+        "register_user_word",
+        json!({"reading":"みっじー","surface":"mizzy"}),
+    );
+    assert_eq!(
+        registered["result"]["entries"][2],
+        json!({"reading":"みっじー","surface":"mizzy"})
+    );
+    let mut appended = original.clone();
+    appended.extend_from_slice("\nみっじー\tmizzy\n".as_bytes());
+    assert_eq!(fs::read(&path).unwrap(), appended);
+    let deleted = server.rpc(
+        "delete_user_word",
+        json!({"reading":"さとう","surface":"左藤"}),
+    );
+    assert_eq!(
+        deleted["result"],
+        json!({"entries":[{"reading":"あい","surface":"愛"},{"reading":"みっじー","surface":"mizzy"}],"invalid_line_count":2})
+    );
+    let expected = [
+        b"\xef\xbb\xbf".as_slice(),
+        "あい\t愛\n".as_bytes(),
+        b"\xff\r\n",
+        "読めない行\nみっじー\tmizzy\n".as_bytes(),
+    ]
+    .concat();
+    assert_eq!(fs::read(&path).unwrap(), expected);
+    assert_eq!(
+        server.rpc(
+            "delete_user_word",
+            json!({"reading":"さとう","surface":"左藤"})
+        ),
+        deleted
+    );
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn word_rpcs_round_trip_surfaces_without_trimming_or_unicode_normalization() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user-dictionary.tsv");
+    let mut server = Server::new(&directory.dictionary(), &path);
+    for surface in ["　", " 前後　 ", "\t\n\\", "か゛", "が", "か\u{3099}"] {
+        let reply = server.rpc(
+            "register_user_word",
+            json!({"reading":"よみ","surface":surface}),
+        );
+        assert_eq!(
+            reply["result"]["entries"]
+                .as_array()
+                .unwrap()
+                .last()
+                .unwrap()["surface"],
+            surface
+        );
+    }
+    assert_eq!(
+        server.rpc("list_user_words", json!({}))["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
+    );
+    let duplicate = server.rpc(
+        "register_user_word",
+        json!({"reading":"よみ","surface":"\t\n\\"}),
+    );
+    assert_eq!(duplicate["error"]["message"], "もう登録されています。");
+    let duplicate = server.rpc(
+        "register_user_word",
+        json!({"reading":"よみ","surface":"　"}),
+    );
+    assert_eq!(duplicate["error"]["message"], "もう登録されています。");
+    for surface in ["　", " 前後　 ", "\t\n\\", "か゛", "が", "か\u{3099}"] {
+        let reply = server.rpc(
+            "delete_user_word",
+            json!({"reading":"よみ","surface":surface}),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn mutations_refresh_conversion_cache_and_observe_external_edits() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user-dictionary.tsv");
+    let mut server = Server::new(&directory.dictionary(), &path);
+    let baseline = server.convert();
+    let params = json!({"reading":"あい","surface":"秘密の登録語"});
+    assert_eq!(
+        server.rpc("register_user_word", params.clone())["result"]["entries"][0],
+        params
+    );
+    assert_eq!(server.convert()["candidates"][0], "秘密の登録語");
+    assert_eq!(
+        server.rpc("delete_user_word", params)["result"]["entries"],
+        json!([])
+    );
+    assert_eq!(server.convert(), baseline);
+    fs::write(&path, "さとう\t外で登録した語\n").unwrap();
+    let reply = server.rpc(
+        "register_user_word",
+        json!({"reading":"あい","surface":"別の登録語"}),
+    );
+    assert_eq!(reply["result"]["entries"][0]["surface"], "外で登録した語");
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "さとう\t外で登録した語\nあい\t別の登録語\n"
+    );
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn register_creates_parents_and_preserves_empty_bom_and_unterminated_files() {
+    let directory = TestDirectory::new();
+    let system = directory.dictionary();
+    for (index, initial) in [b"".as_slice(), b"\xef\xbb\xbf", "さとう\t左藤".as_bytes()]
+        .into_iter()
+        .enumerate()
+    {
+        let path = directory.0.join(index.to_string()).join("sub/user.tsv");
+        if index > 0 {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, initial).unwrap();
+        }
+        let mut server = Server::new(&system, &path);
+        let reply = server.rpc(
+            "register_user_word",
+            json!({"reading":"あい","surface":"登録語"}),
+        );
+        assert!(reply.get("error").is_none(), "{reply}");
+        let mut expected = initial.to_vec();
+        if index == 2 {
+            expected.push(b'\n');
+        }
+        expected.extend_from_slice("あい\t登録語\n".as_bytes());
+        assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(reply["result"]["invalid_line_count"], 0);
+        assert!(server.finish().is_empty());
+    }
+}
+
+#[test]
+fn mutations_follow_symlinks_and_deletion_preserves_permissions() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user.tsv");
+    let target = directory.0.join("target.tsv");
+    fs::write(&target, "\u{feff}さとう\t左藤\r\n").unwrap();
+    fs::set_permissions(&target, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink("target.tsv", &path).unwrap();
+    let mut server = Server::new(&directory.dictionary(), &path);
+    assert!(
+        server
+            .rpc(
+                "register_user_word",
+                json!({"reading":"あい","surface":"登録語"})
+            )
+            .get("error")
+            .is_none()
+    );
+    assert!(
+        server
+            .rpc(
+                "delete_user_word",
+                json!({"reading":"さとう","surface":"左藤"})
+            )
+            .get("error")
+            .is_none()
+    );
+    assert!(
+        fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        fs::read(&target).unwrap(),
+        "\u{feff}あい\t登録語\n".as_bytes()
+    );
+    assert_eq!(
+        fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(
+        fs::read_dir(&directory.0)
+            .unwrap()
+            .filter(|entry| entry
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp"))
+            .count(),
+        0
+    );
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn word_rpcs_reject_invalid_params_and_readings_without_logging_words() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user.tsv");
+    let mut server = Server::new(&directory.dictionary(), &path);
+    for method in ["register_user_word", "delete_user_word"] {
+        for params in [
+            json!({}),
+            json!({"reading": 1,"surface":"秘密"}),
+            json!({"reading":"よみ","surface":null}),
+        ] {
+            let reply = server.rpc(method, params);
+            assert_eq!(reply["error"]["code"], -32602, "{reply}");
+            assert_eq!(
+                reply["error"]["message"],
+                "読みと表記を文字列で指定してください。"
+            );
+        }
+        for (reading, surface, code, message) in [
+            ("", "秘密", -32001, "読みを入力してください。"),
+            ("よみ", "", -32002, "表記を入力してください。"),
+            (
+                "サ",
+                "秘密",
+                -32001,
+                "読みに「サ」は使えません。使えるのは、ひらがなと「ー」だけです。",
+            ),
+            (
+                "\t",
+                "秘密",
+                -32001,
+                "読みにU+0009は使えません。使えるのは、ひらがなと「ー」だけです。",
+            ),
+        ] {
+            assert_eq!(
+                server.rpc(method, json!({"reading":reading,"surface":surface}))["error"],
+                json!({"code":code,"message":message})
+            );
+        }
+    }
+    assert!(!path.exists());
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn list_and_mutations_report_io_errors_without_reusing_cached_dictionary() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user.tsv");
+    fs::write(&path, "あい\t秘密の登録語\n").unwrap();
+    let mut server = Server::new(&directory.dictionary(), &path);
+    assert_eq!(server.convert()["candidates"][0], "秘密の登録語");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    for method in ["list_user_words", "register_user_word", "delete_user_word"] {
+        let reply = server.rpc(method, json!({"reading":"あい","surface":"秘密の登録語"}));
+        assert_eq!(reply["error"]["code"], -32004, "{reply}");
+        let prefix = if method == "list_user_words" {
+            "ユーザー辞書を読み込めませんでした。"
+        } else {
+            "保存できませんでした。"
+        };
+        assert_eq!(
+            reply["error"]["message"],
+            format!("{prefix}（権限がありません）")
+        );
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(
+        server.rpc("list_user_words", json!({}))["result"]["entries"][0]["surface"],
+        "秘密の登録語"
+    );
+    for method in ["register_user_word", "delete_user_word"] {
+        let surface = if method == "register_user_word" {
+            "別の秘密"
+        } else {
+            "秘密の登録語"
+        };
+        assert_eq!(
+            server.rpc(method, json!({"reading":"あい","surface":surface}))["error"]["code"],
+            -32004
+        );
+    }
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), "あい\t秘密の登録語\n");
+    assert_eq!(server.request("ping"), json!({}));
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+fn word_rpcs_refuse_directories_and_fifos_and_keep_serving() {
+    let directory = TestDirectory::new();
+    let system = directory.dictionary();
+    for kind in ["directory", "fifo"] {
+        let path = directory.0.join(kind);
+        if kind == "directory" {
+            fs::create_dir(&path).unwrap();
+        } else {
+            assert!(
+                Command::new("/usr/bin/mkfifo")
+                    .arg(&path)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        }
+        let mut server = Server::new(&system, &path);
+        for method in ["list_user_words", "register_user_word", "delete_user_word"] {
+            let reply = server.rpc(method, json!({"reading":"よみ","surface":"秘密"}));
+            assert_eq!(reply["error"]["code"], -32004, "{reply}");
+            if kind == "directory" {
+                assert!(
+                    reply["error"]["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains("ディレクトリになっています")
+                );
+            }
+        }
+        assert_eq!(server.request("ping"), json!({}));
+        assert!(server.finish().is_empty());
+    }
+}
+
+#[test]
+fn unwritable_parent_does_not_replace_or_damage_dictionary() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TestDirectory::new();
+    let parent = directory.0.join("readonly");
+    fs::create_dir(&parent).unwrap();
+    let path = parent.join("user.tsv");
+    let original = "よみ\t秘密の登録語\r\n";
+    fs::write(&path, original).unwrap();
+    let mut server = Server::new(&directory.dictionary(), &path);
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+    let deleted = server.rpc(
+        "delete_user_word",
+        json!({"reading":"よみ","surface":"秘密の登録語"}),
+    );
+    fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(deleted["error"]["code"], -32004);
+    assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+    assert_eq!(server.request("ping"), json!({}));
     assert!(server.finish().is_empty());
 }
