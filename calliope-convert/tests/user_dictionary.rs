@@ -230,6 +230,101 @@ fn every_registered_surface_gets_its_particle_form_in_file_order() {
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_forms_survive_matching_system_surfaces_in_either_file_order() {
+    let dictionary = real_dictionary();
+    let mut missing = Vec::new();
+    for (word, surface, suffix) in [
+        ("みる", "見る", "が"),
+        ("おくる", "送る", "が"),
+        ("はやい", "早い", "が"),
+        ("とても", "とても", "が"),
+        ("し", "し", "も"),
+    ] {
+        let reading = format!("{word}{suffix}");
+        for reversed in [false, true] {
+            let mut entries = [(word, surface), (word, "登X")];
+            if reversed {
+                entries.reverse();
+            }
+            let user = words(&entries);
+            let result = run(
+                &dictionary,
+                &user,
+                &reading,
+                Segmentation::Exact(&[]),
+                DEFAULT_LIMIT,
+            );
+            assert_eq!(result.segments.len(), 1);
+            for expected in [format!("{surface}{suffix}"), format!("登X{suffix}")] {
+                if !result.segments[0].candidates.contains(&expected) {
+                    missing.push((reading.clone(), reversed, expected));
+                }
+            }
+            assert_system_candidates_preserved(
+                &dictionary,
+                &user,
+                &reading,
+                &result,
+                DEFAULT_LIMIT,
+            );
+        }
+    }
+    assert!(missing.is_empty(), "登録語の形がない: {missing:?}");
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_forms_include_each_subset_despite_many_normal_variants() {
+    let dictionary = real_dictionary();
+    let user = words(&[("さとう", "佐東"), ("とうきょう", "東狂")]);
+    let reading = "さとうとうきょうのは";
+    let result = run(
+        &dictionary,
+        &user,
+        reading,
+        Segmentation::Exact(&[]),
+        DEFAULT_LIMIT,
+    );
+    assert_eq!(result.segments.len(), 1);
+    for expected in ["佐東東京のは", "佐藤東狂のは", "佐東東狂のは"] {
+        assert!(
+            result.segments[0].candidates.contains(&expected.to_owned()),
+            "{expected}がない: {:?}",
+            result.segments[0].candidates
+        );
+    }
+    assert_system_candidates_preserved(&dictionary, &user, reading, &result, DEFAULT_LIMIT);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn thousand_surfaces_repeated_to_two_hundred_characters_bound_segment_candidates() {
+    let dictionary = real_dictionary();
+    let user = UserDictionary::new(
+        (0..1000).map(|index| UserEntry::new("ぬゆ", &format!("登録{index}")).unwrap()),
+    );
+    let reading = "ぬゆ".repeat(100);
+    assert_eq!(reading.chars().count(), 200);
+    let result = run(
+        &dictionary,
+        &user,
+        &reading,
+        Segmentation::Exact(&[]),
+        DEFAULT_LIMIT,
+    );
+    assert_eq!(result.segments.len(), 1);
+    let candidates = &result.segments[0].candidates;
+    assert!(candidates.len() <= 1011, "文節候補が{}件", candidates.len());
+    assert!(candidates.contains(&"登録0".repeat(100)));
+    assert!(candidates.contains(&format!("登録999{}", "登録0".repeat(99))));
+    assert_eq!(
+        candidates.iter().collect::<HashSet<_>>().len(),
+        candidates.len()
+    );
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
 fn registered_forms_replace_each_occurrence_and_distinguish_readings_with_the_same_surface() {
     let dictionary = real_dictionary();
     for (reading, entries) in [
