@@ -2,7 +2,7 @@
 public func candidateDisplayText(_ surface: String) -> String {
     surface.reduce(into: "") { result, character in
         switch character {
-        case "\n", "\r", "\r\n": result.append("⏎")
+        case _ where character.isNewline: result.append("⏎")
         case "\t": result.append("⇥")
         default: result.append(character)
         }

@@ -74,7 +74,7 @@ impl UserDictionaryFile {
             changed: metadata.ctime(),
             changed_nsec: metadata.ctime_nsec(),
         };
-        if self.signature != Some(signature) || self.last_error.is_some() {
+        if self.signature != Some(signature) {
             self.dictionary = UserDictionary::load(path)?;
             self.signature = Some(signature);
         }

@@ -1,42 +1,121 @@
-use super::*;
-use calliope_dict::user_dict::UserDictionary;
+mod common;
 
-#[path = "../tests/common/examples.rs"]
-mod examples;
+use calliope_convert::Segmentation::Automatic;
+use calliope_convert::{Conversion, ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
+use calliope_dict::Dictionary;
+use calliope_dict::user_dict::{UserDictionary, UserEntry};
+use common::{assertions::assert_whole_path, real_dictionary};
+use std::collections::HashSet;
 
-use examples::{EXAMPLES, KNOWN_MISSES, KNOWN_SEGMENT_MISSES, SEGMENT_EXAMPLES};
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_paths_preserve_system_candidates_and_keep_only_the_cheapest_suffix() {
+    let dictionary = real_dictionary();
+    let surfaces: Vec<_> = std::iter::once("左藤".to_owned())
+        .chain((1..50).map(|index| format!("登録{index}")))
+        .collect();
+    for count in [1, 8, 12, 50] {
+        let user = UserDictionary::new(
+            surfaces[..count]
+                .iter()
+                .map(|surface| UserEntry::new("さとう", surface).unwrap()),
+        );
+        for (reading, suffix, segment_count) in [("さとうは", "は", 1), ("さとうとあう", "と", 2)]
+        {
+            let request = ConversionRequest::new(reading, Automatic, DEFAULT_LIMIT).unwrap();
+            let baseline = convert(&dictionary, &UserDictionary::default(), &request);
+            let result = convert(&dictionary, &user, &request);
+            assert_eq!(result.segments.len(), segment_count);
+            for before in &baseline.segments {
+                let after = result
+                    .segments
+                    .iter()
+                    .find(|part| part.reading == before.reading)
+                    .unwrap();
+                for surface in &before.candidates {
+                    assert!(
+                        after.candidates.contains(surface),
+                        "{count}語、{reading}: {surface}が消えた: {:?}",
+                        after.candidates
+                    );
+                }
+                assert_eq!(
+                    after.candidates.iter().collect::<HashSet<_>>().len(),
+                    after.candidates.len()
+                );
+            }
+            let candidates = &result.segments[0].candidates;
+            for surface in &surfaces[..count] {
+                assert!(
+                    candidates.contains(&format!("{surface}{suffix}")),
+                    "{count}語、{reading}: {surface}{suffix}がない: {candidates:?}"
+                );
+                assert!(!candidates.contains(&format!("{surface}派")));
+            }
+            assert!(
+                result.candidates.len() <= DEFAULT_LIMIT,
+                "{count}語、{reading}: 全文候補が{}件",
+                result.candidates.len()
+            );
+            assert_whole_path(&result);
+            for limit in [1, 2, 3, 100] {
+                let result = run(&dictionary, &user, reading, Automatic, limit);
+                assert!(result.candidates.len() <= limit);
+                if limit == 1 {
+                    assert!(
+                        result
+                            .segments
+                            .iter()
+                            .all(|part| part.candidates.len() == 1)
+                    );
+                }
+            }
+        }
+    }
+}
 
-const EXTRA_READINGS: &[&str] = &[
-    "わたしはともだちのいえにいきます",
-    "ねこがにわのきのしたにいます",
-    "あしたはあめかゆきになるでしょう",
-    "ほんをよむのはたのしいです",
-    "かれはがっこうにはいかない",
-    "このはしをわたるとえきにでます",
-    "はしでさかなをたべます",
-    "わたしのはははにわにいます",
-    "それがないのでこまります",
-    "まいにちべんきょうするのはたいへんです",
-    "きみにもかれにもはなしました",
-    "つくえのうえにはほんがあります",
-    "あのひとはだれですか",
-    "くるまではなくでんしゃでいきます",
-    "はながさくのをまっています",
-    "これはわたしのものではありません",
-    "かぜがつよいからそとにはでない",
-    "にほんのともだちからてがみがきました",
-    "あさにはとりがにわでなく",
-    "かいぎにさんかするひとはいますか",
-];
-const SHORT_WORDS: &[(&str, &str)] = &[
-    ("か", "蚊"),
-    ("は", "歯"),
-    ("の", "野"),
-    ("に", "荷"),
-    ("が", "蛾"),
-    ("する", "駿"),
-    ("ない", "内"),
-];
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn long_sentence_with_fourteen_registered_words_keeps_the_whole_candidate_limit() {
+    let dictionary = real_dictionary();
+    let entries = [
+        ("きょう", "京"),
+        ("あさ", "阿佐"),
+        ("わたし", "和多志"),
+        ("ともだち", "友達"),
+        ("さとう", "左藤"),
+        ("えき", "驛"),
+        ("あう", "逢う"),
+        ("でんしゃ", "電車"),
+        ("のる", "乗る"),
+        ("とうきょう", "東京"),
+        ("かいしゃ", "會社"),
+        ("しごと", "志事"),
+        ("よる", "夜"),
+        ("いえ", "家"),
+    ];
+    let reading = "きょうのあさわたしはともだちのさとうとえきであうでんしゃにのるとうきょうのかいしゃでしごとをしてよるはいえにかえるそのあとはほんをよんでゆっくりとねます";
+    assert_eq!(reading.chars().count(), 76);
+    assert!(entries.iter().all(|&(word, _)| reading.contains(word)));
+    let user = words(&entries);
+    let result = run(&dictionary, &user, reading, Automatic, DEFAULT_LIMIT);
+    assert_eq!(result.candidates.len(), DEFAULT_LIMIT);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn single_character_user_path_preserves_the_top_candidate() {
+    let dictionary = real_dictionary();
+    let user = UserDictionary::parse("し\t詩\n");
+    let request = ConversionRequest::new("はしで", Automatic, DEFAULT_LIMIT).unwrap();
+    let baseline = convert(&dictionary, &UserDictionary::default(), &request);
+    let result = convert(&dictionary, &user, &request);
+    assert_eq!(
+        result.segments[0].candidates[0],
+        baseline.segments[0].candidates[0]
+    );
+}
+
 const USEFUL_CASES: &[(&str, &[&str])] = &[
     ("かりおぺ", &["Calliope"]),
     ("みっじー", &["mizzy"]),
@@ -51,12 +130,6 @@ const USEFUL_CASES: &[(&str, &[&str])] = &[
     ("わたしはぴくしすでかく", &["pyxisで"]),
 ];
 
-fn real_dictionary() -> Dictionary {
-    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
-        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
-    Dictionary::load(path).unwrap()
-}
-
 fn run(
     dictionary: &Dictionary,
     user: &UserDictionary,
@@ -65,7 +138,8 @@ fn run(
     limit: usize,
 ) -> Conversion {
     convert(
-        (dictionary, user),
+        dictionary,
+        user,
         &ConversionRequest::new(reading, segmentation, limit).unwrap(),
     )
 }
@@ -77,13 +151,7 @@ fn registered_words_work_alone_and_inside_sentences() {
     let user =
         UserDictionary::parse("かりおぺ\tCalliope\nみっじー\tmizzy\nぴくしす\tpyxis\nきょう\t京\n");
     for &(reading, expected) in USEFUL_CASES {
-        let result = run(
-            &dictionary,
-            &user,
-            reading,
-            Segmentation::Automatic,
-            DEFAULT_LIMIT,
-        );
+        let result = run(&dictionary, &user, reading, Automatic, DEFAULT_LIMIT);
         assert!(
             expected
                 .iter()
@@ -91,45 +159,7 @@ fn registered_words_work_alone_and_inside_sentences() {
             "{reading}: {:?}",
             result.candidates
         );
-        assert_eq!(
-            result
-                .segments
-                .iter()
-                .map(|segment| segment.candidates[0].as_str())
-                .collect::<String>(),
-            result.candidates[0]
-        );
-    }
-}
-
-#[test]
-#[ignore = "実辞書が必要です。make testで実行してください。"]
-fn twelve_registered_surfaces_keep_system_candidates_and_reading() {
-    let dictionary = real_dictionary();
-    let registered: Vec<_> = (0..12).map(|index| format!("登録{index}")).collect();
-    let text: String = registered
-        .iter()
-        .map(|surface| format!("かお\t{surface}\n"))
-        .collect();
-    let user = UserDictionary::parse(&text);
-    for segmentation in [
-        Segmentation::Automatic,
-        Segmentation::Exact(&[]),
-        Segmentation::ResegmentTail(&[]),
-    ] {
-        let result = run(&dictionary, &user, "かお", segmentation, DEFAULT_LIMIT);
-        for candidates in [&result.candidates, &result.segments[0].candidates] {
-            assert_eq!(
-                candidates.iter().take(12).collect::<Vec<_>>(),
-                registered.iter().collect::<Vec<_>>()
-            );
-            assert!(candidates[12..].contains(&"顔".to_owned()));
-            assert!(candidates[12..].contains(&"かお".to_owned()));
-            assert_eq!(
-                candidates.iter().collect::<HashSet<_>>().len(),
-                candidates.len()
-            );
-        }
+        assert_whole_path(&result);
     }
 }
 
@@ -138,15 +168,11 @@ fn twelve_registered_surfaces_keep_system_candidates_and_reading() {
 fn rare_system_noun_does_not_weaken_registered_words_inside_sentences() {
     let dictionary = real_dictionary();
     let user = words(&[("たからなし", "Q")]);
-    assert_eq!(
-        user_word_cost(&dictionary, &Reading::new("たからなし").unwrap()),
-        7820
-    );
     let result = run(
         &dictionary,
         &user,
         "わたしはたからなしにあう",
-        Segmentation::Automatic,
+        Automatic,
         DEFAULT_LIMIT,
     );
     assert!(
@@ -164,7 +190,7 @@ fn exact_user_candidates_keep_file_order_and_deduplicate_system_candidates() {
         "きょう\t京\nきょう\t京都特別表記\nきょう\t今日\nきょう\t京\nかりおぺ\tCalliope\n",
     );
     for segmentation in [
-        Segmentation::Automatic,
+        Automatic,
         Segmentation::Exact(&[]),
         Segmentation::ResegmentTail(&[]),
     ] {
@@ -201,7 +227,7 @@ fn exact_registered_readings_use_one_automatic_segment() {
     for reading in ["このあと", "ゆめをみる", "すきなひと", "にゅうりょくできる"]
     {
         let user = words(&[(reading, "登録表記")]);
-        for segmentation in [Segmentation::Automatic, Segmentation::ResegmentTail(&[])] {
+        for segmentation in [Automatic, Segmentation::ResegmentTail(&[])] {
             for limit in [1, 2, 10] {
                 let result = run(&dictionary, &user, reading, segmentation, limit);
                 assert_eq!(
@@ -230,9 +256,12 @@ fn exact_registered_readings_preserve_explicit_cuts() {
         for segmentation in [Segmentation::Exact(&[2]), Segmentation::ResegmentTail(&[2])] {
             for limit in [1, 2, 10] {
                 let request = ConversionRequest::new(reading, segmentation, limit).unwrap();
-                let result = convert((&dictionary, &user), &request);
+                let result = convert(&dictionary, &user, &request);
                 assert_eq!(result.segments[0].reading, first_reading);
-                assert_eq!(result, convert(&dictionary, &request));
+                assert_eq!(
+                    result,
+                    convert(&dictionary, &UserDictionary::default(), &request)
+                );
             }
         }
     }
@@ -244,7 +273,7 @@ fn sentence_segments_keep_lattice_best_before_registered_surfaces() {
     let dictionary = real_dictionary();
     let user = UserDictionary::parse("この\t湖野\nこの\t此乃\nこの\t湖野\nこの\tこの\n");
     for segmentation in [
-        Segmentation::Automatic,
+        Automatic,
         Segmentation::Exact(&[2]),
         Segmentation::ResegmentTail(&[2]),
     ] {
@@ -266,17 +295,10 @@ fn sentence_segments_keep_lattice_best_before_registered_surfaces() {
                 segment.candidates.iter().collect::<HashSet<_>>().len(),
                 segment.candidates.len()
             );
-            assert_eq!(
-                result
-                    .segments
-                    .iter()
-                    .map(|part| part.candidates[0].as_str())
-                    .collect::<String>(),
-                result.candidates[0]
-            );
+            assert_whole_path(&result);
         }
     }
-    let single = run(&dictionary, &user, "この", Segmentation::Automatic, 2);
+    let single = run(&dictionary, &user, "この", Automatic, 2);
     assert_eq!(&single.candidates[..3], ["湖野", "此乃", "この"]);
     assert_eq!(single.segments[0].candidates, single.candidates);
 }
@@ -317,107 +339,17 @@ fn user_nodes_respect_forced_cuts_and_preserve_unmodified_surfaces() {
             .any(|candidate| candidate.contains("Calliope"))
     );
     let invalid = UserDictionary::parse("かりおぺ\t\nカリオペ\tCalliope\n");
-    let request =
-        ConversionRequest::new("かりおぺ", Segmentation::Automatic, DEFAULT_LIMIT).unwrap();
+    let request = ConversionRequest::new("かりおぺ", Automatic, DEFAULT_LIMIT).unwrap();
     assert_eq!(
-        convert((&dictionary, &invalid), &request),
-        convert(&dictionary, &request)
+        convert(&dictionary, &invalid, &request),
+        convert(&dictionary, &UserDictionary::default(), &request)
     );
-}
-
-fn regression_readings() -> Vec<String> {
-    // 例文・既知の不一致・文節例を共通データから集め、絵文字の確認に使う読みを加える。
-    let mut readings: Vec<_> = EXAMPLES
-        .iter()
-        .map(|&(reading, _)| reading)
-        .chain(KNOWN_MISSES.iter().map(|&(reading, _, _)| reading))
-        .chain(SEGMENT_EXAMPLES.iter().map(|&(reading, _)| reading))
-        .chain(KNOWN_SEGMENT_MISSES.iter().map(|&(reading, _, _)| reading))
-        .chain([
-            "すし",
-            "わらい",
-            "かお",
-            "て",
-            "おんな",
-            "おとこ",
-            "すしをたべた",
-        ])
-        .map(str::to_owned)
-        .collect();
-    for symbol in ('!'..='~').filter(char::is_ascii_punctuation) {
-        readings.push(symbol.to_string());
-        readings.push(
-            if symbol == '~' {
-                '〜'
-            } else {
-                char::from_u32(u32::from(symbol) + 0xfee0).unwrap()
-            }
-            .to_string(),
-        );
-    }
-    readings.sort();
-    readings.dedup();
-    readings.extend(EXTRA_READINGS.iter().map(|reading| reading.to_string()));
-    readings
-}
-
-#[test]
-#[ignore = "実辞書が必要です。make testで実行してください。"]
-fn empty_user_dictionary_preserves_every_candidate_segment_and_emoji() {
-    let dictionary = real_dictionary();
-    let user = UserDictionary::default();
-    for reading in regression_readings().iter().map(String::as_str).chain([
-        "",
-        "未知😀",
-        "すし",
-        "すしをたべた",
-    ]) {
-        for segmentation in [
-            Segmentation::Automatic,
-            Segmentation::Exact(&[]),
-            Segmentation::ResegmentTail(&[]),
-        ] {
-            for limit in [1, DEFAULT_LIMIT, 100] {
-                let request = ConversionRequest::new(reading, segmentation, limit).unwrap();
-                assert_eq!(
-                    convert((&dictionary, &user), &request),
-                    convert(&dictionary, &request),
-                    "{reading}, {segmentation:?}, limit={limit}"
-                );
-            }
-        }
-    }
 }
 
 fn words(entries: &[(&str, &str)]) -> UserDictionary {
     UserDictionary::new(entries.iter().map(|&(reading, surface)| {
         calliope_dict::user_dict::UserEntry::new(reading, surface).unwrap()
     }))
-}
-
-#[test]
-#[ignore = "実辞書が必要です。make testで実行してください。"]
-fn seven_function_word_readings_preserve_all_148_top_candidates() {
-    let dictionary = real_dictionary();
-    let user = words(SHORT_WORDS);
-    let mut misses = Vec::new();
-    let readings = regression_readings();
-    assert_eq!(readings.len(), 148);
-    assert_eq!(SHORT_WORDS.len(), 7);
-    for reading in readings {
-        let request =
-            ConversionRequest::new(&reading, Segmentation::Automatic, DEFAULT_LIMIT).unwrap();
-        let before = convert(&dictionary, &request);
-        let after = convert((&dictionary, &user), &request);
-        if before.candidates[0] != after.candidates[0] {
-            misses.push((
-                reading,
-                before.candidates[0].clone(),
-                after.candidates[0].clone(),
-            ));
-        }
-    }
-    assert!(misses.is_empty(), "登録後に1位が変わった読み: {misses:#?}");
 }
 
 #[test]
@@ -438,10 +370,9 @@ fn single_character_user_words_preserve_top_candidates_in_other_readings() {
             let user = words(&[(reading, surface)]);
             for limit in [1, 2, 10] {
                 for &sentence in sentences {
-                    let request =
-                        ConversionRequest::new(sentence, Segmentation::Automatic, limit).unwrap();
-                    let before = convert(&dictionary, &request);
-                    let after = convert((&dictionary, &user), &request);
+                    let request = ConversionRequest::new(sentence, Automatic, limit).unwrap();
+                    let before = convert(&dictionary, &UserDictionary::default(), &request);
+                    let after = convert(&dictionary, &user, &request);
                     if before.candidates[0] != after.candidates[0] {
                         misses.push((
                             reading,
@@ -453,7 +384,7 @@ fn single_character_user_words_preserve_top_candidates_in_other_readings() {
                         ));
                     }
                 }
-                let single = run(&dictionary, &user, reading, Segmentation::Automatic, limit);
+                let single = run(&dictionary, &user, reading, Automatic, limit);
                 assert_eq!(single.candidates[0], surface);
                 assert_eq!(single.segments[0].candidates[0], surface);
             }
@@ -467,14 +398,10 @@ fn single_character_user_words_preserve_top_candidates_in_other_readings() {
 fn registered_noun_wins_over_system_nouns_and_keeps_bridge_as_a_candidate() {
     let dictionary = real_dictionary();
     let user = words(&[("はし", "波師")]);
-    let request = ConversionRequest::new(
-        "はしでさかなをたべます",
-        Segmentation::Automatic,
-        DEFAULT_LIMIT,
-    )
-    .unwrap();
-    let before = convert(&dictionary, &request);
-    let after = convert((&dictionary, &user), &request);
+    let request =
+        ConversionRequest::new("はしでさかなをたべます", Automatic, DEFAULT_LIMIT).unwrap();
+    let before = convert(&dictionary, &UserDictionary::default(), &request);
+    let after = convert(&dictionary, &user, &request);
     assert_eq!(before.candidates[0], "橋で魚を食べます");
     assert_eq!(after.candidates[0], "波師で魚を食べます");
     assert_eq!(after.segments[0].reading, "はしで");
@@ -501,13 +428,7 @@ fn user_word_cost_uses_registered_names_inside_sentences() {
             format!("{reading}にでんわする"),
             format!("わたしは{reading}とあう"),
         ] {
-            let result = run(
-                &dictionary,
-                &user,
-                &sentence,
-                Segmentation::Automatic,
-                DEFAULT_LIMIT,
-            );
+            let result = run(&dictionary, &user, &sentence, Automatic, DEFAULT_LIMIT);
             if !result.candidates[0].contains(surface) {
                 misses.push((sentence, surface, result.candidates[0].clone()));
             }

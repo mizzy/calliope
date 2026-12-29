@@ -3,6 +3,39 @@ import Testing
 
 struct InputSessionTests {
     @Test
+    func variantCandidatesStayDistinctAndRefreshMarkedText() {
+        var session = InputSession()
+        type("kami", into: &session)
+        _ = session.handle(.space(shift: false))
+        _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: [
+            ConversionSegment(reading: "かみ", candidates: ["\u{FA19}", "\u{795E}", "\u{FA19}"]),
+        ])))
+        #expect(session.candidateSelection?.candidates.map { Array($0.unicodeScalars) }
+            == ["\u{FA19}", "\u{795E}", "かみ"].map { Array($0.unicodeScalars) })
+        for (key, surface) in [(Key.down, "\u{795E}"), (.up, "\u{FA19}")] {
+            let generation = session.candidateGeneration
+            let update = session.handle(key).update
+            #expect(session.markedText.unicodeScalars.elementsEqual(surface.unicodeScalars))
+            #expect(update.refreshMarkedText)
+            #expect(session.candidateGeneration != generation)
+        }
+    }
+
+    @Test
+    func candidateSelectionsCompareScalarValues() {
+        let selections = ["\u{FA19}", "\u{795E}"].map { surface in
+            var session = InputSession()
+            type("kami", into: &session)
+            _ = session.handle(.space(shift: false))
+            _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: [
+                ConversionSegment(reading: "かみ", candidates: [surface]),
+            ])))
+            return session.candidateSelection
+        }
+        #expect(selections[0] != selections[1])
+    }
+
+    @Test
     func functionKeysTransformAndCommitComposition() {
         var session = InputSession()
         type("kyouha", into: &session)

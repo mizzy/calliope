@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io;
 use std::path::Path;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -132,37 +132,27 @@ impl UserDictionary {
 
     /// 不正な行は1行につき1件と数え、残りの行を読み込む。
     pub fn parse(text: &str) -> Self {
-        Self::read(text.as_bytes()).expect("文字列からの読み込みは失敗しない")
+        Self::read(text.as_bytes())
     }
 
-    fn read(mut reader: impl BufRead) -> io::Result<Self> {
+    fn read(bytes: &[u8]) -> Self {
         let mut invalid_line_count = 0;
         let mut entries = Vec::new();
-        let mut buffer = Vec::new();
-        let mut first_line = true;
-        while reader.read_until(b'\n', &mut buffer)? != 0 {
-            let line = if first_line {
-                first_line = false;
-                buffer.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buffer)
-            } else {
-                &buffer
-            };
-            if !line.is_empty() {
-                let line = line.strip_suffix(b"\n").unwrap_or(line);
-                match std::str::from_utf8(line).ok().and_then(parse_line) {
-                    Some(entry) => entries.push(entry),
-                    None => invalid_line_count += 1,
-                }
+        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
+            match std::str::from_utf8(line).ok().and_then(parse_line) {
+                Some(entry) => entries.push(entry),
+                None => invalid_line_count += 1,
             }
-            buffer.clear();
         }
         let mut dictionary = Self::new(entries);
         dictionary.invalid_line_count = invalid_line_count;
-        Ok(dictionary)
+        dictionary
     }
 
     pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
-        Self::read(BufReader::new(fs::File::open(path)?))
+        Ok(Self::read(&fs::read(path)?))
     }
 
     pub fn invalid_line_count(&self) -> usize {

@@ -120,7 +120,8 @@ fn handle_line(
             ));
         };
         let result = convert(
-            (dictionary, user_dictionary.dictionary()),
+            dictionary,
+            user_dictionary.dictionary(),
             &conversion_request,
         );
         let segments: Vec<_> = result

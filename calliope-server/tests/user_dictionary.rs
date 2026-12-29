@@ -138,14 +138,14 @@ fn reloads_created_modified_renamed_and_deleted_files_over_stdio() {
     assert_eq!(server.request("ping"), json!({}));
 
     let first = fs::metadata(&path).unwrap();
-    // 更新日時を固定し、大きさだけが変わった場合も読み直す。
+    // 更新日時が同じでも、書き換えれば読み直す。
     write_dictionary(&path, "あい\t登録甲乙\n", modified);
     let second = fs::metadata(&path).unwrap();
     assert_eq!(first.modified().unwrap(), second.modified().unwrap());
     assert_ne!(first.len(), second.len());
     assert_eq!(server.convert()["candidates"][0], "登録甲乙");
 
-    // 同じ大きさでも、更新日時が変われば読み直す。
+    // 大きさが同じでも、書き換えれば読み直す。
     write_dictionary(&path, "あい\t登録乙甲\n", modified + Duration::from_secs(1));
     let third = fs::metadata(&path).unwrap();
     assert_eq!(second.len(), third.len());
