@@ -2,18 +2,14 @@ import Testing
 @testable import CalliopeCore
 
 struct RomajiConverterTests {
-    @Test
-    func reverseRomajiPrefersLettersForN() {
-        #expect(RomajiTable.romaji["ん"] == "nn")
-        #expect(TypedReading.split("ん") == [.init(text: "ん", typed: "nn")])
-    }
-
     @Test(arguments: [
         ("ぇ", "xe"), ("ょ", "xyo"), ("っ", "xtu"), ("ぁ", "xa"),
         ("き", "ki"), ("し", "si"), ("じ", "ji"), ("ー", "-"),
+        ("ん", "nn"),
     ])
     func reverseRomajiUsesRepresentativeKeys(kana: String, expected: String) {
         #expect(RomajiTable.romaji[kana] == expected)
+        #expect(TypedReading.split(kana) == [.init(text: kana, typed: expected)])
     }
 
     @Test
@@ -35,7 +31,7 @@ struct RomajiConverterTests {
         input.forEach { converter.append($0) }
         let reading = converter.flush()
         #expect(reading.text == expected)
-        #expect(reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count) == input)
+        #expect(reading.typed == input)
         #expect(converter.markedText.isEmpty)
     }
 
@@ -58,13 +54,13 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [("kyo", "き", "ki"), ("sha", "し", "si"), ("ja", "じ", "ji")])
-    func backspaceSplitsChunkAndUsesShortestRomaji(input: String, expected: String, typed: String) {
+    func backspaceSplitsChunkAndUsesRepresentativeRomaji(input: String, expected: String, typed: String) {
         var converter = RomajiConverter()
         input.forEach { converter.append($0) }
         converter.backspace()
         let reading = converter.flush()
         #expect(reading.text == expected)
-        #expect(reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count) == typed)
+        #expect(reading.typed == typed)
     }
 
     @Test

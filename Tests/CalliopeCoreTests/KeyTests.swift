@@ -62,11 +62,12 @@ struct KeyTests {
         (0, "é", false, .other),
         (0, "e\u{301}", false, .other),
         (0, "🙂", false, .other),
-    ], [false, true])
-    func mapsEvents(event: (UInt16, String?, Bool, Key), commandLike: Bool) {
+    ], [(false, false), (true, false), (false, true), (true, true)])
+    func mapsEvents(event: (UInt16, String?, Bool, Key), modifiers: (Bool, Bool)) {
         let (keyCode, characters, shift, expected) = event
+        let (control, commandOrOption) = modifiers
         let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
-                      shift: shift, control: false, commandOrOption: commandLike)
-        #expect(key == (commandLike ? .other : expected))
+                      shift: shift, control: control, commandOrOption: commandOrOption)
+        #expect(key == (control || commandOrOption ? .other : expected))
     }
 }

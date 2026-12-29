@@ -10,16 +10,17 @@ struct ScriptTransformTests {
     }
 
     @Test(arguments: [
-        (ScriptTransform.hiragana, "F6 ⌃J", "ひらがな"),
-        (.katakana, "F7 ⌃K", "カタカナ"),
-        (.halfWidthKatakana, "F8 ⌃;", "半角カタカナ"),
-        (.fullWidthAlphanumeric, "F9 ⌃L", "全角英数"),
-        (.halfWidthAlphanumeric, "F10 ⌃'", "半角英数"),
+        (ScriptTransform.hiragana, "F6 ⌃J", "F6 ⌃J", "ひらがな"),
+        (.katakana, "F7 ⌃K", "F7 ⌃K", "カタカナ"),
+        (.halfWidthKatakana, "F8 ⌃;", "F8 ⌃;", "半角カタカナ"),
+        (.fullWidthAlphanumeric, "F9 ⌃L", "F9 ⌃L", "全角英数"),
+        (.halfWidthAlphanumeric, "F10 ⌃'", "F10 ⌃:", "半角英数"),
     ], [false, true])
-    func guideMatchesKeyboardLayout(entry: (ScriptTransform, String, String), jisKeyboard: Bool) {
-        let (transform, keys, name) = entry
+    func guideMatchesKeyboardLayout(entry: (ScriptTransform, String, String, String), jisKeyboard: Bool) {
+        let (transform, keys, jisKeys, name) = entry
+        let expectedKeys = jisKeyboard ? jisKeys : keys
         let guide = transform.guide(jisKeyboard: jisKeyboard)
-        #expect(guide.keys == (transform == .halfWidthAlphanumeric && jisKeyboard ? "F10 ⌃:" : keys))
+        #expect(guide.keys == expectedKeys)
         #expect(guide.name == name)
     }
 
@@ -28,6 +29,7 @@ struct ScriptTransformTests {
         (.katakana, "きょうは", "kyouha", "キョウハ"),
         (.halfWidthKatakana, "きょうは", "kyouha", "ｷｮｳﾊ"),
         (.fullWidthAlphanumeric, "きょうは", "kyouha", "ｋｙｏｕｈａ"),
+        (.fullWidthAlphanumeric, "〜", "~", "～"),
         (.halfWidthAlphanumeric, "きょうは", "kyouha", "kyouha"),
         (.halfWidthKatakana, "がーど、", "ga-do,", "ｶﾞｰﾄﾞ､"),
     ])

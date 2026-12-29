@@ -48,7 +48,7 @@ struct RomajiConverter {
                 composed.append(.init(text: "っ", typed: String(first)))
             } else {
                 if first.isASCII && first.isUppercase {
-                    convertTrailingSymbols(toFullwidth: false)
+                    convertTrailingSymbols(using: RomajiTable.halfwidthSymbols)
                 }
                 composed.append(.init(text: String(first), typed: String(first)))
             }
@@ -65,16 +65,16 @@ struct RomajiConverter {
             composed += TypedReading.split(String(last.text.dropLast()))
         }
         if keptAlphabet && !keepsAlphabet {
-            convertTrailingSymbols(toFullwidth: true)
+            convertTrailingSymbols(using: RomajiTable.kana)
         }
     }
 
-    private mutating func convertTrailingSymbols(toFullwidth: Bool) {
-        let table = toFullwidth ? RomajiTable.kana : RomajiTable.halfwidthSymbols
+    private mutating func convertTrailingSymbols(using table: [String: String]) {
         for index in composed.indices.reversed() {
             let chunk = composed[index]
-            guard chunk.text.allSatisfy({ $0.isPunctuation || $0.isSymbol }), table[chunk.text] != nil else { break }
-            composed[index].text = toFullwidth ? RomajiTable.kana[chunk.typed] ?? chunk.text : chunk.typed
+            guard chunk.text.allSatisfy({ $0.isPunctuation || $0.isSymbol }),
+                  let converted = table[chunk.text] else { break }
+            composed[index].text = converted
         }
     }
 

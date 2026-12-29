@@ -101,7 +101,7 @@ public struct CandidateSelection: Equatable, Sendable {
         if transformRowCount == 0 {
             candidates.insert(contentsOf: transforms.map { $0.apply(reading: reading, typed: typed) }, at: 0)
             transformRowCount = transforms.count
-        } else if index == targetIndex, transform == .fullWidthAlphanumeric || transform == .halfWidthAlphanumeric {
+        } else if index == targetIndex {
             candidates[targetIndex] = transform.apply(reading: reading, typed: typed, current: candidates[targetIndex])
         }
         index = targetIndex
@@ -135,7 +135,7 @@ private struct SegmentSelection: Equatable {
     init(reading: TypedReading, transform: ScriptTransform) {
         self.reading = reading
         segments = [Segment(reading: reading.text, selection: CandidateSelection(
-            reading: reading.text, typed: reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count),
+            reading: reading.text, typed: reading.typed,
             transform: transform
         ))]
     }

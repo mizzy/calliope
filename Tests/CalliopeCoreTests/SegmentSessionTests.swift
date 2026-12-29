@@ -42,15 +42,17 @@ struct SegmentSessionTests {
 
     @Test(arguments: [ScriptTransform.halfWidthAlphanumeric, .fullWidthAlphanumeric])
     func firstTransformUsesTypedCaseEvenWhenOriginalCandidateMatches(transform: ScriptTransform) throws {
-        let typed = transform == .halfWidthAlphanumeric ? "kyouha" : "ｋｙｏｕｈａ"
-        var session = try selecting(input: "kyouha", segments: [ConversionSegment(reading: "きょうは", candidates: [typed])])
+        let expected = transform == .halfWidthAlphanumeric ? "kyouha" : "ｋｙｏｕｈａ"
+        var session = try selecting(input: "kyouha", segments: [ConversionSegment(reading: "きょうは", candidates: [expected])])
         let originalCandidates = try #require(session.candidateSelection?.candidates)
         _ = session.handle(.transform(transform))
-        #expect(session.markedText == typed)
+        #expect(session.markedText == expected)
+        #expect(session.candidateSelection?.index == ScriptTransform.allCases.firstIndex(of: transform))
         #expect(session.candidateSelection?.candidates.count == 5 + originalCandidates.count)
         _ = session.selectCandidate(at: 5, generation: session.candidateGeneration)
         _ = session.handle(.transform(transform))
-        #expect(session.markedText == typed)
+        #expect(session.markedText == expected)
+        #expect(session.candidateSelection?.index == ScriptTransform.allCases.firstIndex(of: transform))
     }
 
     @Test

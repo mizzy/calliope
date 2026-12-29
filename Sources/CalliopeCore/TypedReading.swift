@@ -6,6 +6,7 @@ struct TypedReading: Equatable, Sendable {
 
     var chunks: [Chunk] = []
     var text: String { chunks.map(\.text).joined() }
+    var typed: String { chunks.map(\.typed).joined() }
 
     func typed(inScalarRange range: Range<Int>) -> String {
         var result = ""
