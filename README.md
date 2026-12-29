@@ -57,11 +57,11 @@ make install    # ビルドして ~/Library/Input Methods/Calliope.app を置き
 make uninstall  # 取り除く
 ```
 
-アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。
-
 初めて入れたあとは、ログアウトとログインをしてから、入力ソースに「Calliope」を追加します。
 
 2回目からの`make install`は、動いているプロセスを止めます。次に入力欄にフォーカスしたときに、macOSが新しいビルドを起動します。切り替わらないときは、ログアウトとログインをしてください。
+
+アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。
 
 ## 辞書
 

@@ -21,20 +21,20 @@ func drawSymbol(in context: CGContext, color: CGColor) {
     context.setLineCap(.round)
     context.setLineJoin(.round)
 
-    context.setLineWidth(1.4)
+    context.setLineWidth(2)
     context.move(to: CGPoint(x: 2, y: 14))
     context.addLine(to: CGPoint(x: 14, y: 14))
     context.strokePath()
 
-    context.setLineWidth(2.6)
+    context.setLineWidth(2.8)
     context.move(to: CGPoint(x: 12.6, y: 2.4))
-    context.addLine(to: CGPoint(x: 6.6, y: 8.4))
+    context.addLine(to: CGPoint(x: 8.3, y: 6.7))
     context.strokePath()
 
-    context.setLineWidth(0.6)
-    context.move(to: CGPoint(x: 5.5, y: 7.3))
-    context.addLine(to: CGPoint(x: 8.7, y: 10.5))
-    context.addLine(to: CGPoint(x: 3.7, y: 12.3))
+    context.setLineWidth(0.5)
+    context.move(to: CGPoint(x: 7.71, y: 8.91))
+    context.addLine(to: CGPoint(x: 6.09, y: 7.29))
+    context.addLine(to: CGPoint(x: 4.0, y: 11.0))
     context.closePath()
     context.drawPath(using: .fillStroke)
 }
