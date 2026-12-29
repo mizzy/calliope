@@ -9,6 +9,21 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
+        ("ぇ", "xe"), ("ょ", "xyo"), ("っ", "xtu"), ("ぁ", "xa"),
+        ("き", "ki"), ("し", "si"), ("じ", "ji"), ("ー", "-"),
+    ])
+    func reverseRomajiUsesRepresentativeKeys(kana: String, expected: String) {
+        #expect(RomajiTable.romaji[kana] == expected)
+    }
+
+    @Test
+    func splitSmallKanaUsesXPrefixedKeys() {
+        #expect(TypedReading.split("っぇ") == [
+            .init(text: "っ", typed: "xtu"), .init(text: "ぇ", typed: "xe"),
+        ])
+    }
+
+    @Test(arguments: [
         ("kyouha", "きょうは"), ("kka", "っか"),
         ("kanji", "かんじ"), ("kannji", "かんじ"),
         ("shi", "し"), ("si", "し"), ("n", "ん"), ("nn", "ん"), ("n'", "ん"), ("kan", "かん"),
@@ -25,8 +40,8 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
-        ("kyou", 0..<1, "ki"), ("kyou", 1..<2, "lyo"),
-        ("kyou", 0..<2, "kyo"), ("kyou", 1..<3, "lyou"),
+        ("kyou", 0..<1, "ki"), ("kyou", 1..<2, "xyo"),
+        ("kyou", 0..<2, "kyo"), ("kyou", 1..<3, "xyou"),
         ("kyou", 2..<3, "u"), ("kyou", 0..<0, ""),
         ("sha", 0..<1, "si"), ("ja", 0..<1, "ji"),
     ])

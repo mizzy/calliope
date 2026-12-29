@@ -116,7 +116,7 @@ struct SegmentSessionTests {
         #expect(session.markedText == "kiょう")
         _ = session.handle(.right(shift: false))
         _ = session.handle(.transform(.halfWidthAlphanumeric))
-        #expect(session.markedText == "kilyou")
+        #expect(session.markedText == "kixyou")
         #expect(session.focusedSegmentRange == NSRange(location: 2, length: 4))
     }
 
