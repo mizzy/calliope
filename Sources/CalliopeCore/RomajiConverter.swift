@@ -5,12 +5,17 @@ struct RomajiConverter {
     private static let sokuonCluster = "tch"
 
     var markedText: String { composed + pending }
+    var keepsAlphabet: Bool { composed.contains { $0.isASCII && $0.isUppercase } }
 
     init(composed: String = "") {
         self.composed = composed
     }
 
     mutating func append(_ character: Character) {
+        if keepsAlphabet {
+            composed.append(character)
+            return
+        }
         // 見えている末尾の英小文字を`pending`とつなぎ、1文字ずつ変換し直す。
         let trailingRomaji = composed.reversed()
             .prefix { $0.isASCII && $0.isLowercase }

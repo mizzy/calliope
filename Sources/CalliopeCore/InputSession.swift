@@ -215,7 +215,10 @@ public struct InputSession {
             converter.append(character)
             state = .composing(converter)
         case (.composing(var converter), .space(shift: false)):
-            if before.isEmpty {
+            if converter.keepsAlphabet {
+                converter.append(" ")
+                state = .composing(converter)
+            } else if before.isEmpty {
                 handled = false
             } else {
                 let reading = converter.flush()

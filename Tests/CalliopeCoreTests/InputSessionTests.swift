@@ -122,6 +122,29 @@ struct InputSessionTests {
     }
 
     @Test(arguments: [
+        ("Claude", "Code", "Claude Code"),
+        ("kyouhaC", "", "きょうはC "),
+    ])
+    func plainSpacePreservesAlphabetComposition(input: String, continuation: String, expected: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        let before = session.markedText
+        let result = session.handle(.space(shift: false))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == before + " ")
+        type(continuation, into: &session)
+        #expect(session.markedText == expected)
+        let committed = session.handle(.enter)
+        #expect(committed.handled)
+        #expect(committed.update.commit == expected)
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
         nil,
         [ConversionSegment(reading: "ちょk", candidates: ["候補"])],
         [
