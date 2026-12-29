@@ -126,11 +126,11 @@ private final class CandidateListView: NSView {
         self.candidates = candidates
         self.selectedIndex = selectedIndex
         guides = ScriptTransform.allCases.prefix(transformRowCount).map { $0.guide(jisKeyboard: jisKeyboard) }
-        keyWidth = guides.map { ($0.keys as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        nameWidth = guides.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        keyWidth = ceil(guides.map { ($0.keys as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
+        nameWidth = ceil(guides.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         needsDisplay = true
         let width = candidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        return NSSize(width: min(max(160, ceil(width + guideWidth + 2 * textInset)), 480),
+        return NSSize(width: min(max(160, ceil(width + guideWidth + 2 * textInset)), 480 + guideWidth),
                       height: CGFloat(candidates.count) * rowHeight + 2 * inset)
     }
 
@@ -150,7 +150,9 @@ private final class CandidateListView: NSView {
                 NSColor.labelColor.withAlphaComponent(0.08).setFill()
                 highlight.fill()
             }
-            let height = (candidate as NSString).size(withAttributes: [.font: font]).height
+            let height = guides.indices.contains(index)
+                ? NSLayoutManager().defaultLineHeight(for: font)
+                : (candidate as NSString).size(withAttributes: [.font: font]).height
             let textRect = NSRect(x: textInset + guideWidth, y: row.minY + (rowHeight - height) / 2,
                                   width: max(0, bounds.width - guideWidth - 2 * textInset), height: height)
             if guides.indices.contains(index) {
