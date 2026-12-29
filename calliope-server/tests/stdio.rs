@@ -99,6 +99,7 @@ fn corrupt_dictionary_logs_reason_and_exits() {
 fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
     let dir = std::env::temp_dir().join(format!("calliope-stdio-convert-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("emoji_data.tsv"), "").unwrap();
     for index in 0..10 {
         std::fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
     }
@@ -167,6 +168,7 @@ fn convert_over_stdio_supports_nbest_forced_boundaries_and_validation() {
 fn resegment_tail_keeps_forced_prefix_and_automatically_splits_only_the_tail() {
     let dir = std::env::temp_dir().join(format!("calliope-stdio-tail-{}", std::process::id()));
     std::fs::create_dir(&dir).unwrap();
+    std::fs::write(dir.join("emoji_data.tsv"), "").unwrap();
     for index in 0..10 {
         std::fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
     }
@@ -286,4 +288,49 @@ fn real_dictionary_lookup_convert_and_ping() {
     );
     assert_eq!(replies[1]["result"]["candidates"][0], "日本語を入力する");
     assert_eq!(replies[2], json!({"jsonrpc": "2.0", "id": 3, "result": {}}));
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_convert_appends_emoji_only_to_segment_candidates() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let requests = ["convert", "lookup"]
+        .iter()
+        .enumerate()
+        .map(|(id, method)| {
+            format!(
+                "{}\n",
+                json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"reading": "すし"}})
+            )
+        })
+        .collect::<String>();
+    let output = exchange(Some(Path::new(&path)), requests.as_bytes());
+    assert!(output.stderr.is_empty());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 2);
+    let result = &replies[0]["result"];
+    assert_eq!(result["segments"].as_array().unwrap().len(), 1);
+    assert_eq!(result["segments"][0]["reading"], "すし");
+    assert_eq!(
+        result["segments"][0]["candidates"]
+            .as_array()
+            .unwrap()
+            .last(),
+        Some(&json!("🍣"))
+    );
+    assert_eq!(result["candidates"][0], "寿司");
+    assert!(
+        !result["candidates"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("🍣"))
+    );
+    assert!(
+        replies[1]["result"]["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["surface"] != "🍣")
+    );
 }

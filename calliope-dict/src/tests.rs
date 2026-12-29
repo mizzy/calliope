@@ -25,6 +25,7 @@ impl Fixture {
         fixture.write("dictionary09.txt", "あい\t0\t1\t15\t試作己\n");
         fixture.write("connection_single_column.txt", "2\n0\n-7\n13\n32767\n");
         fixture.write("id.def", "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n");
+        fixture.write("emoji_data.tsv", "");
         fixture
     }
 
@@ -72,7 +73,7 @@ fn set_number(bytes: &mut [u8], offset: usize, value: u32) {
 }
 
 #[test]
-fn v2_layout_matches_golden_bytes() {
+fn v3_layout_matches_golden_bytes() {
     let fixture = Fixture::new();
     fixture.write(
         "dictionary00.txt",
@@ -89,30 +90,215 @@ fn v2_layout_matches_golden_bytes() {
     );
     let bytes = fixture.bytes();
 
-    // v2の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
-    let header: [u8; 36] = [
-        b'C', b'L', b'P', b'E', b'D', b'I', b'C', b'T', 2, 0, 0, 0, // バージョン
+    // v3の仕様を固定するため、サイズと期待値を実装側の定数から導出しない。
+    let header: [u8; 52] = [
+        b'C', b'L', b'P', b'E', b'D', b'I', b'C', b'T', 3, 0, 0, 0, // バージョン
         3, 0, 0, 0, // 読み数
         4, 0, 0, 0, // 候補数
         10, 0, 0, 0, // 読み文字列のバイト数
         11, 0, 0, 0, // 表記文字列のバイト数
         5, 0, 0, 0, // 品詞数
         6, 0, 0, 0, // 最長読みのバイト数
+        0, 0, 0, 0, // 絵文字の読み数
+        0, 0, 0, 0, // 絵文字数
+        0, 0, 0, 0, // 絵文字の読み文字列のバイト数
+        0, 0, 0, 0, // 絵文字文字列のバイト数
     ];
-    assert_eq!(&bytes[..36], &header);
+    assert_eq!(&bytes[..52], &header);
 
     // 最初の読みはaで、候補は2件。
     let reading: [u8; 16] = [0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0];
-    assert_eq!(&bytes[36..52], &reading);
+    assert_eq!(&bytes[52..68], &reading);
 
     // 読み索引3件の直後。表記xy、lid=1、rid=0、cost=-4660。
     let entry: [u8; 14] = [0, 0, 0, 0, 2, 0, 0, 0, 1, 0, 0, 0, 0xcc, 0xed];
-    assert_eq!(&bytes[84..98], &entry);
-    assert_eq!(bytes.len(), 216);
-    assert_eq!(&bytes[161..169], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f]);
-    assert_eq!(&bytes[169..211], &[0; 42]);
+    assert_eq!(&bytes[100..114], &entry);
+    assert_eq!(bytes.len(), 232);
+    assert_eq!(&bytes[177..185], &[0, 0, 0xf9, 0xff, 13, 0, 0xff, 0x7f]);
+    assert_eq!(&bytes[185..227], &[0; 42]);
     // 行列の直後。0=BOS/EOS、1=一般名詞、7=サ変名詞、8=する動詞、9=サ変接尾辞。
-    assert_eq!(&bytes[211..], &[0, 1, 7, 8, 9]);
+    assert_eq!(&bytes[227..], &[0, 1, 7, 8, 9]);
+}
+
+#[test]
+fn emoji_readings_accept_only_hiragana_and_prolonged_sound_marks() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "emoji_data.tsv",
+        concat!(
+            "# コメントは列数を検証しない\n",
+            "1F363\t🍣\t  すし すーし ぁゖー ok ! ＯＫ １２ スシ すし! ゝ ゞ ゟ ゗ \u{3040} か\u{3099}\t\t寿司\t\tE0.6\n",
+        ),
+    );
+    let dict = fixture.load();
+    for reading in ["すし", "すーし", "ぁゖー"] {
+        assert_eq!(dict.emoji(reading).collect::<Vec<_>>(), ["🍣"]);
+    }
+    for reading in [
+        "",
+        "す",
+        "し",
+        "すしを",
+        "ok",
+        "!",
+        "ＯＫ",
+        "１２",
+        "スシ",
+        "すし!",
+        "ゝ",
+        "ゞ",
+        "ゟ",
+        "゗",
+        "\u{3040}",
+        "か\u{3099}",
+    ] {
+        assert_eq!(dict.emoji(reading).count(), 0, "{reading}");
+    }
+    assert_eq!(dict.lookup("すし").count(), 0);
+    assert_eq!(dict.common_prefixes("すし").count(), 0);
+}
+
+#[test]
+fn emoji_preserve_utf8_source_order_duplicates_and_all_entries() {
+    let fixture = Fixture::new();
+    let expected = [
+        "🍣",
+        "☠️",
+        "👩‍💻",
+        "😁",
+        "😂",
+        "😀",
+        "🤣",
+        "😃",
+        "😄",
+        "😅",
+        "😆",
+        "😇",
+        "🍣",
+    ];
+    fixture.write(
+        "emoji_data.tsv",
+        &expected
+            .iter()
+            .enumerate()
+            .map(|(index, emoji)| format!("{index:X}\t{emoji}\t かお えがお\t\t名前\t説明\tE0.6\n"))
+            .collect::<String>(),
+    );
+    let dict = fixture.load();
+    for reading in ["かお", "えがお"] {
+        assert_eq!(dict.emoji(reading).collect::<Vec<_>>(), expected);
+    }
+    assert_eq!(dict.emoji("ないよみ").count(), 0);
+    let bytes = fs::read(fixture.output()).unwrap();
+    build(&fixture.0, fixture.output()).unwrap();
+    assert_eq!(fs::read(fixture.output()).unwrap(), bytes);
+}
+
+#[test]
+fn empty_emoji_readings_do_not_use_other_columns_as_readings() {
+    let fixture = Fixture::new();
+    fixture.write("emoji_data.tsv", "1F363\t🍣\t  \t\tすし\tすし\tE0.6\n");
+    assert_eq!(fixture.load().emoji("すし").count(), 0);
+    fixture.write("emoji_data.tsv", "");
+    assert_eq!(fixture.load().emoji("すし").count(), 0);
+}
+
+fn emoji_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write("dictionary00.txt", "");
+    fixture.write("dictionary09.txt", "");
+    fixture.write(
+        "emoji_data.tsv",
+        "1F600\t😀\tい あ\t\t笑顔\t\tE1.0\n263A FE0F\t☺️\tあ\t\t笑顔\t\tE0.6\n",
+    );
+    fixture
+}
+
+#[test]
+fn emoji_sections_match_golden_bytes() {
+    let fixture = emoji_fixture();
+    let bytes = fixture.bytes();
+    assert_eq!(
+        &bytes[36..52],
+        &[2, 0, 0, 0, 3, 0, 0, 0, 6, 0, 0, 0, 14, 0, 0, 0]
+    );
+    // ヘッダー52バイト、接続行列8バイト、品詞分類2バイトの直後。
+    assert_eq!(
+        &bytes[62..94],
+        &[
+            0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1,
+            0, 0, 0,
+        ]
+    );
+    assert_eq!(
+        &bytes[94..118],
+        &[
+            0, 0, 0, 0, 4, 0, 0, 0, 4, 0, 0, 0, 6, 0, 0, 0, 10, 0, 0, 0, 4, 0, 0, 0,
+        ]
+    );
+    assert_eq!(&bytes[118..], "あい😀☺️😀".as_bytes());
+    let dict = Dictionary::load(fixture.output()).unwrap();
+    assert_eq!(dict.emoji("あ").collect::<Vec<_>>(), ["😀", "☺️"]);
+    assert_eq!(dict.emoji("い").collect::<Vec<_>>(), ["😀"]);
+}
+
+#[test]
+fn corrupt_emoji_sections_are_rejected() {
+    let fixture = emoji_fixture();
+    let bytes = fixture.bytes();
+    for offset in [36, 40, 44, 48] {
+        for value in [0, u32::MAX] {
+            let mut corrupt = bytes.clone();
+            set_number(&mut corrupt, offset, value);
+            fixture.reject(&corrupt);
+        }
+    }
+    for (offset, value) in [
+        (62, 1),
+        (62, u32::MAX),
+        (66, 0),
+        (66, 2),
+        (66, u32::MAX),
+        (70, 1),
+        (70, u32::MAX),
+        (74, 0),
+        (74, u32::MAX),
+        (78, 0),
+        (86, 0),
+        (94, 1),
+        (94, u32::MAX),
+        (98, 0),
+        (98, 3),
+        (98, u32::MAX),
+        (102, 0),
+    ] {
+        let mut corrupt = bytes.clone();
+        set_number(&mut corrupt, offset, value);
+        fixture.reject(&corrupt);
+    }
+    for offset in [118, 124] {
+        let mut corrupt = bytes.clone();
+        corrupt[offset] = 0xff;
+        fixture.reject(&corrupt);
+    }
+    for readings in ["いあ", "ああ", "アイ"] {
+        let mut corrupt = bytes.clone();
+        corrupt[118..124].copy_from_slice(readings.as_bytes());
+        fixture.reject(&corrupt);
+    }
+    for end in 62..bytes.len() {
+        fixture.reject(&bytes[..end]);
+    }
+    let mut corrupt = bytes;
+    corrupt.push(0);
+    fixture.reject(&corrupt);
+}
+
+#[test]
+fn invalid_utf8_emoji_source_names_file_and_line() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("emoji_data.tsv"), b"#\n\xff\n").unwrap();
+    fixture.source_error("emoji_data.tsv", 2);
 }
 
 #[test]
@@ -638,6 +824,35 @@ fn malformed_dictionary_lines_name_file_and_line() {
         );
         fixture.source_error("dictionary03.txt", 2);
     }
+}
+
+#[test]
+fn malformed_emoji_lines_name_file_and_line() {
+    let fixture = Fixture::new();
+    for malformed in [
+        "",
+        "1F363",
+        "1F363\t🍣",
+        "1F363\t🍣\tすし",
+        "1F363\t🍣\tすし\t\t寿司\t",
+        "1F363\t\tすし\t\t寿司\t\tE0.6",
+        "1F363\t🍣\tすし\t\t寿司\t\tE0.6\textra",
+    ] {
+        fixture.write("emoji_data.tsv", &format!("# コメント\n{malformed}\n"));
+        fixture.source_error("emoji_data.tsv", 2);
+    }
+}
+
+#[test]
+fn missing_emoji_source_returns_an_error_with_file_name() {
+    let fixture = Fixture::new();
+    fs::remove_file(fixture.0.join("emoji_data.tsv")).unwrap();
+    assert!(
+        build(&fixture.0, fixture.output())
+            .unwrap_err()
+            .to_string()
+            .contains("emoji_data.tsv")
+    );
 }
 
 #[test]
