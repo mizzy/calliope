@@ -38,13 +38,13 @@ public struct ConversionParams: Encodable, Sendable {
 }
 
 public struct ConversionReply: Decodable, Sendable {
-    public let segments: [Segment]
+    let segments: [Segment]
     private static let maxEmojiPerSegment = 10
 
-    public struct Segment: Decodable, Sendable {
-        public let reading: String
-        public let candidates: [String]
-        public let emoji: [String]
+    struct Segment: Decodable, Sendable {
+        let reading: String
+        let candidates: [String]
+        let emoji: [String]
     }
 
     public func result(isDrawableEmoji: (String) -> Bool) -> ConversionResult {
