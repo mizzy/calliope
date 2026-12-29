@@ -7,7 +7,7 @@ MOZC_COMMIT = 83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb
 MOZC_SOURCE_DIR = .dict-src/$(MOZC_COMMIT)
 DICT = out/dict/calliope.dict
 
-.PHONY: build test dict-src bundle install uninstall clean
+.PHONY: build test dict-src icons bundle install uninstall clean
 .DELETE_ON_ERROR:
 
 build:
@@ -45,6 +45,9 @@ test: $(DICT)
 	cargo build --locked
 	CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" cargo test --locked -- --include-ignored
 	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" CALLIOPE_EMOJI_DATA_PATH="$(CURDIR)/$(MOZC_SOURCE_DIR)/emoji_data.tsv" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
+
+icons:
+	swift scripts/make-icons.swift Resources
 
 bundle: build $(DICT)
 	rm -rf "$(APP)"

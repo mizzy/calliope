@@ -8,6 +8,8 @@
     <string>Calliope</string>
     <key>CFBundleDisplayName</key>
     <string>Calliope</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon.icns</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundlePackageType</key>
@@ -40,6 +42,10 @@
         <string>Kana</string>
         <string>Latn</string>
     </array>
+    <key>tsInputMethodIconFileKey</key>
+    <string>MenuIcon.pdf</string>
+    <key>TISIconIsTemplate</key>
+    <true/>
     <key>ComponentInputModeDict</key>
     <dict>
         <key>tsInputModeListKey</key>
@@ -52,6 +58,10 @@
                 <string>ja</string>
                 <key>tsInputModeScriptKey</key>
                 <string>smJapanese</string>
+                <key>tsInputModeMenuIconFileKey</key>
+                <string>MenuIcon.pdf</string>
+                <key>tsInputModePaletteIconFileKey</key>
+                <string>MenuIcon.pdf</string>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>

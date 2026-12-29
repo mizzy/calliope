@@ -61,6 +61,8 @@ make uninstall  # 取り除く
 
 2回目からの`make install`は、動いているプロセスを止めます。次に入力欄にフォーカスしたときに、macOSが新しいビルドを起動します。切り替わらないときは、ログアウトとログインをしてください。
 
+アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。アイコンを入れ替えたあと、メニューバーの入力メニューの絵が古いままのときは、`killall TextInputMenuAgent`で入力メニューを起動し直すか、ログアウトとログインをしてください。
+
 ## 辞書
 
 [Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を使い、コミット`83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb`に固定しています。初回の`make test`と`make bundle`では約100MBをダウンロードし、SHA-256を検証してからバイナリ辞書に変換します。Google日本語入力の辞書ではありません。
