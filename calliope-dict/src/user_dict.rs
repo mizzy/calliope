@@ -135,15 +135,26 @@ impl UserDictionary {
         Self::read(text.as_bytes()).expect("文字列からの読み込みは失敗しない")
     }
 
-    fn read(reader: impl BufRead) -> io::Result<Self> {
+    fn read(mut reader: impl BufRead) -> io::Result<Self> {
         let mut invalid_line_count = 0;
         let mut entries = Vec::new();
-        for line in reader.split(b'\n') {
-            let line = line?;
-            match std::str::from_utf8(&line).ok().and_then(parse_line) {
-                Some(entry) => entries.push(entry),
-                None => invalid_line_count += 1,
+        let mut buffer = Vec::new();
+        let mut first_line = true;
+        while reader.read_until(b'\n', &mut buffer)? != 0 {
+            let line = if first_line {
+                first_line = false;
+                buffer.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&buffer)
+            } else {
+                &buffer
+            };
+            if !line.is_empty() {
+                let line = line.strip_suffix(b"\n").unwrap_or(line);
+                match std::str::from_utf8(line).ok().and_then(parse_line) {
+                    Some(entry) => entries.push(entry),
+                    None => invalid_line_count += 1,
+                }
             }
+            buffer.clear();
         }
         let mut dictionary = Self::new(entries);
         dictionary.invalid_line_count = invalid_line_count;
@@ -399,6 +410,38 @@ mod tests {
     }
 
     #[test]
+    fn leading_utf8_bom_does_not_hide_the_first_entry() {
+        for ending in ["", "\n", "\r\n"] {
+            let dictionary = UserDictionary::parse(&format!("\u{feff}あ\t亜{ending}"));
+            assert_eq!(dictionary.invalid_line_count(), 0);
+            assert_eq!(
+                dictionary
+                    .lookup("あ")
+                    .map(|entry| entry.surface().as_str())
+                    .collect::<Vec<_>>(),
+                ["亜"]
+            );
+        }
+        assert_eq!(UserDictionary::parse("\u{feff}").invalid_line_count(), 0);
+        assert_eq!(UserDictionary::parse("\u{feff}\n").invalid_line_count(), 1);
+    }
+
+    #[test]
+    fn utf8_bom_is_skipped_only_once_at_the_start() {
+        let dictionary = UserDictionary::parse(
+            "\u{feff}\u{feff}あ\t亜\n\u{feff}い\t伊\nう\u{feff}\t宇\nえ\t\u{feff}絵\n",
+        );
+        assert_eq!(dictionary.invalid_line_count(), 3);
+        for reading in ["あ", "い", "う"] {
+            assert_eq!(dictionary.lookup(reading).count(), 0);
+        }
+        assert_eq!(
+            dictionary.lookup("え").next().unwrap().surface().as_str(),
+            "\u{feff}絵"
+        );
+    }
+
+    #[test]
     fn lookups_and_prefixes_keep_file_order_for_each_reading() {
         let dictionary = UserDictionary::parse("あい\t愛\nあ\t亜\nあい\t藍\nあい\t愛\n");
         let entries: Vec<_> = dictionary
@@ -429,6 +472,10 @@ mod tests {
         std::fs::write(&path, "あ\t亜\n読めない行\n").unwrap();
         let dictionary = UserDictionary::load(&path).unwrap();
         assert_eq!(dictionary.invalid_line_count(), 1);
+        assert_eq!(dictionary.lookup("あ").count(), 1);
+        std::fs::write(&path, "\u{feff}あ\t亜\n").unwrap();
+        let dictionary = UserDictionary::load(&path).unwrap();
+        assert_eq!(dictionary.invalid_line_count(), 0);
         assert_eq!(dictionary.lookup("あ").count(), 1);
         let mut bytes = b"\xff\n".to_vec();
         bytes.extend_from_slice("あ\t亜\r\nい\t伊".as_bytes());

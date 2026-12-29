@@ -140,6 +140,49 @@ fn exact_user_candidates_keep_file_order_and_deduplicate_system_candidates() {
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
+fn exact_registered_readings_use_one_automatic_segment() {
+    let dictionary = real_dictionary();
+    for reading in ["このあと", "ゆめをみる", "すきなひと", "にゅうりょくできる"]
+    {
+        let user = words(&[(reading, "登録表記")]);
+        for segmentation in [Segmentation::Automatic, Segmentation::ResegmentTail(&[])] {
+            for limit in [1, 2, 10] {
+                let result = run(&dictionary, &user, reading, segmentation, limit);
+                assert_eq!(
+                    result.candidates[0], "登録表記",
+                    "{reading}, {segmentation:?}, limit={limit}"
+                );
+                assert_eq!(result.segments.len(), 1);
+                assert_eq!(result.segments[0].reading, reading);
+                assert_eq!(result.segments[0].candidates[0], "登録表記");
+                assert!(result.candidates.len() <= limit);
+                assert!(result.segments[0].candidates.len() <= limit);
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn exact_registered_readings_preserve_explicit_cuts() {
+    let dictionary = real_dictionary();
+    for reading in ["このあと", "ゆめをみる", "すきなひと", "にゅうりょくできる"]
+    {
+        let user = words(&[(reading, "登録表記")]);
+        let first_reading: String = reading.chars().take(2).collect();
+        for segmentation in [Segmentation::Exact(&[2]), Segmentation::ResegmentTail(&[2])] {
+            for limit in [1, 2, 10] {
+                let request = ConversionRequest::new(reading, segmentation, limit).unwrap();
+                let result = convert((&dictionary, &user), &request);
+                assert_eq!(result.segments[0].reading, first_reading);
+                assert_eq!(result, convert(&dictionary, &request));
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
 fn sentence_segments_keep_lattice_best_before_registered_surfaces() {
     let dictionary = real_dictionary();
     let user = UserDictionary::parse("この\t湖野\nこの\t此乃\nこの\t湖野\nこの\tこの\n");
@@ -312,6 +355,48 @@ fn seven_function_word_readings_preserve_all_148_top_candidates() {
                 before.candidates[0].clone(),
                 after.candidates[0].clone(),
             ));
+        }
+    }
+    assert!(misses.is_empty(), "登録後に1位が変わった読み: {misses:#?}");
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn single_character_user_words_preserve_top_candidates_in_other_readings() {
+    let dictionary = real_dictionary();
+    let mut misses = Vec::new();
+    for (reading, surface, sentences) in [
+        ("し", "詩", &["はし", "はしでさかなをたべます"][..]),
+        (
+            "こ",
+            "子",
+            &["このはしをわたるとえきにでます", "ことし"][..],
+        ),
+        ("き", "木", &["きかいかする"][..]),
+    ] {
+        for surface in [surface, "Q"] {
+            let user = words(&[(reading, surface)]);
+            for limit in [1, 2, 10] {
+                for &sentence in sentences {
+                    let request =
+                        ConversionRequest::new(sentence, Segmentation::Automatic, limit).unwrap();
+                    let before = convert(&dictionary, &request);
+                    let after = convert((&dictionary, &user), &request);
+                    if before.candidates[0] != after.candidates[0] {
+                        misses.push((
+                            reading,
+                            surface,
+                            sentence,
+                            limit,
+                            before.candidates[0].clone(),
+                            after.candidates[0].clone(),
+                        ));
+                    }
+                }
+                let single = run(&dictionary, &user, reading, Segmentation::Automatic, limit);
+                assert_eq!(single.candidates[0], surface);
+                assert_eq!(single.segments[0].candidates[0], surface);
+            }
         }
     }
     assert!(misses.is_empty(), "登録後に1位が変わった読み: {misses:#?}");

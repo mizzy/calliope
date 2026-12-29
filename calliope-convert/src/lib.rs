@@ -169,7 +169,7 @@ fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
 /// 登録語は名詞として扱うため、同じ読みの名詞の最小コストを基準にする。
 fn user_word_cost(dictionary: &Dictionary, reading: &Reading) -> i64 {
     // 実辞書の一般名詞268477語のコスト中央値。同じ読みの名詞がなければこの値を使う。
-    dictionary
+    let cost = dictionary
         .lookup(reading.as_str())
         .filter(|entry| {
             dictionary
@@ -179,7 +179,14 @@ fn user_word_cost(dictionary: &Dictionary, reading: &Reading) -> i64 {
         })
         .map(|entry| i64::from(entry.cost))
         .min()
-        .map_or(7820, |cost| cost - 500)
+        .map_or(7820, |cost| cost - 500);
+    // 1文字の名詞は「はし」の「し」や「この」の「こ」を置き換えやすい。
+    // 3000は実辞書でかな1文字ずつの登録を約130の読みで測り、崩れが0になった最小値。
+    if reading.as_str().chars().count() == 1 {
+        cost + 3000
+    } else {
+        cost
+    }
 }
 
 impl<'a> Lattice<'a> {
@@ -503,7 +510,12 @@ pub fn convert<'a>(
         request.limit,
     );
     let mut cuts = request.forced_cuts.clone();
-    if let Some(tail_start) = request.automatic_tail_start {
+    // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
+    let whole_user_reading = request.automatic_tail_start == Some(0)
+        && dictionaries
+            .user
+            .is_some_and(|user| user.lookup(request.reading).next().is_some());
+    if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
         // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
         cuts.pop();
         for pair in best.nodes.windows(2) {
