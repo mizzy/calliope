@@ -1,7 +1,7 @@
 //! 形式v3（整数はすべてリトルエンディアン、パディングなし）。
 //! ヘッダー52バイト:magic[8]="CLPEDICT"、version:u32、読み数:u32、候補数:u32、
-//! 読み文字列のバイト数:u32、表記文字列のバイト数:u32、品詞数N:u32、最長読みバイト数:u32。
-//! 続いて絵文字の読み数:u32、絵文字数:u32、絵文字の読み文字列のバイト数:u32、絵文字文字列のバイト数:u32。
+//! 読み文字列のバイト数:u32、表記文字列のバイト数:u32、品詞数N:u32、最長読みバイト数:u32、
+//! 絵文字の読み数:u32、絵文字数:u32、絵文字の読み文字列のバイト数:u32、絵文字文字列のバイト数:u32。
 //! 続いて読み索引[読み数]（16バイト:読みoffset/len、候補first/countを各u32）、
 //! 候補[候補数]（14バイト:表記offset/len:u32、lid/rid:u16、cost:i16）、
 //! 読みUTF-8、表記UTF-8、接続コスト[N*N]:i16、品詞分類[N]:u8の順。
@@ -192,14 +192,7 @@ impl Dictionary {
             return Err(invalid("Dictionary section sizes do not match file size"));
         }
         let readings = (0..reading_count)
-            .map(|_| {
-                Ok(ReadingRecord {
-                    offset: reader.u32()?,
-                    len: reader.u32()?,
-                    first: reader.u32()?,
-                    count: reader.u32()?,
-                })
-            })
+            .map(|_| reader.reading_record())
             .collect::<Result<Vec<_>, DictError>>()?;
         let entries = (0..entry_count)
             .map(|_| {
@@ -224,14 +217,7 @@ impl Dictionary {
             .collect::<Result<Vec<_>, _>>()?;
         let general_noun_id = validate_pos_classes(&pos_classes)?;
         let emoji_readings = (0..emoji_reading_count)
-            .map(|_| {
-                Ok(ReadingRecord {
-                    offset: reader.u32()?,
-                    len: reader.u32()?,
-                    first: reader.u32()?,
-                    count: reader.u32()?,
-                })
-            })
+            .map(|_| reader.reading_record())
             .collect::<Result<Vec<_>, DictError>>()?;
         let emojis = (0..emoji_count)
             .map(|_| {
@@ -306,10 +292,12 @@ impl Dictionary {
         let mut previous = None;
         for record in &self.emoji_readings {
             let text = checked_text(&self.emoji_reading_text, record.offset, record.len)?;
+            if !is_emoji_reading(text) {
+                return Err(invalid("Invalid emoji reading characters"));
+            }
             if record.offset as usize != text_end
                 || record.first as usize != emoji_end
                 || record.count == 0
-                || !is_emoji_reading(text)
                 || previous.is_some_and(|previous| previous >= text)
             {
                 return Err(invalid("Invalid emoji reading index order or coverage"));
@@ -339,16 +327,7 @@ impl Dictionary {
     }
 
     pub fn lookup<'a>(&'a self, reading: &str) -> impl Iterator<Item = Entry<'a>> + use<'a> {
-        let range = match self.readings.binary_search_by(|record| {
-            self.reading_text[record.offset as usize..record.offset as usize + record.len as usize]
-                .cmp(reading)
-        }) {
-            Ok(index) => {
-                let record = &self.readings[index];
-                record.first as usize..record.first as usize + record.count as usize
-            }
-            Err(_) => 0..0,
-        };
+        let range = reading_range(&self.readings, &self.reading_text, reading);
         // 各範囲と文字境界はload時に検証済みで、公開後に変更しない。
         self.entries[range].iter().map(|entry| Entry {
             surface: &self.surface_text
@@ -371,17 +350,7 @@ impl Dictionary {
 
     /// 読みが完全に一致する絵文字を、原本の行順で上限なしに返す。
     pub fn emoji<'a>(&'a self, reading: &str) -> impl Iterator<Item = &'a str> + use<'a> {
-        let range = match self.emoji_readings.binary_search_by(|record| {
-            self.emoji_reading_text
-                [record.offset as usize..record.offset as usize + record.len as usize]
-                .cmp(reading)
-        }) {
-            Ok(index) => {
-                let record = &self.emoji_readings[index];
-                record.first as usize..record.first as usize + record.count as usize
-            }
-            Err(_) => 0..0,
-        };
+        let range = reading_range(&self.emoji_readings, &self.emoji_reading_text, reading);
         self.emojis[range].iter().map(|emoji| {
             &self.emoji_text[emoji.offset as usize..emoji.offset as usize + emoji.len as usize]
         })
@@ -409,11 +378,22 @@ impl Dictionary {
     }
 }
 
+fn reading_range(records: &[ReadingRecord], text: &str, reading: &str) -> std::ops::Range<usize> {
+    match records.binary_search_by(|record| {
+        text[record.offset as usize..record.offset as usize + record.len as usize].cmp(reading)
+    }) {
+        Ok(index) => {
+            let record = &records[index];
+            record.first as usize..record.first as usize + record.count as usize
+        }
+        Err(_) => 0..0,
+    }
+}
+
 fn is_emoji_reading(reading: &str) -> bool {
-    !reading.is_empty()
-        && reading
-            .chars()
-            .all(|ch| ('\u{3041}'..='\u{3096}').contains(&ch) || ch == 'ー')
+    reading
+        .chars()
+        .all(|ch| ('\u{3041}'..='\u{3096}').contains(&ch) || ch == 'ー')
 }
 
 fn validate_pos_classes(classes: &[PosClass]) -> Result<u16, DictError> {
@@ -552,6 +532,15 @@ impl<'a> Reader<'a> {
         Ok(i16::from_le_bytes(self.array()?))
     }
 
+    fn reading_record(&mut self) -> Result<ReadingRecord, DictError> {
+        Ok(ReadingRecord {
+            offset: self.u32()?,
+            len: self.u32()?,
+            first: self.u32()?,
+            count: self.u32()?,
+        })
+    }
+
     fn text(&mut self, count: usize) -> Result<String, DictError> {
         String::from_utf8(self.take(count)?.to_vec())
             .map_err(|_| invalid("Invalid UTF-8 in dictionary"))
@@ -649,6 +638,12 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
                 line,
                 "Expected 7 tab-separated fields with nonempty emoji",
             ));
+        }
+        if fields[1]
+            .chars()
+            .any(|ch| ('\u{1f3fb}'..='\u{1f3ff}').contains(&ch))
+        {
+            return Ok(());
         }
         for reading in fields[2]
             .split_whitespace()
@@ -768,8 +763,10 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
     };
     write().map_err(|error| DictError(format!("{}: {error}", output_file.display())))?;
     eprintln!(
-        "Wrote {} entries; skipped {skipped} SPELLING_CORRECTION entries",
-        dict.entries.len()
+        "Wrote {} entries; skipped {skipped} SPELLING_CORRECTION entries; {} emoji readings, {} emojis",
+        dict.entries.len(),
+        dict.emoji_readings.len(),
+        dict.emojis.len()
     );
     Ok(())
 }

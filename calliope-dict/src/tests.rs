@@ -195,6 +195,25 @@ fn emoji_preserve_utf8_source_order_duplicates_and_all_entries() {
 }
 
 #[test]
+fn emoji_skin_tone_variants_are_skipped_without_removing_other_matches() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "emoji_data.tsv",
+        concat!(
+            "1F44D\t👍\tて\t\t手\t\tE0.6\n",
+            "1F44D 1F3FB\t👍🏻\tて\t\t手\t\tE1.0\n",
+            "1F44D 1F3FC\t👍🏼\tて\t\t手\t\tE1.0\n",
+            "1F44D 1F3FD\t👍🏽\tて\t\t手\t\tE1.0\n",
+            "1F44D 1F3FE\t👍🏾\tて\t\t手\t\tE1.0\n",
+            "1F44D 1F3FF\t👍🏿\tて\t\t手\t\tE1.0\n",
+            "1F469 1F3FD 200D 1F4BB\t👩🏽‍💻\tて\t\t手\t\tE4.0\n",
+            "1F44B\t👋\tて\t\t手\t\tE0.6\n",
+        ),
+    );
+    assert_eq!(fixture.load().emoji("て").collect::<Vec<_>>(), ["👍", "👋"]);
+}
+
+#[test]
 fn empty_emoji_readings_do_not_use_other_columns_as_readings() {
     let fixture = Fixture::new();
     fixture.write("emoji_data.tsv", "1F363\t🍣\t  \t\tすし\tすし\tE0.6\n");
@@ -284,7 +303,14 @@ fn corrupt_emoji_sections_are_rejected() {
     for readings in ["いあ", "ああ", "アイ"] {
         let mut corrupt = bytes.clone();
         corrupt[118..124].copy_from_slice(readings.as_bytes());
-        fixture.reject(&corrupt);
+        fs::write(fixture.output(), &corrupt).unwrap();
+        let error = Dictionary::load(fixture.output())
+            .err()
+            .unwrap()
+            .to_string();
+        if readings == "アイ" {
+            assert_eq!(error, "Invalid emoji reading characters");
+        }
     }
     for end in 62..bytes.len() {
         fixture.reject(&bytes[..end]);
