@@ -337,6 +337,42 @@ struct SegmentSessionTests {
         #expect(session.focusedSegmentRange == nil)
     }
 
+    @Test
+    func emojiCandidatesUseUTF16RangesAndSurviveTransformAndCommit() throws {
+        let zwjEmoji = "👁️‍🗨️"
+        var session = try selecting(input: "sushiwo", segments: [
+            ConversionSegment(reading: "すし", candidates: ["寿司", "すし", "🍣", zwjEmoji]),
+            ConversionSegment(reading: "を", candidates: ["を"]),
+        ])
+
+        // 単独の絵文字も文節の範囲と移動先をUTF-16単位で数える。
+        #expect(session.selectCandidate(at: 2, generation: session.candidateGeneration) != nil)
+        #expect(session.focusedSegmentRange == NSRange(location: 0, length: 2))
+        #expect(session.markedText == "🍣を")
+        _ = session.handle(.right(shift: false))
+        #expect(session.focusedSegmentRange?.location == 2)
+
+        // ZWJとFE0Fを含む絵文字でも表示文字列のUTF-16長を使う。
+        _ = session.handle(.left(shift: false))
+        #expect(session.selectCandidate(at: 3, generation: session.candidateGeneration) != nil)
+        #expect(session.focusedSegmentRange == NSRange(location: 0, length: zwjEmoji.utf16.count))
+        #expect(session.markedText == zwjEmoji + "を")
+        _ = session.handle(.right(shift: false))
+        #expect(session.focusedSegmentRange?.location == zwjEmoji.utf16.count)
+
+        // 文字種変換の5行の後ろに絵文字候補を残し、選び直して確定できる。
+        _ = session.handle(.left(shift: false))
+        _ = session.handle(.transform(.katakana))
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.markedText == "スシを")
+        let candidates = try #require(session.candidateSelection?.candidates)
+        #expect(candidates.dropFirst(5).contains("🍣"))
+        #expect(candidates.dropFirst(5).contains(zwjEmoji))
+        let emojiIndex = try #require(candidates.dropFirst(5).firstIndex(of: "🍣"))
+        #expect(session.selectCandidate(at: emojiIndex, generation: session.candidateGeneration) != nil)
+        #expect(session.handle(.enter).update.commit == "🍣を")
+    }
+
     @Test(arguments: [Key.escape, .backspace])
     func selectingCancellationRestoresEntireEditableReading(key: Key) throws {
         var session = try selecting()
