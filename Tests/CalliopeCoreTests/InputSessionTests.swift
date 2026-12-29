@@ -144,6 +144,32 @@ struct InputSessionTests {
         #expect(session.markedText.isEmpty)
     }
 
+    @Test
+    func plainSpaceStartsConversionAfterDeletingUppercase() {
+        var session = InputSession()
+        type("aB", into: &session)
+        _ = session.handle(.backspace)
+        let result = session.handle(.space(shift: false))
+        #expect(session.stateKind == "converting")
+        #expect(result.effect == .requestConversion(id: 1, reading: "あ", segmentation: .automatic))
+    }
+
+    @Test(arguments: [
+        (.space(shift: true), "Claude" + InputSession.fullWidthSpace, "", true),
+        (.escape, nil, "", true),
+        (.left(shift: false), "Claude", "", false),
+        (.other, "Claude", "", false),
+        (.backspace, nil, "Claud", true),
+    ] as [(Key, String?, String, Bool)])
+    func alphabetCompositionPreservesOtherKeyBehavior(key: Key, commit: String?, markedText: String, handled: Bool) {
+        var session = InputSession()
+        type("Claude", into: &session)
+        let result = session.handle(key)
+        #expect(result.update.commit == commit)
+        #expect(session.markedText == markedText)
+        #expect(result.handled == handled)
+    }
+
     @Test(arguments: [
         nil,
         [ConversionSegment(reading: "ちょk", candidates: ["候補"])],
