@@ -214,6 +214,9 @@ public struct InputSession {
         case (.composing(var converter), .character(let character)):
             converter.append(character)
             state = .composing(converter)
+        case (.composing(var converter), .space) where converter.keepsAlphabet:
+            converter.append(" ")
+            state = .composing(converter)
         case (.composing(var converter), .space(shift: false)):
             if before.isEmpty {
                 handled = false

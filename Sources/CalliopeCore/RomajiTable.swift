@@ -52,6 +52,16 @@ enum RomajiTable {
         "_": "＿", "`": "｀", "{": "｛", "|": "｜", "}": "｝", "~": "〜",
     ]
 
+    // 大文字の直前にあっても半角に戻さない記号。句読点、長音、感嘆符と疑問符、閉じる括弧
+    static let symbolsKeptFullwidth = Set(",.-!?)]}>")
+
+    static let halfwidthSymbols: [String: String] = Dictionary(uniqueKeysWithValues: kana.compactMap { key, value in
+        guard key.count == 1, let character = key.first, character.isASCII,
+            character.isPunctuation || character.isSymbol,
+            !symbolsKeptFullwidth.contains(character) else { return nil }
+        return (value, key)
+    })
+
     static let prefixes = Set(kana.keys.flatMap { entry in
         (1..<entry.count).map { String(entry.prefix($0)) }
     })
