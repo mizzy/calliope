@@ -54,6 +54,41 @@ struct SegmentSessionTests {
     }
 
     @Test
+    func alphanumericTransformCyclesSameRowAndPreservesOriginalCandidates() throws {
+        var session = try selecting(input: "kyouha", segments: [
+            ConversionSegment(reading: "きょうは", candidates: ["今日は", "今日派"]),
+        ])
+        let originalCandidates = try #require(session.candidateSelection?.candidates)
+        for expected in ["kyouha", "KYOUHA", "Kyouha"] {
+            let result = session.handle(.transform(.halfWidthAlphanumeric))
+            #expect(result.handled)
+            #expect(result.effect == nil)
+            #expect(session.markedText == expected)
+            #expect(session.candidateSelection?.index == 4)
+            #expect(session.candidateSelection?.transformRowCount == 5)
+            #expect(session.candidateSelection?.candidates == ["きょうは", "キョウハ", "ｷｮｳﾊ", "ｋｙｏｕｈａ", expected] + originalCandidates)
+        }
+    }
+
+    @Test
+    func transformedConvertedSegmentStillRequestsResize() throws {
+        var session = try selecting(input: "kyouha", segments: [
+            ConversionSegment(reading: "きょうは", candidates: ["今日は"]),
+        ])
+        _ = session.handle(.transform(.katakana))
+        let selection = try #require(session.candidateSelection)
+        #expect(selection.candidates.count > selection.transformRowCount)
+        let result = session.handle(.left(shift: true))
+        let request = try request(result)
+        #expect(request.reading == "きょうは")
+        #expect(request.segmentation == .resegmentTail([3]))
+        #expect(result.handled)
+        #expect(session.stateKind == "resizing")
+        #expect(session.markedText == "キョウハ")
+        #expect(session.candidateSelection == selection)
+    }
+
+    @Test
     func resizeDropsFocusedTransformRowsAndPreservesTransformedPrefix() throws {
         var session = try selecting()
         _ = session.handle(.transform(.katakana))

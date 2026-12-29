@@ -43,6 +43,72 @@ struct InputSessionTests {
         #expect(session.markedText.isEmpty)
     }
 
+    @Test(arguments: [
+        ("kyouha", ScriptTransform.katakana, Key.left(shift: true), "キョウハ"),
+        ("kyouha", .katakana, .right(shift: true), "キョウハ"),
+        ("Claude", .halfWidthAlphanumeric, .left(shift: true), "Claude"),
+    ])
+    func unconvertedTransformSelectionCannotResize(input: String, transform: ScriptTransform, key: Key, expected: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        _ = session.handle(.transform(transform))
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let range = session.focusedSegmentRange
+        let result = session.handle(key)
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == expected)
+        #expect(session.candidateSelection == selection)
+        #expect(session.candidateSelection?.candidates.count == 5)
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.candidateGeneration == generation)
+        #expect(session.focusedSegmentRange == range)
+    }
+
+    @Test
+    func transformsKeepTypedKeysAfterAlphabetRestoresSymbolWidth() {
+        var session = InputSession()
+        type("(Claude", into: &session)
+        for (transform, expected) in [
+            (ScriptTransform.halfWidthAlphanumeric, "(Claude"),
+            (.fullWidthAlphanumeric, "（Ｃｌａｕｄｅ"),
+            (.hiragana, "(Claude"),
+        ] {
+            let result = session.handle(.transform(transform))
+            #expect(result.handled)
+            #expect(result.effect == nil)
+            #expect(session.markedText == expected)
+        }
+    }
+
+    @Test
+    func alphanumericTransformKeepsTypedSymbolAfterDeletingUppercase() {
+        var session = InputSession()
+        type("(C", into: &session)
+        _ = session.handle(.backspace)
+        #expect(session.markedText == "（")
+        let result = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(session.markedText == "(")
+    }
+
+    @Test(arguments: [("tchi", "っち"), ("kany", "かんy")])
+    func alphanumericTransformKeepsTypedSokuonAndFlushedN(input: String, reading: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        let result = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(session.markedText == input)
+        _ = session.handle(.transform(.hiragana))
+        #expect(session.markedText == reading)
+    }
+
     @Test(arguments: [Key.escape, .backspace])
     func transformedReadingRestoresTypedKeys(key: Key) {
         var session = InputSession()

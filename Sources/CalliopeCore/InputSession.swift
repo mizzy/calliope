@@ -170,6 +170,7 @@ private struct SegmentSelection: Equatable {
     }
 
     func resize(by offset: Int) -> (segmentation: Segmentation, focusedLength: Int)? {
+        guard candidateSelection.candidates.count > candidateSelection.transformRowCount else { return nil }
         let focusedLength = segments[focusedIndex].reading.unicodeScalars.count + offset
         var boundaries: [Int] = []
         var start = 0
