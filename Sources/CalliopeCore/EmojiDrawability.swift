@@ -1,7 +1,11 @@
 import CoreText
 import Foundation
 
-/// 文字列ごとの描画可否を再利用し、キャッシュの読み書きをロックで守る。
+/// そのMacで絵文字が1つの絵文字として描けるかを、実際に組んで調べる。
+/// 描けるのは、予備のフォント（LastResort）も字形0も使われず、幅を持つ字形がちょうど1つのとき。
+/// 重ねて描く絵文字（幅0の字形と幅を持つ字形）は描ける、2つ並んで出る組み合わせは描けない、とする。
+/// 対応していない地域の旗（タグの並び）は黒い旗1つになるので、描けると判定してしまう。
+/// 文字列ごとの結果を再利用し、キャッシュの読み書きをロックで守る。
 public final class EmojiDrawability {
     private let font = CTFontCreateUIFontForLanguage(.system, 15, nil)
     private let lock = NSLock()
