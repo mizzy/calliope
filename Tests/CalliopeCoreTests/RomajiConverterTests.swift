@@ -3,6 +3,61 @@ import Testing
 
 struct RomajiConverterTests {
     @Test(arguments: [
+        ("kyouha", "きょうは"), ("kka", "っか"),
+        ("kanji", "かんじ"), ("kannji", "かんじ"),
+        ("shi", "し"), ("si", "し"), ("n", "ん"), ("nn", "ん"), ("n'", "ん"), ("kan", "かん"),
+        ("!", "！"), ("Claude", "Claude"), ("(Claude)", "(Claude)"),
+        ("q1é🙂", "q1é🙂"),
+    ])
+    func flushPreservesTypedKeys(input: String, expected: String) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        let reading = converter.flush()
+        #expect(reading.text == expected)
+        #expect(reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count) == input)
+        #expect(converter.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("kyou", 0..<1, "ki"), ("kyou", 1..<2, "lyo"),
+        ("kyou", 0..<2, "kyo"), ("kyou", 1..<3, "lyou"),
+        ("kyou", 2..<3, "u"), ("kyou", 0..<0, ""),
+        ("sha", 0..<1, "si"), ("ja", 0..<1, "ji"),
+    ])
+    func typedScalarRangesSplitOnlyIntersectingChunks(input: String, range: Range<Int>, expected: String) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        #expect(converter.flush().typed(inScalarRange: range) == expected)
+    }
+
+    @Test(arguments: [(0..<2, "a\u{301}"), (2..<3, "🙂"), (0..<3, "original")])
+    func typedScalarRangesUseScalarsAndPreserveUnmappedCharacters(range: Range<Int>, expected: String) {
+        let reading = TypedReading(chunks: [.init(text: "a\u{301}🙂", typed: "original")])
+        #expect(reading.typed(inScalarRange: range) == expected)
+    }
+
+    @Test(arguments: [("kyo", "き", "ki"), ("sha", "し", "si"), ("ja", "じ", "ji")])
+    func backspaceSplitsChunkAndUsesShortestRomaji(input: String, expected: String, typed: String) {
+        var converter = RomajiConverter()
+        input.forEach { converter.append($0) }
+        converter.backspace()
+        let reading = converter.flush()
+        #expect(reading.text == expected)
+        #expect(reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count) == typed)
+    }
+
+    @Test
+    func resumedTrailingRomajiPreservesTypedKeys() {
+        var converter = RomajiConverter()
+        "chokp".forEach { converter.append($0) }
+        converter.backspace()
+        converter.append("u")
+        let reading = converter.flush()
+        #expect(reading.text == "ちょく")
+        #expect(reading.typed(inScalarRange: 0..<3) == "choku")
+    }
+
+    @Test(arguments: [
         ("aiueo", "あいうえお"),
         ("kakikukeko", "かきくけこ"),
         ("sashisuseso", "さしすせそ"),
@@ -128,7 +183,7 @@ struct RomajiConverterTests {
         #expect(converter.markedText == expected)
         converter.append(symbol)
         #expect(converter.markedText == expected + expected)
-        #expect(converter.flush() == expected + expected)
+        #expect(converter.flush().text == expected + expected)
         #expect(!RomajiTable.prefixes.contains(String(symbol)))
     }
 
@@ -263,7 +318,7 @@ struct RomajiConverterTests {
         }
         continuation.forEach { converter.append($0) }
         #expect(converter.markedText == expected)
-        #expect(converter.flush() == expected)
+        #expect(converter.flush().text == expected)
         #expect(converter.markedText.isEmpty)
     }
 
@@ -298,11 +353,11 @@ struct RomajiConverterTests {
         ("kaék", "a", "kaéか"),
     ])
     func restoredTrailingRomajiResumesComposition(reading: String, continuation: String, expected: String) {
-        var converter = RomajiConverter(composed: reading)
+        var converter = RomajiConverter(composed: literalReading(reading))
         #expect(converter.markedText == reading)
         continuation.forEach { converter.append($0) }
         #expect(converter.markedText == expected)
-        #expect(converter.flush() == expected)
+        #expect(converter.flush().text == expected)
         #expect(converter.markedText.isEmpty)
     }
 
@@ -310,13 +365,13 @@ struct RomajiConverterTests {
     func flush(input: String, expected: String) {
         var converter = RomajiConverter()
         input.forEach { converter.append($0) }
-        #expect(converter.flush() == expected)
+        #expect(converter.flush().text == expected)
         #expect(converter.markedText.isEmpty)
     }
 
     @Test(arguments: [("かん", "かんあ", "かん", "か"), ("ky", "きゃ", "き", "")])
     func restoredReadingRemainsEditable(reading: String, appended: String, deleted: String, deletedTwice: String) {
-        var converter = RomajiConverter(composed: reading)
+        var converter = RomajiConverter(composed: literalReading(reading))
         #expect(converter.markedText == reading)
         converter.append("a")
         #expect(converter.markedText == appended)
@@ -324,8 +379,12 @@ struct RomajiConverterTests {
         #expect(converter.markedText == deleted)
         converter.backspace()
         #expect(converter.markedText == deletedTwice)
-        #expect(converter.flush() == deletedTwice)
+        #expect(converter.flush().text == deletedTwice)
         #expect(converter.markedText.isEmpty)
+    }
+
+    private func literalReading(_ text: String) -> TypedReading {
+        TypedReading(chunks: text.map { .init(text: String($0), typed: String($0)) })
     }
 
     private func convert(_ input: String) -> String {

@@ -3,6 +3,97 @@ import Testing
 
 struct InputSessionTests {
     @Test
+    func functionKeysTransformAndCommitComposition() {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        for (keyCode, expected) in [(UInt16(98), "キョウハ"), (109, "kyouha"), (109, "KYOUHA"), (97, "きょうは")] {
+            let result = session.handle(Key(keyCode: keyCode, characters: nil, charactersIgnoringModifiers: nil,
+                                            shift: false, control: false, commandOrOption: false))
+            #expect(result.handled)
+            #expect(result.effect == nil)
+            #expect(result.update.commit == nil)
+            #expect(session.stateKind == "selecting")
+            #expect(session.markedText == expected)
+        }
+        #expect(session.handle(.enter).update.commit == "きょうは")
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("kyouha", ScriptTransform.hiragana, "きょうは"),
+        ("kyouha", .katakana, "キョウハ"), ("kyouha", .halfWidthKatakana, "ｷｮｳﾊ"),
+        ("kyouha", .fullWidthAlphanumeric, "ｋｙｏｕｈａ"), ("kyouha", .halfWidthAlphanumeric, "kyouha"),
+        ("Claude", .halfWidthAlphanumeric, "Claude"), ("q", .halfWidthAlphanumeric, "q"),
+        ("n", .halfWidthAlphanumeric, "n"),
+    ])
+    func transformStartsSelectionAndCommitsDisplay(input: String, transform: ScriptTransform, expected: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        let result = session.handle(.transform(transform))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == expected)
+        #expect(session.handle(.enter).update.commit == expected)
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [Key.escape, .backspace])
+    func transformedReadingRestoresTypedKeys(key: Key) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        let cancelled = session.handle(key)
+        #expect(cancelled.handled)
+        #expect(cancelled.effect == nil)
+        #expect(cancelled.update.commit == nil)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == "きょうは")
+        _ = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(session.markedText == "kyouha")
+    }
+
+    @Test
+    func idleTransformPassesThrough() {
+        var session = InputSession()
+        let result = session.handle(.transform(.katakana))
+        #expect(!result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test
+    func alphabetTransformIncludesFullWidthSpace() {
+        var session = InputSession()
+        type("Claude", into: &session)
+        _ = session.handle(.space(shift: false))
+        type("Code", into: &session)
+        let result = session.handle(.transform(.fullWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == "Ｃｌａｕｄｅ　Ｃｏｄｅ")
+        #expect(session.handle(.enter).update.commit == "Ｃｌａｕｄｅ　Ｃｏｄｅ")
+    }
+
+    @Test(arguments: [Key.space(shift: false), .down, .up])
+    func transformedSelectionKeepsCandidateNavigation(key: Key) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        #expect(session.candidateSelection?.candidates == ["キョウハ", "きょうは"])
+        _ = session.handle(key)
+        #expect(session.markedText == "きょうは")
+        #expect(session.handle(.enter).update.commit == "きょうは")
+    }
+
+    @Test
     func enterCommitsFullWidthSymbolWithoutConversion() {
         var session = InputSession()
         let typed = session.handle(.character("?"))
@@ -260,7 +351,8 @@ struct InputSessionTests {
         (51, "\u{7F}", false), (53, "\u{1B}", false), (123, nil, false),
     ])
     func commandLikeModifiersCommitAndPassThrough(keyCode: UInt16, characters: String?, shift: Bool) {
-        let key = Key(keyCode: keyCode, characters: characters, shift: shift, commandLike: true)
+        let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
+                      shift: shift, control: false, commandOrOption: true)
         var session = InputSession()
         type("kan", into: &session)
         let result = session.handle(key)

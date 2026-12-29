@@ -4,6 +4,68 @@ import Testing
 
 struct SegmentSessionTests {
     @Test
+    func transformChangesOnlyFocusedSegmentAndReusesExistingCandidate() throws {
+        var session = try selecting(input: "kyouha", segments: [
+            ConversionSegment(reading: "きょう", candidates: ["今日", "きょう"]),
+            ConversionSegment(reading: "は", candidates: ["葉", "ハ"]),
+        ])
+        _ = session.handle(.right(shift: false))
+        let result = session.handle(.transform(.katakana))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(session.markedText == "今日ハ")
+        #expect(session.candidateSelection?.candidates == ["葉", "ハ", "は"])
+        #expect(session.candidateSelection?.index == 1)
+        #expect(session.focusedSegmentRange == NSRange(location: 2, length: 1))
+        _ = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(session.markedText == "今日ha")
+        #expect(session.candidateSelection?.candidates == ["葉", "ハ", "は", "ha"])
+        #expect(session.focusedSegmentRange == NSRange(location: 2, length: 2))
+        _ = session.handle(.left(shift: false))
+        #expect(session.candidateSelection?.index == 0)
+        #expect(session.handle(.enter).update.commit == "今日ha")
+    }
+
+    @Test
+    func transformUsesReverseRomajiWhenSegmentSplitsChunk() throws {
+        var session = try selecting(input: "kyou", segments: [
+            ConversionSegment(reading: "き", candidates: ["木"]),
+            ConversionSegment(reading: "ょう", candidates: ["ょう"]),
+        ])
+        _ = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(session.markedText == "kiょう")
+        _ = session.handle(.right(shift: false))
+        _ = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(session.markedText == "kilyou")
+        #expect(session.focusedSegmentRange == NSRange(location: 2, length: 4))
+    }
+
+    @Test(arguments: [false, true])
+    func transformWhileWaitingDoesNotChangeRequestOrSelection(isResizing: Bool) throws {
+        var session: InputSession
+        let id: Int
+        if isResizing {
+            (session, id) = try resizing()
+        } else {
+            session = InputSession()
+            type("kyouha", into: &session)
+            id = try request(session.handle(.space(shift: false))).id
+        }
+        let before = session.markedText
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let range = session.focusedSegmentRange
+        expectNoChange(session.handle(.transform(.katakana)))
+        #expect(session.stateKind == (isResizing ? "resizing" : "converting"))
+        #expect(session.markedText == before)
+        #expect(session.candidateSelection == selection)
+        #expect(session.candidateGeneration == generation)
+        #expect(session.focusedSegmentRange == range)
+        #expect(session.receiveConversion(id: id, result: .failure(.timeout)) != nil)
+    }
+
+    @Test
     func firstConversionFocusesFirstSegmentAndNormalizesEachCandidateList() throws {
         var session = InputSession()
         type("kanaiesora", into: &session)

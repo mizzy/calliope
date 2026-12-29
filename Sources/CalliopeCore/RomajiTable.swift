@@ -62,6 +62,13 @@ enum RomajiTable {
         return (value, key)
     })
 
+    // 短いキーを優先し、同じ長さなら辞書順で選ぶ。
+    static let romaji: [String: String] = kana.sorted {
+        $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count < $1.key.count
+    }.reduce(into: [:]) { result, entry in
+        if result[entry.value] == nil { result[entry.value] = entry.key }
+    }
+
     static let prefixes = Set(kana.keys.flatMap { entry in
         (1..<entry.count).map { String(entry.prefix($0)) }
     })

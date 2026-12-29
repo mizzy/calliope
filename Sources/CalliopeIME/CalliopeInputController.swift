@@ -14,8 +14,10 @@ class CalliopeInputController: IMKInputController {
         let key = Key(
             keyCode: event.keyCode,
             characters: event.characters,
+            charactersIgnoringModifiers: event.charactersIgnoringModifiers,
             shift: event.modifierFlags.contains(.shift),
-            commandLike: !event.modifierFlags.intersection([.command, .control, .option]).isEmpty
+            control: event.modifierFlags.contains(.control),
+            commandOrOption: !event.modifierFlags.intersection([.command, .option]).isEmpty
         )
         let kind = keyKind(key)
         let stateBefore = session.stateKind
@@ -119,6 +121,7 @@ class CalliopeInputController: IMKInputController {
         case .down: return "down"
         case .left(let shift): return shift ? "shift_left" : "left"
         case .right(let shift): return shift ? "shift_right" : "right"
+        case .transform: return "transform"
         case .other: return "other"
         }
     }
