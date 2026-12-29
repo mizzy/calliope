@@ -46,7 +46,10 @@ final class CandidatePanel: NSPanel {
         }
     }
 
-    func show(candidates: [String], selectedIndex: Int, generation: UUID, near rect: NSRect, clientWindowLevel: Int) {
+    func show(
+        candidates: [String], selectedIndex: Int, transformRowCount: Int, jisKeyboard: Bool,
+        generation: UUID, near rect: NSRect, clientWindowLevel: Int
+    ) {
         let screens = NSScreen.screens
         guard owner != nil, candidates.indices.contains(selectedIndex),
               let screenIndex = candidatePanelScreenIndex(lineRect: rect, screenFrames: screens.map(\.frame)) else {
@@ -55,7 +58,10 @@ final class CandidatePanel: NSPanel {
         }
         let screen = screens[screenIndex]
         if !isVisible { list.clearMouseFeedback() }
-        var size = list.update(candidates: candidates, selectedIndex: selectedIndex, generation: generation)
+        var size = list.update(
+            candidates: candidates, selectedIndex: selectedIndex, transformRowCount: transformRowCount,
+            jisKeyboard: jisKeyboard, generation: generation
+        )
         size.width = min(size.width, screen.visibleFrame.width)
         let origin = candidatePanelOrigin(lineRect: rect, panelSize: size, visibleFrame: screen.visibleFrame)
         let appliedLevel = max(NSWindow.Level.popUpMenu.rawValue, clientWindowLevel + 1)
@@ -97,6 +103,10 @@ private final class CandidateListView: NSView {
     private let inset: CGFloat = 6
     private let textInset: CGFloat = 12
     private var candidates: [String] = []
+    private var guides: [(keys: String, name: String)] = []
+    private var keyWidth: CGFloat = 0
+    private var nameWidth: CGFloat = 0
+    private var guideWidth: CGFloat { guides.isEmpty ? 0 : keyWidth + nameWidth + 2 * textInset }
     private var selectedIndex = 0
     private var hoveredIndex: Int?
     private var generation: UUID?
@@ -108,14 +118,19 @@ private final class CandidateListView: NSView {
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func update(candidates: [String], selectedIndex: Int, generation: UUID) -> NSSize {
+    func update(
+        candidates: [String], selectedIndex: Int, transformRowCount: Int, jisKeyboard: Bool, generation: UUID
+    ) -> NSSize {
         if self.generation != generation { clearMouseFeedback() }
         self.generation = generation
         self.candidates = candidates
         self.selectedIndex = selectedIndex
+        guides = ScriptTransform.allCases.prefix(transformRowCount).map { $0.guide(jisKeyboard: jisKeyboard) }
+        keyWidth = ceil(guides.map { ($0.keys as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
+        nameWidth = ceil(guides.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         needsDisplay = true
         let width = candidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        return NSSize(width: min(max(160, ceil(width + 2 * textInset)), 480),
+        return NSSize(width: min(max(160, ceil(width + guideWidth + 2 * textInset)), 480 + guideWidth),
                       height: CGFloat(candidates.count) * rowHeight + 2 * inset)
     }
 
@@ -136,8 +151,20 @@ private final class CandidateListView: NSView {
                 highlight.fill()
             }
             let height = (candidate as NSString).size(withAttributes: [.font: font]).height
-            let textRect = NSRect(x: textInset, y: row.minY + (rowHeight - height) / 2,
-                                  width: max(0, bounds.width - 2 * textInset), height: height)
+            let textRect = NSRect(x: textInset + guideWidth, y: row.minY + (rowHeight - height) / 2,
+                                  width: max(0, bounds.width - guideWidth - 2 * textInset), height: height)
+            if guides.indices.contains(index) {
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: font, .paragraphStyle: paragraph,
+                    .foregroundColor: selected ? NSColor.alternateSelectedControlTextColor : NSColor.secondaryLabelColor,
+                ]
+                (guides[index].keys as NSString).draw(in: NSRect(
+                    x: textInset, y: textRect.minY, width: keyWidth, height: height
+                ), withAttributes: attributes)
+                (guides[index].name as NSString).draw(in: NSRect(
+                    x: textInset + keyWidth + textInset, y: textRect.minY, width: nameWidth, height: height
+                ), withAttributes: attributes)
+            }
             (candidate as NSString).draw(in: textRect, withAttributes: [
                 .font: font, .paragraphStyle: paragraph,
                 .foregroundColor: selected ? NSColor.alternateSelectedControlTextColor : NSColor.labelColor,

@@ -10,10 +10,25 @@ public enum Key: Equatable, Sendable {
     case up
     case left(shift: Bool)
     case right(shift: Bool)
+    case transform(ScriptTransform)
     case other
 
-    public init(keyCode: UInt16, characters: String?, shift: Bool, commandLike: Bool) {
-        guard !commandLike else { self = .other; return }
+    public init(
+        keyCode: UInt16, characters: String?, charactersIgnoringModifiers: String?,
+        shift: Bool, control: Bool, commandOrOption: Bool
+    ) {
+        guard !commandOrOption else { self = .other; return }
+        if control {
+            switch charactersIgnoringModifiers?.lowercased() {
+            case "j": self = .transform(.hiragana)
+            case "k": self = .transform(.katakana)
+            case "l": self = .transform(.fullWidthAlphanumeric)
+            case ";": self = .transform(.halfWidthKatakana)
+            case ":", "'": self = .transform(.halfWidthAlphanumeric)
+            default: self = .other
+            }
+            return
+        }
         switch keyCode {
         case 49: self = .space(shift: shift)
         case 36, 76: self = .enter
@@ -23,6 +38,11 @@ public enum Key: Equatable, Sendable {
         case 126: self = .up
         case 123: self = .left(shift: shift)
         case 124: self = .right(shift: shift)
+        case 97: self = .transform(.hiragana)
+        case 98: self = .transform(.katakana)
+        case 100: self = .transform(.halfWidthKatakana)
+        case 101: self = .transform(.fullWidthAlphanumeric)
+        case 109: self = .transform(.halfWidthAlphanumeric)
         default:
             guard let characters, characters.count == 1,
                   let character = characters.first, let ascii = character.asciiValue,
@@ -48,8 +68,9 @@ public struct KeyResult: Sendable {
 }
 
 public struct CandidateSelection: Equatable, Sendable {
-    public let candidates: [String]
+    public private(set) var candidates: [String]
     public private(set) var index = 0
+    public private(set) var transformRowCount = 0
     public var selectedCandidate: String { candidates[index] }
 
     fileprivate init?(reading: String, candidates: [String]) {
@@ -57,6 +78,11 @@ public struct CandidateSelection: Equatable, Sendable {
         let candidates = candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
         guard !candidates.isEmpty else { return nil }
         self.candidates = candidates.contains(reading) ? candidates : candidates + [reading]
+    }
+
+    fileprivate init(reading: String, typed: String, transform: ScriptTransform) {
+        candidates = []
+        self.transform(transform, reading: reading, typed: typed)
     }
 
     fileprivate mutating func move(by offset: Int) {
@@ -68,6 +94,18 @@ public struct CandidateSelection: Equatable, Sendable {
         self.index = index
         return true
     }
+
+    fileprivate mutating func transform(_ transform: ScriptTransform, reading: String, typed: String) {
+        let transforms = ScriptTransform.allCases
+        let targetIndex = transforms.firstIndex(of: transform)!
+        if transformRowCount == 0 {
+            candidates.insert(contentsOf: transforms.map { $0.apply(reading: reading, typed: typed) }, at: 0)
+            transformRowCount = transforms.count
+        } else if index == targetIndex {
+            candidates[targetIndex] = transform.apply(reading: reading, typed: typed, current: candidates[targetIndex])
+        }
+        index = targetIndex
+    }
 }
 
 /// 空でない文節列、元の読み、範囲内の注目位置を一緒に保持する。
@@ -77,13 +115,13 @@ private struct SegmentSelection: Equatable {
         var selection: CandidateSelection
     }
 
-    let reading: String
+    let reading: TypedReading
     private var segments: [Segment]
     private var focusedIndex = 0
 
-    init?(reading: String, segments: [ConversionSegment]) {
+    init?(reading: TypedReading, segments: [ConversionSegment]) {
         guard !segments.isEmpty,
-              segments.map(\.reading).joined().unicodeScalars.elementsEqual(reading.unicodeScalars) else { return nil }
+              segments.map(\.reading).joined().unicodeScalars.elementsEqual(reading.text.unicodeScalars) else { return nil }
         var normalized: [Segment] = []
         for segment in segments {
             guard !segment.reading.isEmpty,
@@ -92,6 +130,14 @@ private struct SegmentSelection: Equatable {
         }
         self.reading = reading
         self.segments = normalized
+    }
+
+    init(reading: TypedReading, transform: ScriptTransform) {
+        self.reading = reading
+        segments = [Segment(reading: reading.text, selection: CandidateSelection(
+            reading: reading.text, typed: reading.typed,
+            transform: transform
+        ))]
     }
 
     var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
@@ -116,7 +162,15 @@ private struct SegmentSelection: Equatable {
         segments[focusedIndex].selection.select(at: index)
     }
 
+    mutating func transform(_ transform: ScriptTransform) {
+        let segment = segments[focusedIndex]
+        let start = segments[..<focusedIndex].reduce(0) { $0 + $1.reading.unicodeScalars.count }
+        let typed = reading.typed(inScalarRange: start..<(start + segment.reading.unicodeScalars.count))
+        segments[focusedIndex].selection.transform(transform, reading: segment.reading, typed: typed)
+    }
+
     func resize(by offset: Int) -> (segmentation: Segmentation, focusedLength: Int)? {
+        guard candidateSelection.candidates.count > candidateSelection.transformRowCount else { return nil }
         let focusedLength = segments[focusedIndex].reading.unicodeScalars.count + offset
         var boundaries: [Int] = []
         var start = 0
@@ -125,8 +179,8 @@ private struct SegmentSelection: Equatable {
             boundaries.append(start)
         }
         let end = start + focusedLength
-        guard focusedLength >= 1, end <= reading.unicodeScalars.count else { return nil }
-        if end < reading.unicodeScalars.count {
+        guard focusedLength >= 1, end <= reading.text.unicodeScalars.count else { return nil }
+        if end < reading.text.unicodeScalars.count {
             boundaries.append(end)
             return (.resegmentTail(boundaries), focusedLength)
         }
@@ -152,7 +206,7 @@ public struct InputSession {
     public static let fullWidthSpace = "\u{3000}"
     private enum State {
         case composing(RomajiConverter)
-        case converting(reading: String, requestID: Int)
+        case converting(reading: TypedReading, requestID: Int)
         case selecting(SegmentSelection)
         case resizing(previous: SegmentSelection, requestID: Int, focusedLength: Int)
     }
@@ -181,7 +235,7 @@ public struct InputSession {
     public var markedText: String {
         switch state {
         case .composing(let converter): return converter.markedText
-        case .converting(let reading, _): return reading
+        case .converting(let reading, _): return reading.text
         case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }
@@ -224,13 +278,22 @@ public struct InputSession {
                 let reading = converter.flush()
                 nextRequestID += 1
                 state = .converting(reading: reading, requestID: nextRequestID)
-                effect = .requestConversion(id: nextRequestID, reading: reading, segmentation: .automatic)
+                effect = .requestConversion(id: nextRequestID, reading: reading.text, segmentation: .automatic)
+            }
+        case (.composing(var converter), .transform(let transform)):
+            if before.isEmpty {
+                handled = false
+            } else {
+                state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
             }
         case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
-             (.converting, .left), (.converting, .right),
+             (.converting, .left), (.converting, .right), (.converting, .transform),
              (.resizing, .space(shift: false)), (.resizing, .up), (.resizing, .down),
-             (.resizing, .left), (.resizing, .right):
+             (.resizing, .left), (.resizing, .right), (.resizing, .transform):
             break
+        case (.selecting(var selection), .transform(let transform)):
+            selection.transform(transform)
+            state = .selecting(selection)
         case (.selecting(var selection), .space(shift: false)),
              (.selecting(var selection), .down):
             selection.moveCandidate(by: 1)
@@ -251,7 +314,7 @@ public struct InputSession {
                     previous: selection, requestID: nextRequestID, focusedLength: resized.focusedLength
                 )
                 effect = .requestConversion(
-                    id: nextRequestID, reading: selection.reading, segmentation: resized.segmentation
+                    id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation
                 )
             }
         case (_, .space(shift: true)):
@@ -328,9 +391,9 @@ public struct InputSession {
         defer { state = .composing(RomajiConverter()) }
         switch state {
         case .composing(var converter):
-            let text = converter.flush()
+            let text = converter.flush().text
             return text.isEmpty ? nil : text
-        case .converting(let reading, _): return reading
+        case .converting(let reading, _): return reading.text
         case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }

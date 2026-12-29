@@ -3,6 +3,224 @@ import Testing
 
 struct InputSessionTests {
     @Test
+    func functionKeysTransformAndCommitComposition() {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        for (keyCode, expected) in [(UInt16(98), "キョウハ"), (109, "kyouha"), (109, "KYOUHA"), (97, "きょうは")] {
+            let result = session.handle(Key(keyCode: keyCode, characters: nil, charactersIgnoringModifiers: nil,
+                                            shift: false, control: false, commandOrOption: false))
+            #expect(result.handled)
+            #expect(result.effect == nil)
+            #expect(result.update.commit == nil)
+            #expect(session.stateKind == "selecting")
+            #expect(session.markedText == expected)
+        }
+        #expect(session.handle(.enter).update.commit == "きょうは")
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("kyouha", ScriptTransform.hiragana, "きょうは"),
+        ("kyouha", .katakana, "キョウハ"), ("kyouha", .halfWidthKatakana, "ｷｮｳﾊ"),
+        ("kyouha", .fullWidthAlphanumeric, "ｋｙｏｕｈａ"), ("kyouha", .halfWidthAlphanumeric, "kyouha"),
+        ("Claude", .halfWidthAlphanumeric, "Claude"), ("q", .halfWidthAlphanumeric, "q"),
+        ("n", .halfWidthAlphanumeric, "n"),
+    ])
+    func transformStartsSelectionAndCommitsDisplay(input: String, transform: ScriptTransform, expected: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        let result = session.handle(.transform(transform))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(result.update.refreshMarkedText)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == expected)
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.candidateSelection?.candidates.count == 5)
+        #expect(session.candidateSelection?.index == ScriptTransform.allCases.firstIndex(of: transform))
+        #expect(session.handle(.enter).update.commit == expected)
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("kyouha", ScriptTransform.katakana, Key.left(shift: true), "キョウハ"),
+        ("kyouha", .katakana, .right(shift: true), "キョウハ"),
+        ("Claude", .halfWidthAlphanumeric, .left(shift: true), "Claude"),
+    ])
+    func unconvertedTransformSelectionCannotResize(input: String, transform: ScriptTransform, key: Key, expected: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        _ = session.handle(.transform(transform))
+        let selection = session.candidateSelection
+        let generation = session.candidateGeneration
+        let range = session.focusedSegmentRange
+        let result = session.handle(key)
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == expected)
+        #expect(session.candidateSelection == selection)
+        #expect(session.candidateSelection?.candidates.count == 5)
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.candidateGeneration == generation)
+        #expect(session.focusedSegmentRange == range)
+    }
+
+    @Test
+    func transformsKeepTypedKeysAfterAlphabetRestoresSymbolWidth() {
+        var session = InputSession()
+        type("(Claude", into: &session)
+        for (transform, expected) in [
+            (ScriptTransform.halfWidthAlphanumeric, "(Claude"),
+            (.fullWidthAlphanumeric, "（Ｃｌａｕｄｅ"),
+            (.hiragana, "(Claude"),
+        ] {
+            let result = session.handle(.transform(transform))
+            #expect(result.handled)
+            #expect(result.effect == nil)
+            #expect(session.markedText == expected)
+        }
+    }
+
+    @Test
+    func alphanumericTransformKeepsTypedSymbolAfterDeletingUppercase() {
+        var session = InputSession()
+        type("(C", into: &session)
+        _ = session.handle(.backspace)
+        #expect(session.markedText == "（")
+        let result = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(session.markedText == "(")
+    }
+
+    @Test(arguments: [("tchi", "っち"), ("kany", "かんy")])
+    func alphanumericTransformKeepsTypedSokuonAndFlushedN(input: String, reading: String) {
+        var session = InputSession()
+        type(input, into: &session)
+        let result = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(session.markedText == input)
+        _ = session.handle(.transform(.hiragana))
+        #expect(session.markedText == reading)
+    }
+
+    @Test(arguments: [Key.escape, .backspace])
+    func transformedReadingRestoresTypedKeys(key: Key) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        let cancelled = session.handle(key)
+        #expect(cancelled.handled)
+        #expect(cancelled.effect == nil)
+        #expect(cancelled.update.commit == nil)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == "きょうは")
+        #expect(session.candidateSelection == nil)
+        _ = session.handle(.transform(.halfWidthAlphanumeric))
+        #expect(session.markedText == "kyouha")
+        #expect(session.candidateSelection?.transformRowCount == 5)
+    }
+
+    @Test
+    func idleTransformPassesThrough() {
+        var session = InputSession()
+        let result = session.handle(.transform(.katakana))
+        #expect(!result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText.isEmpty)
+    }
+
+    @Test
+    func alphabetTransformIncludesFullWidthSpace() {
+        var session = InputSession()
+        type("Claude", into: &session)
+        _ = session.handle(.space(shift: false))
+        type("Code", into: &session)
+        let result = session.handle(.transform(.fullWidthAlphanumeric))
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(session.stateKind == "selecting")
+        #expect(session.markedText == "Ｃｌａｕｄｅ　Ｃｏｄｅ")
+        #expect(session.handle(.enter).update.commit == "Ｃｌａｕｄｅ　Ｃｏｄｅ")
+    }
+
+    @Test(arguments: [Key.space(shift: false), .down])
+    func transformedSelectionKeepsCandidateNavigation(key: Key) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        #expect(session.candidateSelection?.candidates == ["きょうは", "キョウハ", "ｷｮｳﾊ", "ｋｙｏｕｈａ", "kyouha"])
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.candidateSelection?.index == 1)
+        _ = session.handle(key)
+        #expect(session.candidateSelection?.index == 2)
+        #expect(session.markedText == "ｷｮｳﾊ")
+        _ = session.handle(.up)
+        #expect(session.candidateSelection?.index == 1)
+        #expect(session.markedText == "キョウハ")
+        for _ in 0..<5 { _ = session.handle(.space(shift: false)) }
+        #expect(session.candidateSelection?.index == 1)
+        #expect(session.markedText == "キョウハ")
+        #expect(session.handle(.enter).update.commit == "キョウハ")
+    }
+
+    @Test(arguments: [
+        (ScriptTransform.halfWidthAlphanumeric, 4, ["kyouha", "KYOUHA", "Kyouha", "kyouha", "KYOUHA"]),
+        (.fullWidthAlphanumeric, 3, ["ｋｙｏｕｈａ", "ＫＹＯＵＨＡ", "Ｋｙｏｕｈａ", "ｋｙｏｕｈａ", "ＫＹＯＵＨＡ"]),
+    ])
+    func alphanumericCyclesOnlyWhenItsRowIsAlreadySelected(transform: ScriptTransform, index: Int, expected: [String]) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        for candidate in expected {
+            _ = session.handle(.transform(transform))
+            #expect(session.candidateSelection?.index == index)
+            #expect(session.candidateSelection?.candidates.count == 5)
+            #expect(session.markedText == candidate)
+        }
+        let candidates = session.candidateSelection?.candidates
+        _ = session.handle(.transform(.katakana))
+        #expect(session.candidateSelection?.index == 1)
+        #expect(session.markedText == "キョウハ")
+        _ = session.handle(.transform(transform))
+        #expect(session.candidateSelection?.index == index)
+        #expect(session.candidateSelection?.candidates == candidates)
+        #expect(session.markedText == expected.last)
+    }
+
+    @Test
+    func transformKeepsFiveRowsWithDuplicateText() {
+        var session = InputSession()
+        type("123", into: &session)
+        _ = session.handle(.transform(.katakana))
+        #expect(session.candidateSelection?.candidates == ["123", "123", "123", "１２３", "123"])
+        #expect(session.candidateSelection?.transformRowCount == 5)
+        #expect(session.candidateSelection?.index == 1)
+    }
+
+    @Test(arguments: [(0, "きょうは"), (1, "キョウハ"), (2, "ｷｮｳﾊ"), (3, "ｋｙｏｕｈａ"), (4, "kyouha")])
+    func mouseSelectsTransformRow(index: Int, expected: String) {
+        var session = InputSession()
+        type("kyouha", into: &session)
+        _ = session.handle(.transform(.katakana))
+        let update = session.selectCandidate(at: index, generation: session.candidateGeneration)
+        #expect(update != nil)
+        #expect(update?.commit == nil)
+        #expect(session.candidateSelection?.index == index)
+        #expect(session.markedText == expected)
+        #expect(session.handle(.enter).update.commit == expected)
+    }
+
+    @Test
     func enterCommitsFullWidthSymbolWithoutConversion() {
         var session = InputSession()
         let typed = session.handle(.character("?"))
@@ -260,7 +478,8 @@ struct InputSessionTests {
         (51, "\u{7F}", false), (53, "\u{1B}", false), (123, nil, false),
     ])
     func commandLikeModifiersCommitAndPassThrough(keyCode: UInt16, characters: String?, shift: Bool) {
-        let key = Key(keyCode: keyCode, characters: characters, shift: shift, commandLike: true)
+        let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
+                      shift: shift, control: false, commandOrOption: true)
         var session = InputSession()
         type("kan", into: &session)
         let result = session.handle(key)

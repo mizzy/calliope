@@ -1,26 +1,26 @@
 struct RomajiConverter {
-    private var composed = ""
+    private var composed: [TypedReading.Chunk] = []
     private var pending = ""
     private static let consonants = Set("bcdfghjklmnpqrstvwxyz")
     private static let sokuonCluster = "tch"
 
-    var markedText: String { composed + pending }
-    var keepsAlphabet: Bool { composed.contains { $0.isASCII && $0.isUppercase } }
+    var markedText: String { composed.map(\.text).joined() + pending }
+    var keepsAlphabet: Bool { composed.contains { $0.text.contains { $0.isASCII && $0.isUppercase } } }
 
-    init(composed: String = "") {
-        self.composed = composed
+    init(composed: TypedReading = TypedReading()) {
+        self.composed = composed.chunks
     }
 
     mutating func append(_ character: Character) {
         if keepsAlphabet {
-            composed.append(character)
+            composed.append(.init(text: String(character), typed: String(character)))
             return
         }
         // 見えている末尾の英小文字を`pending`とつなぎ、1文字ずつ変換し直す。
         let trailingRomaji = composed.reversed()
-            .prefix { $0.isASCII && $0.isLowercase }
+            .prefix { $0.text.allSatisfy { $0.isASCII && $0.isLowercase } }
             .reversed()
-        let input = String(trailingRomaji) + pending + String(character)
+        let input = trailingRomaji.map(\.text).joined() + pending + String(character)
         composed.removeLast(trailingRomaji.count)
         pending = ""
         for inputCharacter in input {
@@ -32,7 +32,7 @@ struct RomajiConverter {
         pending.append(character)
         while let first = pending.first {
             if let kana = RomajiTable.kana[pending] {
-                composed += kana
+                composed.append(.init(text: kana, typed: pending))
                 pending = ""
                 return
             }
@@ -40,17 +40,17 @@ struct RomajiConverter {
                 || (pending != Self.sokuonCluster && Self.sokuonCluster.hasPrefix(pending)) { return }
 
             let next = pending.dropFirst().first
-            // A rejected n-prefix resolves to ん before retrying its suffix.
+            // 弾かれたnを「ん」にしてから、残りを変換し直す。
             if first == "n" {
-                composed += "ん"
+                composed.append(.init(text: "ん", typed: "n"))
             } else if (next == first && Self.consonants.contains(first))
                 || pending == Self.sokuonCluster {
-                composed += "っ"
+                composed.append(.init(text: "っ", typed: String(first)))
             } else {
                 if first.isASCII && first.isUppercase {
                     convertTrailingSymbols(using: RomajiTable.halfwidthSymbols)
                 }
-                composed.append(first)
+                composed.append(.init(text: String(first), typed: String(first)))
             }
             pending.removeFirst()
         }
@@ -61,7 +61,8 @@ struct RomajiConverter {
         if !pending.isEmpty {
             pending.removeLast()
         } else if !composed.isEmpty {
-            composed.removeLast()
+            let last = composed.removeLast()
+            composed += TypedReading.split(String(last.text.dropLast()))
         }
         if keptAlphabet && !keepsAlphabet {
             convertTrailingSymbols(using: RomajiTable.kana)
@@ -69,16 +70,22 @@ struct RomajiConverter {
     }
 
     private mutating func convertTrailingSymbols(using table: [String: String]) {
-        let symbols = composed.reversed()
-            .prefix { ($0.isPunctuation || $0.isSymbol) && table[String($0)] != nil }
-            .reversed()
-        composed.removeLast(symbols.count)
-        composed += symbols.compactMap { table[String($0)] }.joined()
+        for index in composed.indices.reversed() {
+            let chunk = composed[index]
+            guard chunk.text.allSatisfy({ $0.isPunctuation || $0.isSymbol }),
+                  let converted = table[chunk.text] else { break }
+            composed[index].text = converted
+        }
     }
 
-    mutating func flush() -> String {
-        let text = composed + (pending.hasPrefix("n") ? "ん" + String(pending.dropFirst()) : pending)
+    mutating func flush() -> TypedReading {
+        if pending.hasPrefix("n") {
+            composed.append(.init(text: "ん", typed: "n"))
+            pending.removeFirst()
+        }
+        composed += pending.map { .init(text: String($0), typed: String($0)) }
+        let reading = TypedReading(chunks: composed)
         self = Self()
-        return text
+        return reading
     }
 }

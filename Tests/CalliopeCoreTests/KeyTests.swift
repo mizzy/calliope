@@ -3,6 +3,37 @@ import Testing
 
 struct KeyTests {
     @Test(arguments: [
+        (UInt16(97), ScriptTransform.hiragana), (98, .katakana),
+        (100, .halfWidthKatakana), (101, .fullWidthAlphanumeric), (109, .halfWidthAlphanumeric),
+    ], [(false, false), (true, false), (false, true), (true, true)])
+    func mapsFunctionKeys(event: (UInt16, ScriptTransform), modifiers: (Bool, Bool)) {
+        let (control, commandOrOption) = modifiers
+        let key = Key(keyCode: event.0, characters: nil, charactersIgnoringModifiers: nil,
+                      shift: true, control: control, commandOrOption: commandOrOption)
+        #expect(key == (control || commandOrOption ? .other : .transform(event.1)))
+    }
+
+    @Test(arguments: [
+        ("j", Key.transform(.hiragana)), ("J", .transform(.hiragana)),
+        ("k", .transform(.katakana)), ("l", .transform(.fullWidthAlphanumeric)),
+        (";", .transform(.halfWidthKatakana)), (":", .transform(.halfWidthAlphanumeric)),
+        ("'", .transform(.halfWidthAlphanumeric)),
+        ("a", .other), (nil, .other),
+    ] as [(String?, Key)], [false, true])
+    func mapsControlShortcuts(event: (String?, Key), commandOrOption: Bool) {
+        let key = Key(keyCode: 0, characters: "\u{A}", charactersIgnoringModifiers: event.0,
+                      shift: event.0 == ":", control: true, commandOrOption: commandOrOption)
+        #expect(key == (commandOrOption ? .other : event.1))
+    }
+
+    @Test
+    func letterWithoutControlRemainsCharacter() {
+        let key = Key(keyCode: 38, characters: "J", charactersIgnoringModifiers: "j",
+                      shift: true, control: false, commandOrOption: false)
+        #expect(key == .character("J"))
+    }
+
+    @Test(arguments: [
         (UInt16(49), " " as String?, false, Key.space(shift: false)),
         (49, " ", true, .space(shift: true)),
         (36, "\r", false, .enter),
@@ -31,10 +62,12 @@ struct KeyTests {
         (0, "é", false, .other),
         (0, "e\u{301}", false, .other),
         (0, "🙂", false, .other),
-    ], [false, true])
-    func mapsEvents(event: (UInt16, String?, Bool, Key), commandLike: Bool) {
+    ], [(false, false), (true, false), (false, true), (true, true)])
+    func mapsEvents(event: (UInt16, String?, Bool, Key), modifiers: (Bool, Bool)) {
         let (keyCode, characters, shift, expected) = event
-        let key = Key(keyCode: keyCode, characters: characters, shift: shift, commandLike: commandLike)
-        #expect(key == (commandLike ? .other : expected))
+        let (control, commandOrOption) = modifiers
+        let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
+                      shift: shift, control: control, commandOrOption: commandOrOption)
+        #expect(key == (control || commandOrOption ? .other : expected))
     }
 }
