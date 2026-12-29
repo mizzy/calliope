@@ -1,4 +1,5 @@
 import Cocoa
+import Carbon
 import InputMethodKit
 import CalliopeCore
 import os
@@ -105,7 +106,9 @@ class CalliopeInputController: IMKInputController {
             }
         }
         candidateWindow.show(
-            candidates: selection.candidates, selectedIndex: selection.index, generation: session.candidateGeneration, near: rect,
+            candidates: selection.candidates, selectedIndex: selection.index, transformRowCount: selection.transformRowCount,
+            jisKeyboard: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardJIS,
+            generation: session.candidateGeneration, near: rect,
             clientWindowLevel: clientWindowLevel
         )
     }

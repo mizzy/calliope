@@ -4,27 +4,71 @@ import Testing
 
 struct SegmentSessionTests {
     @Test
-    func transformChangesOnlyFocusedSegmentAndReusesExistingCandidate() throws {
+    func transformPrependsFiveRowsOnlyToFocusedSegmentAndKeepsOriginalCandidates() throws {
         var session = try selecting(input: "kyouha", segments: [
             ConversionSegment(reading: "きょう", candidates: ["今日", "きょう"]),
             ConversionSegment(reading: "は", candidates: ["葉", "ハ"]),
         ])
+        _ = session.handle(.down)
+        let prefix = session.candidateSelection
+        #expect(prefix?.transformRowCount == 0)
         _ = session.handle(.right(shift: false))
+        let originalCandidates = try #require(session.candidateSelection?.candidates)
         let result = session.handle(.transform(.katakana))
         #expect(result.handled)
         #expect(result.effect == nil)
         #expect(result.update.commit == nil)
-        #expect(session.markedText == "今日ハ")
-        #expect(session.candidateSelection?.candidates == ["葉", "ハ", "は"])
+        #expect(session.markedText == "きょうハ")
+        #expect(session.candidateSelection?.candidates == ["は", "ハ", "ﾊ", "ｈａ", "ha"] + originalCandidates)
+        #expect(session.candidateSelection?.transformRowCount == 5)
         #expect(session.candidateSelection?.index == 1)
-        #expect(session.focusedSegmentRange == NSRange(location: 2, length: 1))
+        #expect(session.focusedSegmentRange == NSRange(location: 3, length: 1))
         _ = session.handle(.transform(.halfWidthAlphanumeric))
-        #expect(session.markedText == "今日ha")
-        #expect(session.candidateSelection?.candidates == ["葉", "ハ", "は", "ha"])
-        #expect(session.focusedSegmentRange == NSRange(location: 2, length: 2))
+        #expect(session.markedText == "きょうha")
+        #expect(session.candidateSelection?.index == 4)
+        #expect(session.focusedSegmentRange == NSRange(location: 3, length: 2))
+        _ = session.handle(.space(shift: false))
+        #expect(session.candidateSelection?.index == 5)
+        #expect(session.markedText == "きょう葉")
+        let update = session.selectCandidate(at: 2, generation: session.candidateGeneration)
+        #expect(update != nil)
+        #expect(update?.commit == nil)
+        #expect(session.markedText == "きょうﾊ")
         _ = session.handle(.left(shift: false))
+        #expect(session.candidateSelection == prefix)
+        #expect(session.candidateSelection?.transformRowCount == 0)
+        #expect(session.handle(.enter).update.commit == "きょうﾊ")
+    }
+
+    @Test(arguments: [ScriptTransform.halfWidthAlphanumeric, .fullWidthAlphanumeric])
+    func firstTransformUsesTypedCaseEvenWhenOriginalCandidateMatches(transform: ScriptTransform) throws {
+        let typed = transform == .halfWidthAlphanumeric ? "kyouha" : "ｋｙｏｕｈａ"
+        var session = try selecting(input: "kyouha", segments: [ConversionSegment(reading: "きょうは", candidates: [typed])])
+        let originalCandidates = try #require(session.candidateSelection?.candidates)
+        _ = session.handle(.transform(transform))
+        #expect(session.markedText == typed)
+        #expect(session.candidateSelection?.candidates.count == 5 + originalCandidates.count)
+        _ = session.selectCandidate(at: 5, generation: session.candidateGeneration)
+        _ = session.handle(.transform(transform))
+        #expect(session.markedText == typed)
+    }
+
+    @Test
+    func resizeDropsFocusedTransformRowsAndPreservesTransformedPrefix() throws {
+        var session = try selecting()
+        _ = session.handle(.transform(.katakana))
+        let prefix = session.candidateSelection
+        #expect(prefix?.transformRowCount == 5)
+        _ = session.handle(.right(shift: false))
+        _ = session.handle(.transform(.katakana))
+        let request = try request(session.handle(.right(shift: true)))
+        _ = session.receiveConversion(id: request.id, result: .success(resizedResult))
+        #expect(session.markedText == "カナ家そ羅")
+        #expect(session.candidateSelection?.candidates == ["家そ", "いえそ"])
+        #expect(session.candidateSelection?.transformRowCount == 0)
         #expect(session.candidateSelection?.index == 0)
-        #expect(session.handle(.enter).update.commit == "今日ha")
+        _ = session.handle(.left(shift: false))
+        #expect(session.candidateSelection == prefix)
     }
 
     @Test

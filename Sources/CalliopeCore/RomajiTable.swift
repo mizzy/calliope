@@ -62,9 +62,13 @@ enum RomajiTable {
         return (value, key)
     })
 
-    // 短いキーを優先し、同じ長さなら辞書順で選ぶ。
+    // 短いキーを優先し、同じ長さなら英字だけのキー、辞書順で選ぶ。
     static let romaji: [String: String] = kana.sorted {
-        $0.key.count == $1.key.count ? $0.key < $1.key : $0.key.count < $1.key.count
+        if $0.key.count != $1.key.count { return $0.key.count < $1.key.count }
+        let leftIsAlphabetic = $0.key.allSatisfy { $0.isASCII && $0.isLetter }
+        let rightIsAlphabetic = $1.key.allSatisfy { $0.isASCII && $0.isLetter }
+        if leftIsAlphabetic != rightIsAlphabetic { return leftIsAlphabetic }
+        return $0.key < $1.key
     }.reduce(into: [:]) { result, entry in
         if result[entry.value] == nil { result[entry.value] = entry.key }
     }

@@ -17,6 +17,7 @@ struct KeyTests {
         ("j", Key.transform(.hiragana)), ("J", .transform(.hiragana)),
         ("k", .transform(.katakana)), ("l", .transform(.fullWidthAlphanumeric)),
         (";", .transform(.halfWidthKatakana)), (":", .transform(.halfWidthAlphanumeric)),
+        ("'", .transform(.halfWidthAlphanumeric)),
         ("a", .other), (nil, .other),
     ] as [(String?, Key)], [false, true])
     func mapsControlShortcuts(event: (String?, Key), commandOrOption: Bool) {

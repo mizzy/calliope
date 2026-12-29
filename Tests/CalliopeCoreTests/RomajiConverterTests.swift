@@ -2,6 +2,12 @@ import Testing
 @testable import CalliopeCore
 
 struct RomajiConverterTests {
+    @Test
+    func reverseRomajiPrefersLettersForN() {
+        #expect(RomajiTable.romaji["ん"] == "nn")
+        #expect(TypedReading.split("ん") == [.init(text: "ん", typed: "nn")])
+    }
+
     @Test(arguments: [
         ("kyouha", "きょうは"), ("kka", "っか"),
         ("kanji", "かんじ"), ("kannji", "かんじ"),

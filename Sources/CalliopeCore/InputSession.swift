@@ -24,7 +24,7 @@ public enum Key: Equatable, Sendable {
             case "k": self = .transform(.katakana)
             case "l": self = .transform(.fullWidthAlphanumeric)
             case ";": self = .transform(.halfWidthKatakana)
-            case ":": self = .transform(.halfWidthAlphanumeric)
+            case ":", "'": self = .transform(.halfWidthAlphanumeric)
             default: self = .other
             }
             return
@@ -70,6 +70,7 @@ public struct KeyResult: Sendable {
 public struct CandidateSelection: Equatable, Sendable {
     public private(set) var candidates: [String]
     public private(set) var index = 0
+    public private(set) var transformRowCount = 0
     public var selectedCandidate: String { candidates[index] }
 
     fileprivate init?(reading: String, candidates: [String]) {
@@ -77,6 +78,11 @@ public struct CandidateSelection: Equatable, Sendable {
         let candidates = candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
         guard !candidates.isEmpty else { return nil }
         self.candidates = candidates.contains(reading) ? candidates : candidates + [reading]
+    }
+
+    fileprivate init(reading: String, typed: String, transform: ScriptTransform) {
+        candidates = []
+        self.transform(transform, reading: reading, typed: typed)
     }
 
     fileprivate mutating func move(by offset: Int) {
@@ -89,13 +95,16 @@ public struct CandidateSelection: Equatable, Sendable {
         return true
     }
 
-    fileprivate mutating func select(_ candidate: String) {
-        if let index = candidates.firstIndex(of: candidate) {
-            self.index = index
-        } else {
-            candidates.append(candidate)
-            index = candidates.count - 1
+    fileprivate mutating func transform(_ transform: ScriptTransform, reading: String, typed: String) {
+        let transforms = ScriptTransform.allCases
+        let targetIndex = transforms.firstIndex(of: transform)!
+        if transformRowCount == 0 {
+            candidates.insert(contentsOf: transforms.map { $0.apply(reading: reading, typed: typed) }, at: 0)
+            transformRowCount = transforms.count
+        } else if index == targetIndex, transform == .fullWidthAlphanumeric || transform == .halfWidthAlphanumeric {
+            candidates[targetIndex] = transform.apply(reading: reading, typed: typed, current: candidates[targetIndex])
         }
+        index = targetIndex
     }
 }
 
@@ -121,6 +130,14 @@ private struct SegmentSelection: Equatable {
         }
         self.reading = reading
         self.segments = normalized
+    }
+
+    init(reading: TypedReading, transform: ScriptTransform) {
+        self.reading = reading
+        segments = [Segment(reading: reading.text, selection: CandidateSelection(
+            reading: reading.text, typed: reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count),
+            transform: transform
+        ))]
     }
 
     var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
@@ -149,8 +166,7 @@ private struct SegmentSelection: Equatable {
         let segment = segments[focusedIndex]
         let start = segments[..<focusedIndex].reduce(0) { $0 + $1.reading.unicodeScalars.count }
         let typed = reading.typed(inScalarRange: start..<(start + segment.reading.unicodeScalars.count))
-        let candidate = transform.apply(reading: segment.reading, typed: typed, current: segment.selection.selectedCandidate)
-        segments[focusedIndex].selection.select(candidate)
+        segments[focusedIndex].selection.transform(transform, reading: segment.reading, typed: typed)
     }
 
     func resize(by offset: Int) -> (segmentation: Segmentation, focusedLength: Int)? {
@@ -267,17 +283,7 @@ public struct InputSession {
             if before.isEmpty {
                 handled = false
             } else {
-                let reading = converter.flush()
-                // 候補をまだ選んでいないので、英数は打ったままから始める。
-                let candidate = transform.apply(
-                    reading: reading.text, typed: reading.typed(inScalarRange: 0..<reading.text.unicodeScalars.count),
-                    current: ""
-                )
-                if let selection = SegmentSelection(reading: reading, segments: [
-                    ConversionSegment(reading: reading.text, candidates: [candidate]),
-                ]) {
-                    state = .selecting(selection)
-                }
+                state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
             }
         case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
              (.converting, .left), (.converting, .right), (.converting, .transform),
