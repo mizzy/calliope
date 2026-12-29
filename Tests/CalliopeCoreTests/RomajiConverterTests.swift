@@ -132,6 +132,22 @@ struct RomajiConverterTests {
         #expect(!RomajiTable.prefixes.contains(String(symbol)))
     }
 
+    @Test(arguments: RomajiTable.kana.keys.filter { key in
+        guard key.count == 1, let character = key.first, character.isASCII else { return false }
+        return character.isPunctuation || character.isSymbol
+    }.sorted())
+    func asciiSymbolsRestoreFullwidthAfterBackspace(symbol: String) {
+        let character = symbol.first!
+        let fullwidth = RomajiTable.kana[symbol]!
+        var converter = RomajiConverter()
+        converter.append(character)
+        converter.append("C")
+        let expected = RomajiTable.symbolsKeptFullwidth.contains(character) ? fullwidth : symbol
+        #expect(converter.markedText == expected + "C")
+        converter.backspace()
+        #expect(converter.markedText == fullwidth)
+    }
+
     @Test(arguments: [
         ("0123456789", "0123456789"), ("ABCXYZ", "ABCXYZ"),
         ("Ka2!", "Ka2!"), ("q", "q"), ("k1a", "k1あ"),
@@ -140,9 +156,13 @@ struct RomajiConverterTests {
         ("(Claude)", "(Claude)"), ("[Calliope]", "[Calliope]"),
         ("\"Hello\"", "\"Hello\""), ("@Claude", "@Claude"), ("~/Library", "~/Library"),
         ("kyouha(Claude)", "きょうは(Claude)"),
+        ("[kyou]Claude", "「きょう」Claude"), ("(warai)(Claude)", "（わらい）(Claude)"),
+        ("\"kyou\"C", "＂きょう\"C"),
         ("desu.Claude", "です。Claude"), ("ko-hi-C", "こーひーC"),
         ("sugoi!C", "すごい！C"), ("desu.(Claude)", "です。(Claude)"),
         ("(.C", "（。C"), ("(,C", "（、C"), ("(?C", "（？C"),
+        ("()C", "（）C"), ("(]C", "（」C"),
+        ("(}C", "（｝C"), ("(>C", "（＞C"),
         ("(1C", "（1C"), ("(aC", "（あC"), ("(kC", "（kC"),
     ])
     func passthrough(input: String, expected: String) {
@@ -220,6 +240,7 @@ struct RomajiConverterTests {
         ("Ca", "Ca", ["C", ""], "ka", "か"),
         ("aB", "あB", ["あ"], "ka", "あか"),
         ("(C", "(C", ["（"], "ka", "（か"),
+        ("(C", "(C", ["（"], "C", "(C"),
         ("[(C", "[(C", ["「（"], "ka", "「（か"),
         ("k1p", "k1p", ["k1"], "a", "k1あ"),
         ("kyp", "kyp", ["ky"], "o", "きょ"),
@@ -247,6 +268,10 @@ struct RomajiConverterTests {
     }
 
     @Test(arguments: [
+        ("(C)", ["(C", "（"]),
+        (".(C", ["。（"]),
+        ("1(C", ["1（"]),
+        ("(C(D", ["(C("]),
         ("chokp", ["ちょk", "ちょ", "ち", ""]),
         ("kyp", ["ky", "k", ""]),
         ("kkp", ["っk", "っ", ""]),
