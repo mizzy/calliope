@@ -79,6 +79,10 @@ fn real_dictionary_emoji_order_and_limit() {
         assert_eq!(result.candidates, expected);
         assert_eq!(result.segments.len(), 1);
         let candidates = &result.segments[0].candidates;
+        if reading == "かお" {
+            // READMEの「10個まで」を固定するため、通常候補10件と絵文字10個の合計を検証する。
+            assert_eq!(candidates.len(), 20);
+        }
         assert_eq!(&candidates[..DEFAULT_LIMIT], expected);
         let emoji = dictionary
             .emoji(reading)
@@ -90,6 +94,29 @@ fn real_dictionary_emoji_order_and_limit() {
             &ConversionRequest::new(reading, Segmentation::Automatic, 1).unwrap(),
         );
         assert_eq!(result.segments[0].candidates, [expected[0]]);
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_emoji_have_no_skin_tone_modifiers() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    for reading in ["て", "かお", "おんな", "おとこ"] {
+        let emojis = dictionary.emoji(reading).collect::<Vec<_>>();
+        assert!(
+            !emojis.is_empty(),
+            "読み「{reading}」の絵文字がありません。"
+        );
+        for emoji in emojis {
+            assert!(
+                !emoji
+                    .chars()
+                    .any(|c| ('\u{1f3fb}'..='\u{1f3ff}').contains(&c)),
+                "読み「{reading}」の絵文字「{emoji}」に肌の色の修飾が含まれています。"
+            );
+        }
     }
 }
 
