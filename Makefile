@@ -44,7 +44,7 @@ $(DICT): dict-src
 test: $(DICT)
 	cargo build --locked
 	CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" cargo test --locked -- --include-ignored
-	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
+	CALLIOPE_SERVER_PATH="$(CURDIR)/target/debug/calliope-server" CALLIOPE_DICTIONARY_PATH="$(CURDIR)/$(DICT)" CALLIOPE_EMOJI_DATA_PATH="$(CURDIR)/$(MOZC_SOURCE_DIR)/emoji_data.tsv" swift test -Xswiftc -plugin-path -Xswiftc "$(TESTING_PLUGINS)"
 
 bundle: build $(DICT)
 	rm -rf "$(APP)"

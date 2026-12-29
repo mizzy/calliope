@@ -1,7 +1,4 @@
-use calliope_convert::{
-    Conversion, ConversionRequest, MAX_EMOJI_PER_READING, MAX_READING_SCALARS, Segmentation,
-    convert,
-};
+use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert};
 use calliope_dict::Dictionary;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -74,7 +71,7 @@ fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: us
 }
 
 #[test]
-fn emoji_append_after_unchanged_candidates_in_every_segmentation_mode() {
+fn emoji_are_separate_from_unchanged_candidates_in_every_segmentation_mode() {
     let words = (0..12)
         .map(|index| format!("すし\t1\t1\t{index}\t寿司{index}\n"))
         .collect::<String>();
@@ -91,12 +88,15 @@ fn emoji_append_after_unchanged_candidates_in_every_segmentation_mode() {
             let actual = convert(&dict, &request);
             assert_eq!(actual.candidates, baseline.candidates);
             assert_eq!(actual.segments.len(), 1);
-            let mut expected = baseline.segments[0].candidates.clone();
+            let expected = &baseline.segments[0].candidates;
             if limit >= 2 {
                 assert!(expected.contains(&"すし".to_owned()));
-                expected.push("🍣".to_owned());
+                assert_eq!(actual.segments[0].emoji, ["🍣"]);
+            } else {
+                assert!(actual.segments[0].emoji.is_empty());
             }
-            assert_eq!(actual.segments[0].candidates, expected);
+            assert_eq!(&actual.segments[0].candidates, expected);
+            assert!(!actual.segments[0].candidates.contains(&"🍣".to_owned()));
             if limit <= 10 {
                 assert_eq!(baseline.segments[0].candidates.len(), limit);
             }
@@ -111,6 +111,12 @@ fn emoji_require_exact_segment_readings_and_follow_forced_boundaries() {
     let dict = dictionary_with_emoji(words, &[], "1F363\t🍣\tすし\t\t寿司\t\tE0.6\n");
     let automatic = run(&dict, "すしをたべた", None, 10);
     assert_eq!(automatic, run(&baseline_dict, "すしをたべた", None, 10));
+    assert!(
+        automatic
+            .segments
+            .iter()
+            .all(|segment| segment.emoji.is_empty())
+    );
     assert_eq!(
         automatic
             .segments
@@ -128,7 +134,7 @@ fn emoji_require_exact_segment_readings_and_follow_forced_boundaries() {
             assert_eq!(actual.segments[0].reading, "すし");
             for (segment, mut expected) in actual.segments.iter().zip(baseline.segments) {
                 if segment.reading == "すし" && limit >= 2 {
-                    expected.candidates.push("🍣".to_owned());
+                    expected.emoji.push("🍣".to_owned());
                 }
                 assert_eq!(segment, &expected);
             }
@@ -165,8 +171,15 @@ fn emoji_apply_to_each_segment_including_an_automatically_resegmented_tail() {
                 .collect::<Vec<_>>(),
             ["あ", "わらい", "すし"]
         );
-        assert_eq!(&result.segments[1].candidates[2..], ["😁", "😂"]);
-        assert_eq!(result.segments[2].candidates.last().unwrap(), "🍣");
+        assert!(result.segments[0].emoji.is_empty());
+        assert_eq!(result.segments[1].emoji, ["😁", "😂"]);
+        assert_eq!(result.segments[2].emoji, ["🍣"]);
+        assert!(result.segments.iter().all(|segment| {
+            segment
+                .candidates
+                .iter()
+                .all(|candidate| !candidate.contains(['😁', '😂', '🍣']))
+        }));
         assert!(
             result
                 .candidates
@@ -177,8 +190,8 @@ fn emoji_apply_to_each_segment_including_an_automatically_resegmented_tail() {
 }
 
 #[test]
-fn emoji_duplicates_do_not_consume_the_addition_limit() {
-    let emojis = (0..MAX_EMOJI_PER_READING + 3)
+fn emoji_preserve_all_rows_and_duplicates_with_candidates() {
+    let emojis = (0..200)
         .map(|index| char::from_u32(0x1f600 + index as u32).unwrap().to_string())
         .collect::<Vec<_>>();
     let source = emojis
@@ -191,9 +204,15 @@ fn emoji_duplicates_do_not_consume_the_addition_limit() {
     let dict = dictionary_with_emoji(&words, &[], &source);
     assert_eq!(dict.emoji("かお").count(), emojis.len() * 2);
     let actual = run(&dict, "かお", None, 10);
-    let mut expected = baseline.segments[0].candidates.clone();
-    expected.extend(emojis.into_iter().skip(1).take(MAX_EMOJI_PER_READING));
-    assert_eq!(actual.segments[0].candidates, expected);
+    let expected = emojis
+        .into_iter()
+        .flat_map(|emoji| [emoji.clone(), emoji])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        actual.segments[0].candidates,
+        baseline.segments[0].candidates
+    );
+    assert_eq!(actual.segments[0].emoji, expected);
     assert_eq!(actual.candidates, baseline.candidates);
 }
 
@@ -202,11 +221,13 @@ fn emoji_can_match_a_reading_without_any_lexical_entry() {
     let dict = dictionary_with_emoji("", &[], "1F363\t🍣\tすし\t\t寿司\t\tE0.6\n");
     let actual = run(&dict, "すし", None, 10);
     assert_eq!(actual.candidates, ["すし"]);
-    assert_eq!(actual.segments[0].candidates, ["すし", "🍣"]);
+    assert_eq!(actual.segments[0].candidates, ["すし"]);
+    assert_eq!(actual.segments[0].emoji, ["🍣"]);
     for reading in ["す", "し", "すしを"] {
         let actual = run(&dict, reading, None, 10);
         assert_eq!(actual.candidates, [reading]);
         assert_eq!(actual.segments[0].candidates, [reading]);
+        assert!(actual.segments[0].emoji.is_empty());
     }
 }
 

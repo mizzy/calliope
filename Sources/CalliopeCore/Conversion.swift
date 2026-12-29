@@ -37,19 +37,45 @@ public struct ConversionParams: Encodable, Sendable {
     }
 }
 
-public struct ConversionResult: Decodable, Sendable {
+public struct ConversionReply: Decodable, Sendable {
+    let segments: [Segment]
+    private static let maxEmojiPerSegment = 10
+
+    struct Segment: Decodable, Sendable {
+        let reading: String
+        let candidates: [String]
+        let emoji: [String]
+    }
+
+    public func result(isDrawableEmoji: (String) -> Bool) -> ConversionResult {
+        ConversionResult(segments: segments.map { segment in
+            var candidates = segment.candidates
+            var added = 0
+            for emoji in segment.emoji {
+                if added == Self.maxEmojiPerSegment { break }
+                if !candidates.contains(emoji) && isDrawableEmoji(emoji) {
+                    candidates.append(emoji)
+                    added += 1
+                }
+            }
+            return ConversionSegment(reading: segment.reading, candidates: candidates)
+        })
+    }
+}
+
+public struct ConversionResult: Sendable {
     public let segments: [ConversionSegment]
 
-    public init(segments: [ConversionSegment]) {
+    init(segments: [ConversionSegment]) {
         self.segments = segments
     }
 }
 
-public struct ConversionSegment: Decodable, Sendable {
+public struct ConversionSegment: Sendable {
     public let reading: String
     public let candidates: [String]
 
-    public init(reading: String, candidates: [String]) {
+    init(reading: String, candidates: [String]) {
         self.reading = reading
         self.candidates = candidates
     }

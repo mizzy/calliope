@@ -1,11 +1,9 @@
-use calliope_convert::{
-    ConversionRequest, DEFAULT_LIMIT, MAX_EMOJI_PER_READING, Segmentation, convert,
-};
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
 use calliope_dict::Dictionary;
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
-fn real_dictionary_sushi_appends_emoji_after_all_existing_candidates() {
+fn real_dictionary_sushi_returns_emoji_separately() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let dictionary = Dictionary::load(path).unwrap();
@@ -19,9 +17,8 @@ fn real_dictionary_sushi_appends_emoji_after_all_existing_candidates() {
     assert_eq!(result.candidates, expected);
     assert_eq!(result.segments.len(), 1);
     assert_eq!(result.segments[0].reading, "すし");
-    assert_eq!(result.segments[0].candidates.last().unwrap(), "🍣");
-    assert_eq!(&result.segments[0].candidates[..expected.len()], expected);
-    assert_eq!(result.segments[0].candidates.len(), expected.len() + 1);
+    assert_eq!(result.segments[0].candidates, expected);
+    assert_eq!(result.segments[0].emoji, ["🍣"]);
     for segmentation in [
         Segmentation::Automatic,
         Segmentation::Exact(&[]),
@@ -33,12 +30,13 @@ fn real_dictionary_sushi_appends_emoji_after_all_existing_candidates() {
         );
         assert_eq!(result.candidates, ["寿司"]);
         assert_eq!(result.segments[0].candidates, ["寿司"]);
+        assert!(result.segments[0].emoji.is_empty());
     }
 }
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
-fn real_dictionary_emoji_order_and_limit() {
+fn real_dictionary_emoji_preserve_all_rows_in_order() {
     let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
         .expect("CALLIOPE_DICTIONARY_PATHが未設定です。make testで実行してください。");
     let dictionary = Dictionary::load(path).unwrap();
@@ -78,22 +76,18 @@ fn real_dictionary_emoji_order_and_limit() {
         );
         assert_eq!(result.candidates, expected);
         assert_eq!(result.segments.len(), 1);
-        let candidates = &result.segments[0].candidates;
+        let segment = &result.segments[0];
         if reading == "かお" {
-            // READMEの「10個まで」を固定するため、通常候補10件と絵文字10個の合計を検証する。
-            assert_eq!(candidates.len(), 20);
+            assert_eq!(segment.emoji.len(), 200);
         }
-        assert_eq!(&candidates[..DEFAULT_LIMIT], expected);
-        let emoji = dictionary
-            .emoji(reading)
-            .take(MAX_EMOJI_PER_READING)
-            .collect::<Vec<_>>();
-        assert_eq!(&candidates[DEFAULT_LIMIT..], emoji);
+        assert_eq!(segment.candidates, expected);
+        assert_eq!(segment.emoji, dictionary.emoji(reading).collect::<Vec<_>>());
         let result = convert(
             &dictionary,
             &ConversionRequest::new(reading, Segmentation::Automatic, 1).unwrap(),
         );
         assert_eq!(result.segments[0].candidates, [expected[0]]);
+        assert!(result.segments[0].emoji.is_empty());
     }
 }
 
@@ -166,6 +160,7 @@ fn real_dictionary_emoji_require_exact_bunsetsu_readings() {
     for (segment, &(reading, candidates)) in automatic.segments.iter().zip(expected) {
         assert_eq!(segment.reading, reading);
         assert_eq!(segment.candidates, candidates);
+        assert!(segment.emoji.is_empty());
     }
     for segmentation in [Segmentation::Exact(&[2]), Segmentation::ResegmentTail(&[2])] {
         let result = convert(
@@ -174,12 +169,13 @@ fn real_dictionary_emoji_require_exact_bunsetsu_readings() {
         );
         assert_eq!(result.candidates, automatic.candidates);
         assert_eq!(result.segments[0].reading, "すし");
-        assert_eq!(result.segments[0].candidates.last().unwrap(), "🍣");
-        assert_eq!(result.segments[0].candidates.len(), DEFAULT_LIMIT + 1);
+        assert_eq!(result.segments[0].emoji, ["🍣"]);
+        assert!(!result.segments[0].candidates.contains(&"🍣".to_owned()));
+        assert_eq!(result.segments[0].candidates.len(), DEFAULT_LIMIT);
         assert!(
-            result.segments[1..]
-                .iter()
-                .all(|segment| segment.candidates.len() <= DEFAULT_LIMIT)
+            result.segments[1..].iter().all(
+                |segment| segment.emoji.is_empty() && segment.candidates.len() <= DEFAULT_LIMIT
+            )
         );
     }
 }
@@ -401,20 +397,7 @@ fn real_dictionary_examples_and_known_misses() {
         );
         for segment in result.segments {
             assert!(segment.candidates.contains(&segment.reading));
-            let emoji = dictionary.emoji(&segment.reading).collect::<Vec<_>>();
-            // 絵文字は通常候補とは別枠で読みごとの上限まで追加できる。
-            assert!(
-                segment.candidates.len() <= DEFAULT_LIMIT + emoji.len().min(MAX_EMOJI_PER_READING)
-            );
-            // 先頭から絵文字が現れるまでの通常候補はDEFAULT_LIMIT件以内に収める。
-            assert!(
-                segment
-                    .candidates
-                    .iter()
-                    .take_while(|candidate| !emoji.contains(&candidate.as_str()))
-                    .count()
-                    <= DEFAULT_LIMIT
-            );
+            assert!(segment.candidates.len() <= DEFAULT_LIMIT);
         }
     }
     assert!(misses.is_empty(), "期待と異なる例: {misses:#?}");
