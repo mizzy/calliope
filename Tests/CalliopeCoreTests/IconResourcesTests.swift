@@ -23,7 +23,7 @@ struct IconResourcesTests {
         let modePaletteIcon = try #require(japanese["tsInputModePaletteIconFileKey"] as? String)
         let resources = repositoryRoot.appendingPathComponent("Resources")
 
-        for fileName in [appIcon + ".icns", menuIcon, modeMenuIcon, modePaletteIcon] {
+        for fileName in [appIcon, menuIcon, modeMenuIcon, modePaletteIcon] {
             #expect(
                 FileManager.default.fileExists(atPath: resources.appendingPathComponent(fileName).path),
                 "\(fileName)がResourcesにありません。"

@@ -9,7 +9,7 @@
     <key>CFBundleDisplayName</key>
     <string>Calliope</string>
     <key>CFBundleIconFile</key>
-    <string>AppIcon</string>
+    <string>AppIcon.icns</string>
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundlePackageType</key>
@@ -62,8 +62,6 @@
                 <string>MenuIcon.pdf</string>
                 <key>tsInputModePaletteIconFileKey</key>
                 <string>MenuIcon.pdf</string>
-                <key>TISIconIsTemplate</key>
-                <true/>
                 <key>tsInputModeDefaultStateKey</key>
                 <true/>
                 <key>tsInputModeIsVisibleKey</key>
