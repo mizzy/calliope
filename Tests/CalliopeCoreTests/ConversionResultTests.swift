@@ -13,6 +13,17 @@ struct ConversionResultTests {
     }
 
     @Test
+    func decodesRawAndEscapedEmojiCandidatesAsSameString() throws {
+        // 生のUTF-8とサロゲートペアのエスケープを同じ絵文字として復号する。
+        let response = try JSONRPCCodec.decodeResponse(Data(
+            #"{"jsonrpc":"2.0","id":1,"result":{"segments":[{"reading":"すし","candidates":["🍣","\uD83C\uDF63"]}]}}"#.utf8
+        ))
+        let result = try JSONDecoder().decode(ConversionResult.self, from: response.result.get())
+        #expect(result.segments.count == 1)
+        #expect(result.segments[0].candidates == ["🍣", "🍣"])
+    }
+
+    @Test
     func decodesEmptyConversion() throws {
         let result = try JSONDecoder().decode(ConversionResult.self, from: Data(#"{"candidates":[],"segments":[]}"#.utf8))
         #expect(result.segments.isEmpty)

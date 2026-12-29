@@ -186,6 +186,7 @@ mod tests {
             NEXT_ID.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("emoji_data.tsv"), "").unwrap();
         for index in 0..10 {
             std::fs::write(path.join(format!("dictionary{index:02}.txt")), "").unwrap();
         }

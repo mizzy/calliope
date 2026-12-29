@@ -1,6 +1,9 @@
 //! 辞書と接続コストを使うかな漢字変換。
-//! 入力は最大200Unicodeスカラー値、候補数は1〜100件。
-//! 全文・文節とも候補数はlimit件まで。limitが2以上なら文節の読み自体も候補に含める。
+//! 入力は最大200Unicodeスカラー値、通常候補数は1〜100件。
+//! 全文・文節とも通常候補はlimit件まで。limitが2以上なら文節の読み自体も候補に含める。
+//! 文節には読みが完全一致する絵文字を通常候補の後ろに別枠で追加する。
+//! 絵文字は原本の行順でMAX_EMOJI_PER_READING件までとし、既存候補との重複を除く。
+//! limitが1なら追加せず、文節分割のラティス・N-bestと全文候補にも含めない。
 
 use calliope_dict::{Dictionary, PosClass};
 use std::cmp::Ordering;
@@ -10,6 +13,7 @@ use std::rc::Rc;
 
 pub const MAX_READING_SCALARS: usize = 200;
 pub const DEFAULT_LIMIT: usize = 10;
+pub const MAX_EMOJI_PER_READING: usize = 10;
 const MAX_LIMIT: usize = 100;
 /// 例文中の実語より十分高いコスト。すべての位置に1文字の未知語を置き、経路を保証する。
 pub const UNKNOWN_WORD_COST: i64 = 1_000_000;
@@ -382,6 +386,27 @@ fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
             && current == PosClass::SuruVerb)
 }
 
+fn append_emoji_candidates(
+    dictionary: &Dictionary,
+    reading: &str,
+    limit: usize,
+    candidates: &mut Vec<String>,
+) {
+    if limit == 1 {
+        return;
+    }
+    let mut added = 0;
+    for emoji in dictionary.emoji(reading) {
+        if added == MAX_EMOJI_PER_READING {
+            break;
+        }
+        if !candidates.iter().any(|candidate| candidate == emoji) {
+            candidates.push(emoji.to_owned());
+            added += 1;
+        }
+    }
+}
+
 pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conversion {
     if request.reading.is_empty() {
         return Conversion {
@@ -440,6 +465,7 @@ pub fn convert(dictionary: &Dictionary, request: &ConversionRequest<'_>) -> Conv
                 }
                 candidates.push(reading.to_owned());
             }
+            append_emoji_candidates(dictionary, reading, request.limit, &mut candidates);
             Segment {
                 reading: reading.to_owned(),
                 candidates,

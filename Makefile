@@ -19,6 +19,7 @@ dict-src:
 	@set -e; for file in $$(awk '{print $$2}' "$(CURDIR)/dict/SHA256SUMS"); do \
 		if [ ! -f "$(MOZC_SOURCE_DIR)/$$file" ]; then \
 			if [ "$$file" = LICENSE ]; then source=LICENSE; \
+			elif [ "$$file" = emoji_data.tsv ]; then source=src/data/emoji/$$file; \
 			else source=src/data/dictionary_oss/$$file; fi; \
 			curl --fail --location --silent --show-error --retry 3 \
 				"https://raw.githubusercontent.com/google/mozc/$(MOZC_COMMIT)/$$source" \
