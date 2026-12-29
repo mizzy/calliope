@@ -206,7 +206,13 @@ impl<'a> Lattice<'a> {
                     is_user: false,
                 });
             }
+            let mut previous_user_length = 0;
             for (len, entry) in user.common_prefixes(&request.reading[start..end]) {
+                // 同じ読みは費用も接続も同じなので、ファイルの先頭の表記だけを探索する。
+                if len == previous_user_length {
+                    continue;
+                }
+                previous_user_length = len;
                 lattice.push(Node {
                     start,
                     end: start + len,
@@ -345,58 +351,192 @@ impl<'a> Lattice<'a> {
         results
     }
 
-    fn user_paths(&self, normal: &[Path], limit: usize) -> Vec<Path> {
-        if limit == 1 || !self.nodes.iter().any(|node| node.is_user) {
-            return Vec::new();
-        }
-        let cutoff = normal.get(limit - 1).map(|path| path.cost);
-        let mut sequences = HashSet::new();
-        // ponytail: 登録語の形は上位100経路から集めるため、100を超える登録語は出ないことがある。
-        self.nbest(100)
-            .into_iter()
-            .filter(|path| cutoff.is_none_or(|cost| path.cost <= cost))
-            .filter(|path| {
-                let sequence: Vec<_> = path
-                    .nodes
-                    .iter()
-                    .map(|&index| &self.nodes[index])
-                    .filter(|node| node.is_user)
-                    .map(|node| node.surface)
-                    .collect();
-                !sequence.is_empty() && sequences.insert(sequence)
+    fn segment_path(&self, path: &Path, range: &[usize]) -> Path {
+        let nodes: Vec<_> = path
+            .nodes
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let node = &self.nodes[index];
+                node.start >= range[0] && node.end <= range[1]
             })
-            .collect()
+            .collect();
+        let mut surface = String::new();
+        let mut cost = 0;
+        let mut rid = 0;
+        for &index in &nodes {
+            let node = &self.nodes[index];
+            surface.push_str(node.surface);
+            cost += connection(self.dictionary, rid, node.lid) + node.cost;
+            rid = node.rid;
+        }
+        Path {
+            surface,
+            nodes,
+            cost: cost + connection(self.dictionary, rid, 0),
+        }
     }
 
-    fn candidates<'s>(
-        &self,
-        best_nodes: impl Iterator<Item = usize>,
-        surfaces: impl Iterator<Item = &'s str>,
-        limit: usize,
-    ) -> Vec<String> {
-        let mut best = String::new();
+    fn candidates(&self, best: &Path, paths: &[Path], limit: usize) -> Vec<Candidate> {
         let mut half_width = String::new();
-        for index in best_nodes {
+        for &index in &best.nodes {
             let node = &self.nodes[index];
             let reading = &self.reading[node.start..node.end];
-            best.push_str(node.surface);
             half_width.push_str(
                 symbol_forms(reading)
                     .filter(|&(_, full_width)| node.surface == full_width)
                     .map_or(node.surface, |(half_width, _)| half_width),
             );
         }
-        let mut candidates = vec![best];
+        let mut candidates = vec![Candidate {
+            surface: best.surface.clone(),
+            cost: best.cost,
+        }];
         // ponytail: 各候補は最良経路の全角・半角だけを先頭に置く。幅の混在は文節ごとの候補選択で行う。
-        if limit >= 2 && half_width != candidates[0] {
-            candidates.push(half_width);
+        if limit >= 2 && half_width != best.surface {
+            candidates.push(Candidate {
+                surface: half_width,
+                cost: best.cost,
+            });
         }
-        for surface in surfaces {
+        for path in paths {
             if candidates.len() == limit {
                 break;
             }
-            if !candidates.iter().any(|candidate| candidate == surface) {
-                candidates.push(surface.to_owned());
+            if !candidates
+                .iter()
+                .any(|candidate| candidate.surface == path.surface)
+            {
+                candidates.push(Candidate {
+                    surface: path.surface.clone(),
+                    cost: path.cost,
+                });
+            }
+        }
+        candidates
+    }
+
+    fn normal_segment_candidates(
+        &self,
+        best: &Path,
+        reading: &str,
+        limit: usize,
+    ) -> Vec<Candidate> {
+        // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
+        let segment_request = ConversionRequest::new(reading, Segmentation::Automatic, limit)
+            .expect("検証済みの読みの部分列");
+        let paths = Lattice::new(
+            self.dictionary,
+            &UserDictionary::default(),
+            &segment_request,
+        )
+        .nbest(limit);
+        let mut candidates = self.candidates(best, &paths, limit);
+        if limit >= 2
+            && !candidates
+                .iter()
+                .any(|candidate| candidate.surface == reading)
+        {
+            // 読みを末尾に入れるときも、置き換えた通常候補の費用を差し込みの境目に使う。
+            let cost = if candidates.len() == limit {
+                candidates.pop().expect("通常候補がある").cost
+            } else {
+                i64::MAX
+            };
+            candidates.push(Candidate {
+                surface: reading.to_owned(),
+                cost,
+            });
+        }
+        candidates
+    }
+
+    fn user_form(&self, path: &Path) -> Option<UserForm<'a>> {
+        let parts: Vec<_> = path
+            .nodes
+            .iter()
+            .map(|&index| {
+                let node = &self.nodes[index];
+                (
+                    node.surface,
+                    node.is_user.then_some(&self.reading[node.start..node.end]),
+                )
+            })
+            .collect();
+        parts
+            .iter()
+            .any(|(_, reading)| reading.is_some())
+            .then_some(UserForm {
+                parts,
+                cost: path.cost,
+            })
+    }
+
+    fn user_candidates(
+        &self,
+        user: &UserDictionary,
+        contextual: Option<UserForm<'a>>,
+    ) -> Vec<Candidate> {
+        // ponytail: 形の探索は上位16経路に限り、低順位の読みの組み合わせは省く。
+        // 登録表記は後で展開し、登録数で探索量を増やさない。
+        let paths = self.nbest(16);
+        let mut sequences = HashSet::new();
+        contextual
+            .into_iter()
+            .chain(paths.iter().filter_map(|path| self.user_form(path)))
+            .filter(|form| sequences.insert(form.sequence()))
+            .flat_map(|form| form.expand(user))
+            .collect()
+    }
+}
+
+struct Candidate {
+    surface: String,
+    cost: i64,
+}
+
+struct UserForm<'a> {
+    parts: Vec<(&'a str, Option<&'a str>)>,
+    cost: i64,
+}
+
+impl<'a> UserForm<'a> {
+    fn sequence(&self) -> Vec<&'a str> {
+        self.parts
+            .iter()
+            .filter_map(|&(_, reading)| reading)
+            .collect()
+    }
+
+    fn expand(&self, user: &UserDictionary) -> Vec<Candidate> {
+        let mut candidates = vec![Candidate {
+            surface: self.parts.iter().map(|&(surface, _)| surface).collect(),
+            cost: self.cost,
+        }];
+        for (index, &(surface, reading)) in self.parts.iter().enumerate() {
+            let Some(reading) = reading else {
+                continue;
+            };
+            for entry in user.lookup(reading) {
+                let replacement = entry.surface().as_str();
+                if replacement == surface {
+                    continue;
+                }
+                candidates.push(Candidate {
+                    surface: self
+                        .parts
+                        .iter()
+                        .enumerate()
+                        .map(|(position, &(surface, _))| {
+                            if position == index {
+                                replacement
+                            } else {
+                                surface
+                            }
+                        })
+                        .collect(),
+                    cost: self.cost,
+                });
             }
         }
         candidates
@@ -467,50 +607,55 @@ fn user_surfaces<'a>(user: &'a UserDictionary, reading: &str) -> Vec<&'a str> {
 }
 
 fn select_candidates(
-    reading: &str,
-    candidates: Vec<String>,
+    normal: Vec<Candidate>,
+    best: String,
     user_surfaces: &[&str],
-    user_paths: &HashSet<String>,
+    mut user_candidates: Vec<Candidate>,
     limit: usize,
     keep_first: bool,
 ) -> Vec<String> {
-    let mut preferred = Vec::new();
+    let mut candidates = Vec::new();
+    let mut seen = HashSet::new();
     if keep_first {
-        preferred.push(candidates[0].clone());
+        seen.insert(best.clone());
+        candidates.push(best);
     }
     for &surface in user_surfaces {
-        if !preferred.iter().any(|candidate| candidate == surface) {
-            preferred.push(surface.to_owned());
+        if seen.insert(surface.to_owned()) {
+            candidates.push(surface.to_owned());
         }
     }
     if limit == 1 {
-        return preferred.into_iter().chain(candidates).take(1).collect();
+        candidates.truncate(1);
+        return candidates;
     }
-    let mut normal_count = 0;
-    let mut normal: Vec<_> = candidates
-        .into_iter()
-        .filter(|surface| !user_surfaces.contains(&surface.as_str()))
-        .filter(|surface| {
-            if user_paths.contains(surface) {
-                return true;
+    let cutoff = normal.get(limit - 1).map(|candidate| candidate.cost);
+    let normal_surfaces: HashSet<_> = normal.iter().map(|candidate| &candidate.surface).collect();
+    user_candidates.retain(|candidate| {
+        !normal_surfaces.contains(&candidate.surface)
+            && cutoff.is_none_or(|cost| candidate.cost <= cost)
+    });
+    user_candidates.sort_by_key(|candidate| candidate.cost);
+    // ponytail:登録した読みだけを長く並べると同じ読みの置き換えで数万件になるため、1つの文節の形は1000件までにする。
+    user_candidates.truncate(1000);
+    let mut forms = user_candidates.into_iter().peekable();
+    for candidate in normal {
+        while forms.peek().is_some_and(|form| form.cost < candidate.cost) {
+            let form = forms.next().expect("登録語の形がある");
+            if seen.insert(form.surface.clone()) {
+                candidates.push(form.surface);
             }
-            normal_count += 1;
-            normal_count <= limit
-        })
-        .collect();
-    if !user_surfaces.contains(&reading) && !normal.iter().any(|surface| surface == reading) {
-        if normal_count >= limit {
-            let last = normal
-                .iter()
-                .rposition(|surface| !user_paths.contains(surface))
-                .expect("通常候補がある");
-            normal.remove(last);
         }
-        normal.push(reading.to_owned());
+        if seen.insert(candidate.surface.clone()) {
+            candidates.push(candidate.surface);
+        }
     }
-    normal.retain(|surface| !preferred.contains(surface));
-    preferred.extend(normal);
-    preferred
+    for form in forms {
+        if seen.insert(form.surface.clone()) {
+            candidates.push(form.surface);
+        }
+    }
+    candidates
 }
 
 pub fn convert(
@@ -526,6 +671,7 @@ pub fn convert(
     }
     let lattice = Lattice::new(dictionary, user, request);
     let empty_user = UserDictionary::default();
+    let has_user_nodes = lattice.nodes.iter().any(|node| node.is_user);
     let whole_user_reading =
         request.forced_cuts.len() == 2 && user.lookup(request.reading).next().is_some();
     let paths = lattice.nbest(request.limit);
@@ -551,58 +697,75 @@ pub fn convert(
         }
         cuts.push(request.reading.len());
     }
-    let segments: Vec<Segment> = cuts
-        .windows(2)
-        .map(|range| {
-            let reading = &request.reading[range[0]..range[1]];
-            let user_surfaces = user_surfaces(user, reading);
-            // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
-            let segment_request =
-                ConversionRequest::new(reading, Segmentation::Automatic, request.limit)
-                    .expect("検証済みの読みの部分列");
-            let mut segment_paths =
-                Lattice::new(dictionary, &empty_user, &segment_request).nbest(request.limit);
-            let user_paths = Lattice::new(dictionary, user, &segment_request)
-                .user_paths(&segment_paths, request.limit);
-            let user_path_surfaces = user_paths.iter().map(|path| path.surface.clone()).collect();
-            let segment_limit = request.limit + user_surfaces.len() + user_paths.len();
-            segment_paths.extend(user_paths);
-            segment_paths.sort_by_key(|path| path.cost);
-            let candidates = lattice.candidates(
-                best.nodes.iter().copied().filter(|&index| {
-                    let node = &lattice.nodes[index];
-                    node.start >= range[0] && node.end <= range[1]
-                }),
-                segment_paths.iter().map(|path| path.surface.as_str()),
-                segment_limit,
-            );
-            let candidates = select_candidates(
-                reading,
-                candidates,
-                &user_surfaces,
-                &user_path_surfaces,
-                request.limit,
-                cuts.len() > 2,
-            );
-            Segment {
-                reading: reading.to_owned(),
-                candidates,
-                emoji: if request.limit == 1 {
-                    Vec::new()
+    let normal_context = has_user_nodes.then(|| {
+        let context_request = ConversionRequest {
+            reading: request.reading,
+            char_offsets: request.char_offsets.clone(),
+            forced_cuts: cuts.clone(),
+            automatic_tail_start: None,
+            limit: 1,
+        };
+        let context = Lattice::new(dictionary, &empty_user, &context_request);
+        let best = context.nbest(1).remove(0);
+        (context, best)
+    });
+    let (normal_lattice, normal_best) = normal_context
+        .as_ref()
+        .map_or((&lattice, best), |(context, best)| (context, best));
+    let segments: Vec<Segment> =
+        cuts.windows(2)
+            .map(|range| {
+                let reading = &request.reading[range[0]..range[1]];
+                let normal_path = normal_lattice.segment_path(normal_best, range);
+                let normal =
+                    normal_lattice.normal_segment_candidates(&normal_path, reading, request.limit);
+                let candidates = if has_user_nodes {
+                    let contextual = lattice.segment_path(best, range);
+                    let forms = if request.limit > 1
+                        && lattice.nodes.iter().any(|node| {
+                            node.is_user && node.start >= range[0] && node.end <= range[1]
+                        }) {
+                        let segment_request =
+                            ConversionRequest::new(reading, Segmentation::Automatic, request.limit)
+                                .expect("検証済みの読みの部分列");
+                        Lattice::new(dictionary, user, &segment_request)
+                            .user_candidates(user, lattice.user_form(&contextual))
+                    } else {
+                        Vec::new()
+                    };
+                    select_candidates(
+                        normal,
+                        contextual.surface,
+                        &user_surfaces(user, reading),
+                        forms,
+                        request.limit,
+                        !whole_user_reading,
+                    )
                 } else {
-                    dictionary.emoji(reading).map(str::to_owned).collect()
-                },
-            }
-        })
-        .collect();
+                    normal
+                        .into_iter()
+                        .map(|candidate| candidate.surface)
+                        .collect()
+                };
+                Segment {
+                    reading: reading.to_owned(),
+                    candidates,
+                    emoji: if request.limit == 1 {
+                        Vec::new()
+                    } else {
+                        dictionary.emoji(reading).map(str::to_owned).collect()
+                    },
+                }
+            })
+            .collect();
     let candidates = if whole_user_reading {
         segments[0].candidates.clone()
     } else {
-        lattice.candidates(
-            best.nodes.iter().copied(),
-            paths.iter().map(|path| path.surface.as_str()),
-            request.limit,
-        )
+        lattice
+            .candidates(best, &paths, request.limit)
+            .into_iter()
+            .map(|candidate| candidate.surface)
+            .collect()
     };
     Conversion {
         candidates,

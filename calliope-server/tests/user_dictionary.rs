@@ -185,7 +185,6 @@ fn reloads_renamed_file_with_unchanged_size_and_modification_time() {
 }
 
 #[test]
-#[cfg(unix)]
 fn reloads_retargeted_symlink_with_unchanged_size_and_modification_time() {
     let directory = TestDirectory::new();
     let path = directory.0.join("user-dictionary.tsv");
@@ -266,7 +265,6 @@ fn invalid_utf8_lines_do_not_discard_other_registered_words() {
 }
 
 #[test]
-#[cfg(unix)]
 fn symlink_follows_changes_and_absence_of_its_target() {
     let directory = TestDirectory::new();
     let path = directory.0.join("user-dictionary.tsv");

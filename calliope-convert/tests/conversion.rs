@@ -991,14 +991,7 @@ fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits
         ] {
             for (limit, expected) in [
                 (1, vec!["亜"]),
-                (
-                    2,
-                    if text.contains("あ\t亜\n") {
-                        vec!["亜", "甲", "乙", "阿", "あ"]
-                    } else {
-                        vec!["亜", "甲", "乙", "あ"]
-                    },
-                ),
+                (2, vec!["亜", "甲", "乙", "あ"]),
                 (3, vec!["亜", "甲", "乙", "阿", "あ"]),
                 (4, vec!["亜", "甲", "乙", "阿", "あ"]),
             ] {

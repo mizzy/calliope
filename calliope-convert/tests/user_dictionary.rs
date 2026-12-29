@@ -6,6 +6,310 @@ use calliope_dict::Dictionary;
 use calliope_dict::user_dict::{UserDictionary, UserEntry};
 use common::{assertions::assert_whole_path, real_dictionary};
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
+
+fn assert_system_candidates_preserved(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    reading: &str,
+    result: &Conversion,
+    limit: usize,
+) {
+    let mut offset = 0;
+    let boundaries: Vec<_> = result
+        .segments
+        .iter()
+        .take(result.segments.len() - 1)
+        .map(|segment| {
+            offset += segment.reading.chars().count();
+            offset
+        })
+        .collect();
+    let baseline = run(
+        dictionary,
+        &UserDictionary::default(),
+        reading,
+        Segmentation::Exact(&boundaries),
+        limit,
+    );
+    assert_eq!(baseline.segments.len(), result.segments.len());
+    for (before, after) in baseline.segments.iter().zip(&result.segments) {
+        assert_eq!(before.reading, after.reading);
+        for surface in &before.candidates {
+            assert!(
+                after.candidates.contains(surface),
+                "{reading}の{}: {surface}が消えた: {:?}",
+                after.reading,
+                after.candidates
+            );
+        }
+        let preferred: HashSet<_> = std::iter::once(after.candidates[0].as_str())
+            .chain(
+                user.lookup(&after.reading)
+                    .map(|entry| entry.surface().as_str()),
+            )
+            .collect();
+        let expected: Vec<_> = before
+            .candidates
+            .iter()
+            .filter(|surface| !preferred.contains(surface.as_str()))
+            .collect();
+        let actual: Vec<_> = after
+            .candidates
+            .iter()
+            .filter(|surface| expected.contains(surface))
+            .collect();
+        assert_eq!(actual, expected, "{reading}の{}", after.reading);
+        assert_eq!(
+            after.candidates.iter().collect::<HashSet<_>>().len(),
+            after.candidates.len(),
+            "{reading}の{}: {:?}",
+            after.reading,
+            after.candidates
+        );
+    }
+    assert_eq!(
+        result.candidates.iter().collect::<HashSet<_>>().len(),
+        result.candidates.len()
+    );
+    assert_whole_path(result);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_words_preserve_symbol_and_contextual_system_candidates() {
+    let dictionary = real_dictionary();
+    for (word, surface, reading, segmentation, segment_reading, preserved) in [
+        (
+            "さとう",
+            "佐東",
+            "さとう！",
+            Segmentation::Exact(&[]),
+            "さとう！",
+            "砂糖!",
+        ),
+        (
+            "きょう",
+            "橋",
+            "いくたべるへこきょう）",
+            Automatic,
+            "こきょう",
+            "こ鏡",
+        ),
+        (
+            "あした",
+            "葦田",
+            "しこへあしたしこーひー",
+            Automatic,
+            "あしたし",
+            "明日誌",
+        ),
+    ] {
+        let user = words(&[(word, surface)]);
+        let result = run(&dictionary, &user, reading, segmentation, DEFAULT_LIMIT);
+        let segment = result
+            .segments
+            .iter()
+            .find(|part| part.reading == segment_reading)
+            .unwrap();
+        assert!(
+            segment.candidates.contains(&preserved.to_owned()),
+            "{reading}: {:?}",
+            segment.candidates
+        );
+        let registered: Vec<_> = segment
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.contains(surface))
+            .collect();
+        assert_eq!(registered.len(), 1, "{reading}: {registered:?}");
+        assert_system_candidates_preserved(&dictionary, &user, reading, &result, DEFAULT_LIMIT);
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registering_a_system_surface_does_not_add_another_normal_candidate() {
+    let dictionary = real_dictionary();
+    let user = words(&[("しりょう", "資料")]);
+    let before = run(
+        &dictionary,
+        &UserDictionary::default(),
+        "しりょう",
+        Automatic,
+        DEFAULT_LIMIT,
+    );
+    let after = run(&dictionary, &user, "しりょう", Automatic, DEFAULT_LIMIT);
+    assert_eq!(after.segments, before.segments);
+    assert_eq!(after.candidates, after.segments[0].candidates);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_words_preserve_system_candidates_across_readings_and_boundaries() {
+    let dictionary = real_dictionary();
+    let readings = [
+        "さとう！",
+        "いくたべるへこきょう）",
+        "しこへあしたしこーひー",
+        "しりょう",
+        "しりょうをよむ",
+        "わたしはしりょうをよむ",
+        "さとうは",
+        "さとうとあう",
+        "きょうのしりょう",
+        "きょうはあしたのしりょうをよむ",
+        "こーひーをのむ",
+        "はしでさかなをたべます",
+        "このほんをよむ",
+        "このあと",
+        "ゆめをみる",
+        "すきなひと",
+        "にゅうりょくできる",
+        "わたしはかりおぺをつかう",
+        "きょうはかりおぺでかく",
+        "さとうとさとうにあう",
+        "あしたしりょう！",
+        "きょう？あした！",
+        "きょうあしたきょう",
+        "こきょう",
+    ];
+    for entries in [
+        vec![("さとう", "佐東")],
+        vec![("きょう", "橋")],
+        vec![("あした", "葦田")],
+        vec![("しりょう", "資料")],
+        vec![("はし", "波師")],
+        vec![("この", "湖野")],
+        vec![("かりおぺ", "Calliope")],
+        vec![("し", "詩")],
+        vec![("こ", "子")],
+        vec![("さとう", "佐東"), ("さとう", "佐藤"), ("さとう", "佐東")],
+        vec![("きょう", "橋"), ("きょう", "今日"), ("あした", "葦田")],
+        vec![("しりょう", "資料"), ("この", "湖野"), ("こーひー", "珈琲")],
+    ] {
+        let user = words(&entries);
+        for (index, reading) in readings.iter().enumerate() {
+            let segmentation = match index % 3 {
+                0 => Automatic,
+                1 => Segmentation::Exact(&[2]),
+                _ => Segmentation::ResegmentTail(&[2]),
+            };
+            let result = run(&dictionary, &user, reading, segmentation, DEFAULT_LIMIT);
+            assert_system_candidates_preserved(&dictionary, &user, reading, &result, DEFAULT_LIMIT);
+        }
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn every_registered_surface_gets_its_particle_form_in_file_order() {
+    let dictionary = real_dictionary();
+    let surfaces: Vec<_> = (0..200).map(|index| format!("登録{index}")).collect();
+    let user = UserDictionary::new(
+        surfaces
+            .iter()
+            .map(|surface| UserEntry::new("さとう", surface).unwrap()),
+    );
+    let result = run(&dictionary, &user, "さとうは", Automatic, DEFAULT_LIMIT);
+    let forms: Vec<_> = result.segments[0]
+        .candidates
+        .iter()
+        .filter(|candidate| candidate.starts_with("登録"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        forms,
+        surfaces
+            .iter()
+            .map(|surface| format!("{surface}は"))
+            .collect::<Vec<_>>()
+    );
+    assert_system_candidates_preserved(&dictionary, &user, "さとうは", &result, DEFAULT_LIMIT);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn registered_forms_replace_each_occurrence_and_distinguish_readings_with_the_same_surface() {
+    let dictionary = real_dictionary();
+    for (reading, entries) in [
+        (
+            "さとうさとうは",
+            vec![("さとう", "登録"), ("さとう", "別表記")],
+        ),
+        (
+            "さとうきょうは",
+            vec![
+                ("さとう", "登録"),
+                ("きょう", "登録"),
+                ("さとう", "別表記"),
+                ("きょう", "別表記"),
+            ],
+        ),
+    ] {
+        let user = words(&entries);
+        let result = run(
+            &dictionary,
+            &user,
+            reading,
+            Segmentation::Exact(&[]),
+            DEFAULT_LIMIT,
+        );
+        let candidates = &result.segments[0].candidates;
+        for expected in ["登録登録は", "別表記登録は", "登録別表記は"] {
+            assert!(
+                candidates.contains(&expected.to_owned()),
+                "{reading}: {candidates:?}"
+            );
+        }
+        assert!(
+            !candidates.contains(&"別表記別表記は".to_owned()),
+            "{reading}: {candidates:?}"
+        );
+        assert_system_candidates_preserved(&dictionary, &user, reading, &result, DEFAULT_LIMIT);
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn many_surfaces_for_one_reading_convert_a_long_sentence_within_one_second() {
+    let dictionary = real_dictionary();
+    let user = UserDictionary::new(
+        (0..64).map(|index| UserEntry::new("さとう", &format!("登録{index}")).unwrap()),
+    );
+    let reading = format!("{}さと", "さとう".repeat(66));
+    assert_eq!(reading.chars().count(), 200);
+    let start = Instant::now();
+    let result = run(&dictionary, &user, &reading, Automatic, DEFAULT_LIMIT);
+    let elapsed = start.elapsed();
+    assert!(
+        elapsed < Duration::from_secs(1),
+        "変換に{elapsed:?}かかった"
+    );
+    assert_eq!(result.candidates.len(), DEFAULT_LIMIT);
+    assert_whole_path(&result);
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn repeated_registered_readings_bound_segment_candidates() {
+    let dictionary = real_dictionary();
+    let readings = [
+        "あい", "いえ", "うみ", "えき", "おか", "かき", "きく", "くに", "こえ", "さけ",
+    ];
+    let user = UserDictionary::new(readings.iter().flat_map(|reading| {
+        (0..50).map(move |index| UserEntry::new(reading, &format!("登録{reading}{index}")).unwrap())
+    }));
+    let reading = readings.concat().repeat(10);
+    assert_eq!(reading.chars().count(), 200);
+    let result = run(&dictionary, &user, &reading, Segmentation::Exact(&[]), 100);
+    assert_eq!(result.segments.len(), 1);
+    assert!(
+        result.segments[0].candidates.len() <= 1100,
+        "文節候補が{}件",
+        result.segments[0].candidates.len()
+    );
+}
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
