@@ -67,17 +67,24 @@ public struct KeyResult: Sendable {
     public let update: InputUpdate
 }
 
+private func scalars(_ text: String) -> [Unicode.Scalar] { Array(text.unicodeScalars) }
+
 public struct CandidateSelection: Equatable, Sendable {
     public private(set) var candidates: [String]
     public private(set) var index = 0
     public private(set) var transformRowCount = 0
     public var selectedCandidate: String { candidates[index] }
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.index == rhs.index && lhs.transformRowCount == rhs.transformRowCount
+            && lhs.candidates.map(scalars) == rhs.candidates.map(scalars)
+    }
+
     fileprivate init?(reading: String, candidates: [String]) {
-        var seen = Set<String>()
-        let candidates = candidates.filter { !$0.isEmpty && seen.insert($0).inserted }
+        var seen = Set<[Unicode.Scalar]>()
+        let candidates = candidates.filter { !$0.isEmpty && seen.insert(scalars($0)).inserted }
         guard !candidates.isEmpty else { return nil }
-        self.candidates = candidates.contains(reading) ? candidates : candidates + [reading]
+        self.candidates = seen.contains(scalars(reading)) ? candidates : candidates + [reading]
     }
 
     fileprivate init(reading: String, typed: String, transform: ScriptTransform) {
@@ -402,7 +409,7 @@ public struct InputSession {
         InputUpdate(
             commit: commit,
             // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
-            refreshMarkedText: markedText != before || focusedSegmentRange != rangeBefore
+            refreshMarkedText: scalars(markedText) != scalars(before) || focusedSegmentRange != rangeBefore
                 || (commit != nil && !markedText.isEmpty)
         )
     }

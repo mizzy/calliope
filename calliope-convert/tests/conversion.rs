@@ -1,5 +1,11 @@
+#[path = "common/assertions.rs"]
+mod assertions;
+
+use assertions::assert_whole_path;
+use calliope_convert::Segmentation::Automatic;
 use calliope_convert::{Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert};
 use calliope_dict::Dictionary;
+use calliope_dict::user_dict::UserDictionary;
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -61,9 +67,10 @@ fn dictionary_with_emoji(words: &str, costs: &[(usize, usize, i16)], emoji: &str
 fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: usize) -> Conversion {
     convert(
         dict,
+        &UserDictionary::default(),
         &ConversionRequest::new(
             reading,
-            boundaries.map_or(Segmentation::Automatic, Segmentation::Exact),
+            boundaries.map_or(Automatic, Segmentation::Exact),
             limit,
         )
         .unwrap(),
@@ -78,14 +85,14 @@ fn emoji_are_separate_from_unchanged_candidates_in_every_segmentation_mode() {
     let baseline_dict = dictionary(&words, &[]);
     let dict = dictionary_with_emoji(&words, &[], "1F363\t🍣\tすし\t\t寿司\t\tE0.6\n");
     for segmentation in [
-        Segmentation::Automatic,
+        Automatic,
         Segmentation::Exact(&[]),
         Segmentation::ResegmentTail(&[]),
     ] {
         for limit in [1, 2, 10, 100] {
             let request = ConversionRequest::new("すし", segmentation, limit).unwrap();
-            let baseline = convert(&baseline_dict, &request);
-            let actual = convert(&dict, &request);
+            let baseline = convert(&baseline_dict, &UserDictionary::default(), &request);
+            let actual = convert(&dict, &UserDictionary::default(), &request);
             assert_eq!(actual.candidates, baseline.candidates);
             assert_eq!(actual.segments.len(), 1);
             let expected = &baseline.segments[0].candidates;
@@ -128,8 +135,8 @@ fn emoji_require_exact_segment_readings_and_follow_forced_boundaries() {
     for segmentation in [Segmentation::Exact(&[2]), Segmentation::ResegmentTail(&[2])] {
         for limit in [1, 10] {
             let request = ConversionRequest::new("すしをたべた", segmentation, limit).unwrap();
-            let baseline = convert(&baseline_dict, &request);
-            let actual = convert(&dict, &request);
+            let baseline = convert(&baseline_dict, &UserDictionary::default(), &request);
+            let actual = convert(&dict, &UserDictionary::default(), &request);
             assert_eq!(actual.candidates, baseline.candidates);
             assert_eq!(actual.segments[0].reading, "すし");
             for (segment, mut expected) in actual.segments.iter().zip(baseline.segments) {
@@ -155,12 +162,13 @@ fn emoji_apply_to_each_segment_including_an_automatically_resegmented_tail() {
         ),
     );
     for segmentation in [
-        Segmentation::Automatic,
+        Automatic,
         Segmentation::Exact(&[1, 4]),
         Segmentation::ResegmentTail(&[1]),
     ] {
         let result = convert(
             &dict,
+            &UserDictionary::default(),
             &ConversionRequest::new("あわらいすし", segmentation, 10).unwrap(),
         );
         assert_eq!(
@@ -315,14 +323,7 @@ fn symbol_width_variants_keep_connection_costs_and_segment_structure() {
             ["あ", "?", "い"]
         );
         assert_eq!(result.segments[1].candidates, ["？", "?"]);
-        assert_eq!(
-            result
-                .segments
-                .iter()
-                .map(|segment| segment.candidates[0].as_str())
-                .collect::<String>(),
-            result.candidates[0]
-        );
+        assert_whole_path(&result);
     }
 }
 
@@ -399,13 +400,7 @@ fn ascii_and_full_width_readings_share_symbol_entries_costs_and_segments() {
                         .map(|segment| &segment.candidates)
                         .collect::<Vec<_>>()
                 );
-                assert_eq!(
-                    full.segments
-                        .iter()
-                        .map(|segment| segment.candidates[0].as_str())
-                        .collect::<String>(),
-                    full.candidates[0]
-                );
+                assert_whole_path(&full);
             }
         }
     }
@@ -449,14 +444,7 @@ fn typed_symbols_with_full_width_dictionary_entries_keep_half_width_candidates()
             assert_eq!(result.candidates, expected);
             assert_eq!(result.segments[0].candidates, expected);
         }
-        assert_eq!(
-            result
-                .segments
-                .iter()
-                .map(|segment| segment.candidates[0].as_str())
-                .collect::<String>(),
-            result.candidates[0]
-        );
+        assert_whole_path(&result);
         assert_eq!(run(&dict, reading, None, 1).candidates, [expected[0]]);
     }
 }
@@ -504,14 +492,7 @@ fn four_symbols_preserve_kanji_alternatives_and_only_one_half_width_variant() {
             .map(|surface| surface.chars().next().unwrap())
             .collect();
         assert_eq!(kanji.len(), 9);
-        assert_eq!(
-            result
-                .segments
-                .iter()
-                .map(|segment| segment.candidates[0].as_str())
-                .collect::<String>(),
-            result.candidates[0]
-        );
+        assert_whole_path(&result);
         if boundaries.is_some() {
             let mut segment_expected = expected[..9].to_vec();
             segment_expected.push("あ!?#~".to_owned());
@@ -545,14 +526,7 @@ fn segment_symbol_candidates_keep_the_whole_path_half_width_variant_second() {
         result.segments[0].candidates,
         ["？乙", "?乙", "？甲", "?あ"]
     );
-    assert_eq!(
-        result
-            .segments
-            .iter()
-            .map(|segment| segment.candidates[0].as_str())
-            .collect::<String>(),
-        result.candidates[0]
-    );
+    assert_whole_path(&result);
 }
 
 #[test]
@@ -626,14 +600,7 @@ fn forced_scalar_boundaries_exclude_crossing_words_and_split_exactly() {
     assert_eq!(run(&dict, "あ😀い", None, 1).candidates, ["全部"]);
     let forced = run(&dict, "あ😀い", Some(&[1]), 10);
     assert_eq!(forced.candidates[0], "亜絵伊");
-    assert_eq!(
-        forced
-            .segments
-            .iter()
-            .map(|segment| segment.candidates[0].as_str())
-            .collect::<String>(),
-        forced.candidates[0]
-    );
+    assert_whole_path(&forced);
     assert_eq!(
         forced
             .segments
@@ -680,7 +647,7 @@ fn resegment_tail_preserves_exact_prefix_cuts_and_uses_scalar_offsets() {
     );
     let request =
         ConversionRequest::new("あい😀うえお", Segmentation::ResegmentTail(&[1, 4]), 10).unwrap();
-    let result = convert(&dict, &request);
+    let result = convert(&dict, &UserDictionary::default(), &request);
     assert_eq!(
         result
             .segments
@@ -689,14 +656,7 @@ fn resegment_tail_preserves_exact_prefix_cuts_and_uses_scalar_offsets() {
             .collect::<Vec<_>>(),
         ["あ", "い😀う", "え", "お"]
     );
-    assert_eq!(
-        result
-            .segments
-            .iter()
-            .map(|segment| segment.candidates[0].as_str())
-            .collect::<String>(),
-        result.candidates[0]
-    );
+    assert_whole_path(&result);
     assert!(
         !result
             .candidates
@@ -717,6 +677,7 @@ fn resegment_tail_uses_normal_bunsetsu_rules_including_particle_attachment() {
     let reading = "あいにほんごをよむ。";
     let result = convert(
         &dict,
+        &UserDictionary::default(),
         &ConversionRequest::new(reading, Segmentation::ResegmentTail(&[2]), 10).unwrap(),
     );
     assert_eq!(
@@ -731,6 +692,7 @@ fn resegment_tail_uses_normal_bunsetsu_rules_including_particle_attachment() {
     assert_eq!(
         convert(
             &dict,
+            &UserDictionary::default(),
             &ConversionRequest::new(reading, Segmentation::ResegmentTail(&[]), 10).unwrap()
         ),
         run(&dict, reading, None, 10)
@@ -744,7 +706,7 @@ fn segmentation_modes_distinguish_empty_exact_boundaries_from_automatic() {
         &[],
     );
     for (segmentation, expected) in [
-        (Segmentation::Automatic, vec!["あ", "い", "う", "え"]),
+        (Automatic, vec!["あ", "い", "う", "え"]),
         (Segmentation::Exact(&[]), vec!["あいうえ"]),
         (Segmentation::Exact(&[2]), vec!["あい", "うえ"]),
         (
@@ -755,6 +717,7 @@ fn segmentation_modes_distinguish_empty_exact_boundaries_from_automatic() {
     ] {
         let result = convert(
             &dict,
+            &UserDictionary::default(),
             &ConversionRequest::new("あいうえ", segmentation, 10).unwrap(),
         );
         assert_eq!(
@@ -940,6 +903,147 @@ fn segment_candidates_keep_whole_path_first_and_reserve_reading_fallback() {
 }
 
 #[test]
+fn matching_user_surfaces_do_not_use_the_system_candidate_limit() {
+    let system_words: String = (0..15)
+        .map(|index| {
+            let surface = if index == 0 {
+                "顔".to_owned()
+            } else {
+                format!("顔{index}")
+            };
+            format!("かお\t1\t1\t{}\t{surface}\n", 1000 + index)
+        })
+        .collect();
+    let dict = dictionary(
+        &format!("{system_words}まえ\t5\t5\t0\t前\nみる\t3\t3\t0\t見る\n"),
+        &[],
+    );
+    let registered: Vec<_> = (0..12).map(|index| format!("登録{index}")).collect();
+    let text: String = registered
+        .iter()
+        .map(|surface| format!("かお\t{surface}\n"))
+        .chain(["かお\t登録0\n".to_owned()])
+        .collect();
+    let user = UserDictionary::parse(&text);
+    for limit in [1, 2, 3, 10, 100] {
+        let expected = if limit == 1 {
+            vec![registered[0].clone()]
+        } else {
+            let mut expected = registered.clone();
+            expected.extend(
+                run(&dict, "かお", None, limit)
+                    .segments
+                    .remove(0)
+                    .candidates,
+            );
+            expected
+        };
+        for segmentation in [
+            Automatic,
+            Segmentation::Exact(&[]),
+            Segmentation::ResegmentTail(&[]),
+        ] {
+            let request = ConversionRequest::new("かお", segmentation, limit).unwrap();
+            let result = convert(&dict, &user, &request);
+            assert_eq!(
+                result.candidates, expected,
+                "{segmentation:?}, limit={limit}"
+            );
+            assert_eq!(result.segments[0].candidates, expected);
+        }
+        for segmentation in [
+            Automatic,
+            Segmentation::Exact(&[2, 4]),
+            Segmentation::ResegmentTail(&[2, 4]),
+        ] {
+            let request = ConversionRequest::new("まえかおみる", segmentation, limit).unwrap();
+            let result = convert(&dict, &user, &request);
+            let segment = result
+                .segments
+                .iter()
+                .find(|part| part.reading == "かお")
+                .unwrap();
+            assert_eq!(
+                segment.candidates, expected,
+                "{segmentation:?}, limit={limit}"
+            );
+            assert!(result.candidates.len() <= limit);
+        }
+    }
+}
+
+#[test]
+fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits() {
+    let dict = dictionary(
+        "あ\t5\t5\t0\t亜\nあ\t1\t1\t1000\t阿\nい\t3\t3\t0\t伊\n",
+        &[],
+    );
+    // 1位と同じ登録表記も重複させず、残りの登録表記を行順に続ける。
+    for text in [
+        "あ\t甲\nあ\t亜\nあ\t乙\nあ\t甲\n",
+        "あ\t甲\nあ\t乙\nあ\t甲\n",
+    ] {
+        let user = UserDictionary::parse(text);
+        for segmentation in [
+            Automatic,
+            Segmentation::Exact(&[1]),
+            Segmentation::ResegmentTail(&[1]),
+        ] {
+            for (limit, expected) in [
+                (1, vec!["亜"]),
+                (2, vec!["亜", "甲", "乙", "あ"]),
+                (3, vec!["亜", "甲", "乙", "阿", "あ"]),
+                (4, vec!["亜", "甲", "乙", "阿", "あ"]),
+            ] {
+                let request = ConversionRequest::new("あい", segmentation, limit).unwrap();
+                let result = convert(&dict, &user, &request);
+                assert_eq!(result.candidates[0], "亜伊");
+                assert_eq!(result.segments[0].reading, "あ");
+                assert_eq!(result.segments[0].candidates, expected);
+                assert!(result.candidates.len() <= limit);
+            }
+        }
+    }
+}
+
+#[test]
+fn exact_user_candidates_leave_the_system_limit_for_system_surfaces_and_reading() {
+    let dict = dictionary("あ\t5\t5\t0\t亜\n", &[]);
+    let user = UserDictionary::parse("あ\t甲\nあ\t乙\nあ\t甲\n");
+    for segmentation in [
+        Automatic,
+        Segmentation::Exact(&[]),
+        Segmentation::ResegmentTail(&[]),
+    ] {
+        for (limit, expected) in [
+            (1, vec!["甲"]),
+            (2, vec!["甲", "乙", "亜", "あ"]),
+            (3, vec!["甲", "乙", "亜", "あ"]),
+            (4, vec!["甲", "乙", "亜", "あ"]),
+        ] {
+            let request = ConversionRequest::new("あ", segmentation, limit).unwrap();
+            let result = convert(&dict, &user, &request);
+            assert_eq!(result.candidates, expected);
+            assert_eq!(result.segments[0].candidates, expected);
+        }
+    }
+}
+
+#[test]
+fn registered_reading_is_not_duplicated_or_promoted_past_the_lattice_best_in_sentences() {
+    let dict = dictionary("あ\t5\t5\t0\t亜\nい\t3\t3\t0\t伊\n", &[]);
+    let user = UserDictionary::parse("あ\tあ\nあ\t甲\nあ\tあ\n");
+    for (reading, expected) in [
+        ("あ", vec!["あ", "甲", "亜"]),
+        ("あい", vec!["亜", "あ", "甲"]),
+    ] {
+        let request = ConversionRequest::new(reading, Automatic, 3).unwrap();
+        let result = convert(&dict, &user, &request);
+        assert_eq!(result.segments[0].candidates, expected);
+    }
+}
+
+#[test]
 fn segment_reading_keeps_its_nbest_rank_when_already_within_limit() {
     let dict = dictionary("あ\t1\t1\t0\tあ\nあ\t1\t1\t1\t亜\nあ\t1\t1\t2\t阿\n", &[]);
     assert_eq!(run(&dict, "あ", None, 1).segments[0].candidates, ["あ"]);
@@ -965,24 +1069,10 @@ fn invalid_boundaries_and_limits_are_rejected_once_at_construction() {
     }
     assert!(ConversionRequest::new("", Segmentation::Exact(&[1]), 10).is_err());
     for limit in [0, 101, usize::MAX] {
-        assert!(ConversionRequest::new("あ", Segmentation::Automatic, limit).is_err());
+        assert!(ConversionRequest::new("あ", Automatic, limit).is_err());
     }
-    assert!(
-        ConversionRequest::new(
-            &"あ".repeat(MAX_READING_SCALARS + 1),
-            Segmentation::Automatic,
-            10
-        )
-        .is_err()
-    );
-    assert!(
-        ConversionRequest::new(
-            &"😀".repeat(MAX_READING_SCALARS),
-            Segmentation::Automatic,
-            100
-        )
-        .is_ok()
-    );
+    assert!(ConversionRequest::new(&"あ".repeat(MAX_READING_SCALARS + 1), Automatic, 10).is_err());
+    assert!(ConversionRequest::new(&"😀".repeat(MAX_READING_SCALARS), Automatic, 100).is_ok());
 }
 
 #[test]
@@ -993,6 +1083,44 @@ fn duplicate_paths_do_not_require_exponential_enumeration() {
     );
     let reading = "あ".repeat(MAX_READING_SCALARS);
     assert_eq!(run(&dict, &reading, None, 100).candidates, [reading]);
+}
+
+#[test]
+fn registered_paths_respect_the_last_normal_cost_only_when_the_normal_limit_is_full() {
+    let dict = dictionary(
+        "さとう\t2\t2\t1000\t佐藤\nは\t5\t5\t0\tは\nさとうは\t1\t1\t1400\t砂糖葉\n",
+        &[(1, 5, 1000)],
+    );
+    let user = UserDictionary::parse("さとう\t左藤\n");
+    for (limit, expected) in [
+        (2, vec!["佐藤は", "さとうは"]),
+        (3, vec!["佐藤は", "砂糖葉", "左藤は", "さとうは"]),
+    ] {
+        let request = ConversionRequest::new("さとうは", Segmentation::Exact(&[]), limit).unwrap();
+        assert_eq!(
+            convert(&dict, &user, &request).segments[0].candidates,
+            expected
+        );
+    }
+
+    let dict = dictionary("あい\t5\t5\t0\tあい\nは\t5\t5\t0\tは\n", &[]);
+    let user = UserDictionary::parse("あい\t甲\n");
+    let request = ConversionRequest::new("あいは", Segmentation::Exact(&[]), 2).unwrap();
+    assert_eq!(
+        convert(&dict, &user, &request).segments[0].candidates,
+        ["あいは", "甲は"]
+    );
+}
+
+#[test]
+fn many_registered_sequences_return_exactly_the_requested_whole_candidates() {
+    let dict = dictionary("ああ\t1\t1\t0\t甲\n", &[]);
+    let user = UserDictionary::parse("ああ\t乙\nああ\t丙\n");
+    let reading = "ああ".repeat(100);
+    let request = ConversionRequest::new(&reading, Automatic, 10).unwrap();
+    let result = convert(&dict, &user, &request);
+    assert_eq!(result.candidates[0], "乙".repeat(100));
+    assert_eq!(result.candidates.len(), 10);
 }
 
 #[test]

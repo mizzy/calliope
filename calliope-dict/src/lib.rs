@@ -29,6 +29,8 @@ use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
+pub mod user_dict;
+
 const HEADER_SIZE: usize = 52;
 const READING_SIZE: usize = 16;
 const ENTRY_SIZE: usize = 14;
@@ -392,9 +394,11 @@ fn reading_range(records: &[ReadingRecord], text: &str, reading: &str) -> std::o
 }
 
 fn is_emoji_reading(reading: &str) -> bool {
-    reading
-        .chars()
-        .all(|ch| ('\u{3041}'..='\u{3096}').contains(&ch) || ch == 'ー')
+    reading.chars().all(is_reading_character)
+}
+
+fn is_reading_character(character: char) -> bool {
+    ('\u{3041}'..='\u{3096}').contains(&character) || character == 'ー'
 }
 
 fn validate_pos_classes(classes: &[PosClass]) -> Result<u16, DictError> {

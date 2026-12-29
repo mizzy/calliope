@@ -102,7 +102,7 @@ private final class CandidateListView: NSView {
     private let rowHeight: CGFloat = 28
     private let inset: CGFloat = 6
     private let textInset: CGFloat = 12
-    private var candidates: [String] = []
+    private var displayCandidates: [String] = []
     private var guides: [(keys: String, name: String)] = []
     private var keyWidth: CGFloat = 0
     private var nameWidth: CGFloat = 0
@@ -123,13 +123,13 @@ private final class CandidateListView: NSView {
     ) -> NSSize {
         if self.generation != generation { clearMouseFeedback() }
         self.generation = generation
-        self.candidates = candidates
+        displayCandidates = candidates.map(candidateDisplayText)
         self.selectedIndex = selectedIndex
         guides = ScriptTransform.allCases.prefix(transformRowCount).map { $0.guide(jisKeyboard: jisKeyboard) }
         keyWidth = ceil(guides.map { ($0.keys as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         nameWidth = ceil(guides.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         needsDisplay = true
-        let width = candidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = displayCandidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
         return NSSize(width: min(max(160, ceil(width + guideWidth + 2 * textInset)), 480 + guideWidth),
                       height: CGFloat(candidates.count) * rowHeight + 2 * inset)
     }
@@ -137,7 +137,7 @@ private final class CandidateListView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
-        for (index, candidate) in candidates.enumerated() {
+        for (index, candidate) in displayCandidates.enumerated() {
             let row = NSRect(x: 0, y: inset + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
             let pressed = index == pressedSelection?.index && index == hoveredIndex
             let selected = index == selectedIndex || pressed
@@ -250,7 +250,7 @@ private final class CandidateListView: NSView {
     private func rowIndex(at point: NSPoint) -> Int? {
         guard bounds.contains(point), point.y >= inset else { return nil }
         let index = Int((point.y - inset) / rowHeight)
-        return candidates.indices.contains(index) ? index : nil
+        return displayCandidates.indices.contains(index) ? index : nil
     }
 
     override func viewDidChangeEffectiveAppearance() {
