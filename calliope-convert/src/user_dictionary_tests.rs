@@ -104,6 +104,60 @@ fn registered_words_work_alone_and_inside_sentences() {
 
 #[test]
 #[ignore = "実辞書が必要です。make testで実行してください。"]
+fn twelve_registered_surfaces_keep_system_candidates_and_reading() {
+    let dictionary = real_dictionary();
+    let registered: Vec<_> = (0..12).map(|index| format!("登録{index}")).collect();
+    let text: String = registered
+        .iter()
+        .map(|surface| format!("かお\t{surface}\n"))
+        .collect();
+    let user = UserDictionary::parse(&text);
+    for segmentation in [
+        Segmentation::Automatic,
+        Segmentation::Exact(&[]),
+        Segmentation::ResegmentTail(&[]),
+    ] {
+        let result = run(&dictionary, &user, "かお", segmentation, DEFAULT_LIMIT);
+        for candidates in [&result.candidates, &result.segments[0].candidates] {
+            assert_eq!(
+                candidates.iter().take(12).collect::<Vec<_>>(),
+                registered.iter().collect::<Vec<_>>()
+            );
+            assert!(candidates[12..].contains(&"顔".to_owned()));
+            assert!(candidates[12..].contains(&"かお".to_owned()));
+            assert_eq!(
+                candidates.iter().collect::<HashSet<_>>().len(),
+                candidates.len()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn rare_system_noun_does_not_weaken_registered_words_inside_sentences() {
+    let dictionary = real_dictionary();
+    let user = words(&[("たからなし", "Q")]);
+    assert_eq!(
+        user_word_cost(&dictionary, &Reading::new("たからなし").unwrap()),
+        7820
+    );
+    let result = run(
+        &dictionary,
+        &user,
+        "わたしはたからなしにあう",
+        Segmentation::Automatic,
+        DEFAULT_LIMIT,
+    );
+    assert!(
+        result.candidates[0].contains('Q'),
+        "{:?}",
+        result.candidates
+    );
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
 fn exact_user_candidates_keep_file_order_and_deduplicate_system_candidates() {
     let dictionary = real_dictionary();
     let user = UserDictionary::parse(
@@ -118,21 +172,23 @@ fn exact_user_candidates_keep_file_order_and_deduplicate_system_candidates() {
             let result = run(&dictionary, &user, "きょう", segmentation, limit);
             let segment = &result.segments[0];
             let expected = ["京", "京都特別表記", "今日"];
-            assert_eq!(
-                &segment.candidates[..limit.min(3)],
-                &expected[..limit.min(3)]
-            );
-            assert_eq!(
-                &result.candidates[..limit.min(3)],
-                &expected[..limit.min(3)]
-            );
+            let preferred = if limit == 1 { 1 } else { expected.len() };
+            assert_eq!(&segment.candidates[..preferred], &expected[..preferred]);
+            assert_eq!(&result.candidates[..preferred], &expected[..preferred]);
             assert_eq!(
                 segment.candidates.iter().collect::<HashSet<_>>().len(),
                 segment.candidates.len()
             );
-            assert!(segment.candidates.len() <= limit);
-            if limit > 3 {
+            let maximum = if limit == 1 {
+                1
+            } else {
+                limit + expected.len()
+            };
+            assert!(segment.candidates.len() <= maximum);
+            assert!(result.candidates.len() <= maximum);
+            if limit > 1 {
                 assert!(segment.candidates.contains(&"きょう".to_owned()));
+                assert!(result.candidates.contains(&"きょう".to_owned()));
             }
         }
     }
@@ -155,8 +211,9 @@ fn exact_registered_readings_use_one_automatic_segment() {
                 assert_eq!(result.segments.len(), 1);
                 assert_eq!(result.segments[0].reading, reading);
                 assert_eq!(result.segments[0].candidates[0], "登録表記");
-                assert!(result.candidates.len() <= limit);
-                assert!(result.segments[0].candidates.len() <= limit);
+                let maximum = if limit == 1 { 1 } else { limit + 1 };
+                assert!(result.candidates.len() <= maximum);
+                assert!(result.segments[0].candidates.len() <= maximum);
             }
         }
     }
@@ -197,11 +254,14 @@ fn sentence_segments_keep_lattice_best_before_registered_surfaces() {
             let segment = &result.segments[0];
             assert_eq!(segment.reading, "この");
             let expected = ["この", "湖野", "此乃"];
-            assert_eq!(
-                &segment.candidates[..limit.min(3)],
-                &expected[..limit.min(3)]
-            );
-            assert!(segment.candidates.len() <= limit);
+            let preferred = if limit == 1 { 1 } else { expected.len() };
+            assert_eq!(&segment.candidates[..preferred], &expected[..preferred]);
+            let maximum = if limit == 1 {
+                1
+            } else {
+                limit + expected.len()
+            };
+            assert!(segment.candidates.len() <= maximum);
             assert_eq!(
                 segment.candidates.iter().collect::<HashSet<_>>().len(),
                 segment.candidates.len()
@@ -217,8 +277,8 @@ fn sentence_segments_keep_lattice_best_before_registered_surfaces() {
         }
     }
     let single = run(&dictionary, &user, "この", Segmentation::Automatic, 2);
-    assert_eq!(single.candidates, ["湖野", "此乃"]);
-    assert_eq!(single.segments[0].candidates, ["湖野", "此乃"]);
+    assert_eq!(&single.candidates[..3], ["湖野", "此乃", "この"]);
+    assert_eq!(single.segments[0].candidates, single.candidates);
 }
 
 #[test]

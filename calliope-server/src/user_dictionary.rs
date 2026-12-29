@@ -1,14 +1,25 @@
 use calliope_dict::user_dict::UserDictionary;
 use std::fs;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
 pub(super) struct UserDictionaryFile {
     path: Option<PathBuf>,
     dictionary: UserDictionary,
-    signature: Option<(SystemTime, u64)>,
+    signature: Option<FileSignature>,
     last_error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileSignature {
+    modified: SystemTime,
+    size: u64,
+    device: u64,
+    inode: u64,
+    changed: i64,
+    changed_nsec: i64,
 }
 
 impl UserDictionaryFile {
@@ -55,7 +66,14 @@ impl UserDictionaryFile {
                 "通常のファイルではありません",
             ));
         }
-        let signature = (metadata.modified()?, metadata.len());
+        let signature = FileSignature {
+            modified: metadata.modified()?,
+            size: metadata.len(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            changed: metadata.ctime(),
+            changed_nsec: metadata.ctime_nsec(),
+        };
         if self.signature != Some(signature) || self.last_error.is_some() {
             self.dictionary = UserDictionary::load(path)?;
             self.signature = Some(signature);

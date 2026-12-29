@@ -941,6 +941,76 @@ fn segment_candidates_keep_whole_path_first_and_reserve_reading_fallback() {
 }
 
 #[test]
+fn matching_user_surfaces_do_not_use_the_system_candidate_limit() {
+    let system_words: String = (0..15)
+        .map(|index| {
+            let surface = if index == 0 {
+                "顔".to_owned()
+            } else {
+                format!("顔{index}")
+            };
+            format!("かお\t1\t1\t{}\t{surface}\n", 1000 + index)
+        })
+        .collect();
+    let dict = dictionary(
+        &format!("{system_words}まえ\t5\t5\t0\t前\nみる\t3\t3\t0\t見る\n"),
+        &[],
+    );
+    let registered: Vec<_> = (0..12).map(|index| format!("登録{index}")).collect();
+    let text: String = registered
+        .iter()
+        .map(|surface| format!("かお\t{surface}\n"))
+        .chain(["かお\t登録0\n".to_owned()])
+        .collect();
+    let user = UserDictionary::parse(&text);
+    for limit in [1, 2, 3, 10, 100] {
+        let expected = if limit == 1 {
+            vec![registered[0].clone()]
+        } else {
+            let mut expected = registered.clone();
+            expected.extend(
+                run(&dict, "かお", None, limit)
+                    .segments
+                    .remove(0)
+                    .candidates,
+            );
+            expected
+        };
+        for segmentation in [
+            Segmentation::Automatic,
+            Segmentation::Exact(&[]),
+            Segmentation::ResegmentTail(&[]),
+        ] {
+            let request = ConversionRequest::new("かお", segmentation, limit).unwrap();
+            let result = convert((&dict, &user), &request);
+            assert_eq!(
+                result.candidates, expected,
+                "{segmentation:?}, limit={limit}"
+            );
+            assert_eq!(result.segments[0].candidates, expected);
+        }
+        for segmentation in [
+            Segmentation::Automatic,
+            Segmentation::Exact(&[2, 4]),
+            Segmentation::ResegmentTail(&[2, 4]),
+        ] {
+            let request = ConversionRequest::new("まえかおみる", segmentation, limit).unwrap();
+            let result = convert((&dict, &user), &request);
+            let segment = result
+                .segments
+                .iter()
+                .find(|part| part.reading == "かお")
+                .unwrap();
+            assert_eq!(
+                segment.candidates, expected,
+                "{segmentation:?}, limit={limit}"
+            );
+            assert!(result.candidates.len() <= limit);
+        }
+    }
+}
+
+#[test]
 fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits() {
     let dict = dictionary(
         "あ\t5\t5\t0\t亜\nあ\t1\t1\t1000\t阿\nい\t3\t3\t0\t伊\n",
@@ -959,9 +1029,16 @@ fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits
         ] {
             for (limit, expected) in [
                 (1, vec!["亜"]),
-                (2, vec!["亜", "甲"]),
-                (3, vec!["亜", "甲", "乙"]),
-                (4, vec!["亜", "甲", "乙", "あ"]),
+                (
+                    2,
+                    if text.contains("あ\t亜\n") {
+                        vec!["亜", "甲", "乙", "阿", "あ"]
+                    } else {
+                        vec!["亜", "甲", "乙", "あ"]
+                    },
+                ),
+                (3, vec!["亜", "甲", "乙", "阿", "あ"]),
+                (4, vec!["亜", "甲", "乙", "阿", "あ"]),
             ] {
                 let request = ConversionRequest::new("あい", segmentation, limit).unwrap();
                 let result = convert((&dict, &user), &request);
@@ -975,7 +1052,7 @@ fn user_candidates_keep_the_whole_path_first_inside_sentences_and_respect_limits
 }
 
 #[test]
-fn exact_user_candidates_reserve_reading_only_after_registered_surfaces() {
+fn exact_user_candidates_leave_the_system_limit_for_system_surfaces_and_reading() {
     let dict = dictionary("あ\t5\t5\t0\t亜\n", &[]);
     let user = UserDictionary::parse("あ\t甲\nあ\t乙\nあ\t甲\n");
     for segmentation in [
@@ -985,16 +1062,13 @@ fn exact_user_candidates_reserve_reading_only_after_registered_surfaces() {
     ] {
         for (limit, expected) in [
             (1, vec!["甲"]),
-            (2, vec!["甲", "乙"]),
-            (3, vec!["甲", "乙", "あ"]),
+            (2, vec!["甲", "乙", "亜", "あ"]),
+            (3, vec!["甲", "乙", "亜", "あ"]),
             (4, vec!["甲", "乙", "亜", "あ"]),
         ] {
             let request = ConversionRequest::new("あ", segmentation, limit).unwrap();
             let result = convert((&dict, &user), &request);
-            assert_eq!(
-                &result.candidates[..limit.min(2)],
-                &expected[..limit.min(2)]
-            );
+            assert_eq!(result.candidates, expected);
             assert_eq!(result.segments[0].candidates, expected);
         }
     }
@@ -1006,9 +1080,9 @@ fn one_registered_surface_leaves_room_for_reading_in_small_candidate_limits() {
     let user = UserDictionary::parse("あ\t甲\n");
     for (reading, limit, expected) in [
         ("あ", 1, vec!["甲"]),
-        ("あ", 2, vec!["甲", "あ"]),
+        ("あ", 2, vec!["甲", "亜", "あ"]),
         ("あい", 1, vec!["亜"]),
-        ("あい", 2, vec!["亜", "甲"]),
+        ("あい", 2, vec!["亜", "甲", "あ"]),
         ("あい", 3, vec!["亜", "甲", "あ"]),
     ] {
         let request = ConversionRequest::new(reading, Segmentation::Automatic, limit).unwrap();

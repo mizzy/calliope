@@ -1,8 +1,10 @@
 //! 辞書と接続コストを使うかな漢字変換。
 //! 入力は最大200Unicodeスカラー値、通常候補数は1〜100件。
-//! 全文・文節とも通常候補はlimit件まで。読み全体に一致するユーザー語は行順で先頭に置く。
+//! 全文・文節とも、読みが一致する登録表記を除く通常候補はlimit件まで。
+//! 読み全体に一致するユーザー語は行順で先頭に置く。
 //! 文中の文節ではラティスの1位を保ち、一致するユーザー語を行順で続ける。
-//! limitが2以上で、優先する候補で上限に達しない場合は文節の読み自体も候補に含める。
+//! limitが2以上なら登録表記をすべて返し、文節と登録語に一致する全文では読み自体も含める。
+//! 読み自体も通常候補の上限に数える。limitが1なら登録表記を含めて全体で1件。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
@@ -166,9 +168,9 @@ fn connection(dictionary: &Dictionary, rid: u16, lid: u16) -> i64 {
     )
 }
 
-/// 登録語は名詞として扱うため、同じ読みの名詞の最小コストを基準にする。
+/// 登録語は名詞として扱い、同じ読みの名詞の最小コストから500引き、7820を上限にする。
 fn user_word_cost(dictionary: &Dictionary, reading: &Reading) -> i64 {
-    // 実辞書の一般名詞268477語のコスト中央値。同じ読みの名詞がなければこの値を使う。
+    // 7820は実辞書の一般名詞268477語のコスト中央値。名詞がない場合もこの値を使う。
     let cost = dictionary
         .lookup(reading.as_str())
         .filter(|entry| {
@@ -179,7 +181,7 @@ fn user_word_cost(dictionary: &Dictionary, reading: &Reading) -> i64 {
         })
         .map(|entry| i64::from(entry.cost))
         .min()
-        .map_or(7820, |cost| cost - 500);
+        .map_or(7820, |cost| 7820.min(cost - 500));
     // 1文字の名詞は「はし」の「し」や「この」の「こ」を置き換えやすい。
     // 3000は実辞書でかな1文字ずつの登録を約130の読みで測り、崩れが0になった最小値。
     if reading.as_str().chars().count() == 1 {
@@ -450,43 +452,65 @@ fn starts_bunsetsu(previous: PosClass, current: PosClass) -> bool {
             && current == PosClass::SuruVerb)
 }
 
-fn prefer_user_candidates(
-    dictionaries: Dictionaries<'_>,
+fn user_surfaces<'a>(dictionaries: Dictionaries<'a>, reading: &str) -> Vec<&'a str> {
+    let mut seen = HashSet::new();
+    dictionaries
+        .user
+        .into_iter()
+        .flat_map(|user| user.lookup(reading))
+        .map(|entry| entry.surface().as_str())
+        .filter(|surface| seen.insert(*surface))
+        .collect()
+}
+
+fn candidate_limit(limit: usize, user_surfaces: &[&str]) -> usize {
+    if limit == 1 {
+        1
+    } else {
+        limit + user_surfaces.len()
+    }
+}
+
+fn select_candidates(
     reading: &str,
     candidates: Vec<String>,
+    user_surfaces: &[&str],
     limit: usize,
     keep_first: bool,
-) -> (Vec<String>, usize) {
+    reserve_reading: bool,
+) -> Vec<String> {
     let mut preferred = Vec::new();
     if keep_first {
         preferred.push(candidates[0].clone());
     }
-    for entry in dictionaries
-        .user
-        .into_iter()
-        .flat_map(|user| user.lookup(reading))
-    {
-        if preferred.len() == limit {
-            break;
-        }
-        let surface = entry.surface().as_str();
+    for &surface in user_surfaces {
         if !preferred.iter().any(|candidate| candidate == surface) {
             preferred.push(surface.to_owned());
         }
     }
-    let count = preferred.len();
-    if count == 0 {
-        return (candidates, 0);
+    if limit == 1 {
+        return preferred.into_iter().chain(candidates).take(1).collect();
     }
-    for surface in candidates {
-        if preferred.len() == limit {
-            break;
+    let mut normal: Vec<_> = candidates
+        .into_iter()
+        .filter(|surface| !user_surfaces.contains(&surface.as_str()))
+        .take(limit)
+        .collect();
+    if reserve_reading
+        && !user_surfaces.contains(&reading)
+        && !normal.iter().any(|surface| surface == reading)
+    {
+        if normal.len() == limit {
+            normal.pop();
         }
+        normal.push(reading.to_owned());
+    }
+    for surface in normal {
         if !preferred.contains(&surface) {
             preferred.push(surface);
         }
     }
-    (preferred, count)
+    preferred
 }
 
 pub fn convert<'a>(
@@ -502,19 +526,23 @@ pub fn convert<'a>(
         };
     }
     let lattice = Lattice::new(dictionaries, request);
-    let paths = lattice.nbest(request.limit);
+    let whole_user_surfaces = if request.forced_cuts.len() == 2 {
+        user_surfaces(dictionaries, request.reading)
+    } else {
+        Vec::new()
+    };
+    let whole_limit = candidate_limit(request.limit, &whole_user_surfaces);
+    let paths = lattice.nbest(whole_limit);
     let best = &paths[0];
     let mut candidates = lattice.candidates(
         best.nodes.iter().copied(),
         paths.iter().map(|path| path.surface.as_str()),
-        request.limit,
+        whole_limit,
     );
     let mut cuts = request.forced_cuts.clone();
     // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
-    let whole_user_reading = request.automatic_tail_start == Some(0)
-        && dictionaries
-            .user
-            .is_some_and(|user| user.lookup(request.reading).next().is_some());
+    let whole_user_reading =
+        request.automatic_tail_start == Some(0) && !whole_user_surfaces.is_empty();
     if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
         // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
         cuts.pop();
@@ -538,35 +566,29 @@ pub fn convert<'a>(
         .windows(2)
         .map(|range| {
             let reading = &request.reading[range[0]..range[1]];
+            let user_surfaces = user_surfaces(dictionaries, reading);
+            let segment_limit = candidate_limit(request.limit, &user_surfaces);
             // ponytail: 隣接文節の接続文脈は無視し、各文節をBOS/EOSで独立に評価する。
             let segment_request =
                 ConversionRequest::new(reading, Segmentation::Automatic, request.limit)
                     .expect("検証済みの読みの部分列");
-            let segment_paths = Lattice::new(dictionaries, &segment_request).nbest(request.limit);
+            let segment_paths = Lattice::new(dictionaries, &segment_request).nbest(segment_limit);
             let candidates = lattice.candidates(
                 best.nodes.iter().copied().filter(|&index| {
                     let node = &lattice.nodes[index];
                     node.start >= range[0] && node.end <= range[1]
                 }),
                 segment_paths.iter().map(|path| path.surface.as_str()),
-                request.limit,
+                segment_limit,
             );
-            let (mut candidates, preferred_count) = prefer_user_candidates(
-                dictionaries,
+            let candidates = select_candidates(
                 reading,
                 candidates,
+                &user_surfaces,
                 request.limit,
                 cuts.len() > 2,
+                true,
             );
-            if request.limit >= 2
-                && preferred_count < request.limit
-                && !candidates.iter().any(|surface| surface == reading)
-            {
-                if candidates.len() == request.limit {
-                    candidates.pop();
-                }
-                candidates.push(reading.to_owned());
-            }
             Segment {
                 reading: reading.to_owned(),
                 candidates,
@@ -579,14 +601,14 @@ pub fn convert<'a>(
         })
         .collect();
     if segments.len() == 1 {
-        candidates = prefer_user_candidates(
-            dictionaries,
+        candidates = select_candidates(
             request.reading,
             candidates,
+            &whole_user_surfaces,
             request.limit,
             false,
-        )
-        .0;
+            !whole_user_surfaces.is_empty(),
+        );
     }
     Conversion {
         candidates,

@@ -166,6 +166,49 @@ fn reloads_created_modified_renamed_and_deleted_files_over_stdio() {
 }
 
 #[test]
+fn reloads_renamed_file_with_unchanged_size_and_modification_time() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user-dictionary.tsv");
+    let replacement = directory.0.join("replacement.tsv");
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    write_dictionary(&path, "あい\t登録甲\n", modified);
+    write_dictionary(&replacement, "あい\t登録乙\n", modified);
+    let mut server = Server::new(&directory.dictionary(), &path);
+    assert_eq!(server.convert()["candidates"][0], "登録甲");
+    let before = fs::metadata(&path).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    assert_eq!(server.convert()["candidates"][0], "登録乙");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
+#[cfg(unix)]
+fn reloads_retargeted_symlink_with_unchanged_size_and_modification_time() {
+    let directory = TestDirectory::new();
+    let path = directory.0.join("user-dictionary.tsv");
+    let first = directory.0.join("first.tsv");
+    let second = directory.0.join("second.tsv");
+    let replacement = directory.0.join("replacement.tsv");
+    let modified = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    write_dictionary(&first, "あい\t登録甲\n", modified);
+    write_dictionary(&second, "あい\t登録乙\n", modified);
+    std::os::unix::fs::symlink(&first, &path).unwrap();
+    let mut server = Server::new(&directory.dictionary(), &path);
+    assert_eq!(server.convert()["candidates"][0], "登録甲");
+    let before = fs::metadata(&path).unwrap();
+    std::os::unix::fs::symlink(&second, &replacement).unwrap();
+    fs::rename(replacement, &path).unwrap();
+    let after = fs::metadata(&path).unwrap();
+    assert_eq!(before.len(), after.len());
+    assert_eq!(before.modified().unwrap(), after.modified().unwrap());
+    assert_eq!(server.convert()["candidates"][0], "登録乙");
+    assert!(server.finish().is_empty());
+}
+
+#[test]
 fn unreadable_directory_keeps_last_dictionary_and_logs_once_per_failure_episode() {
     let directory = TestDirectory::new();
     let path = directory.0.join("user-dictionary.tsv");
