@@ -74,22 +74,26 @@ func writeAppIcon(pixelSize: Int, to url: URL) throws {
     let scale = CGFloat(pixelSize) / canvasSize
     context.scaleBy(x: scale, y: scale)
 
+    let plate = CGRect(x: 100, y: 100, width: 824, height: 824)
     context.saveGState()
     context.addPath(CGPath(
-        roundedRect: CGRect(x: 100, y: 100, width: 824, height: 824),
+        roundedRect: plate,
         cornerWidth: 185, cornerHeight: 185, transform: nil
     ))
     context.clip()
     context.drawLinearGradient(
-        gradient, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: []
+        gradient,
+        start: CGPoint(x: plate.midX, y: plate.maxY),
+        end: CGPoint(x: plate.midX, y: plate.minY), options: []
     )
     context.restoreGState()
 
     let symbolWidth: CGFloat = 512
     let inset = (canvasSize - symbolWidth) / 2
     // 小さいサイズで下線を画素の行に合わせ、見た目の重心も中央に寄せるため、図案を1升上にずらす。
-    context.translateBy(x: inset, y: inset + 32)
+    context.translateBy(x: inset, y: inset)
     context.scaleBy(x: symbolWidth / symbolSize, y: symbolWidth / symbolSize)
+    context.translateBy(x: 0, y: 1)
     drawSymbol(
         in: context,
         color: CGColor(srgbRed: 0xf4 / 255.0, green: 0xf1 / 255.0, blue: 0xe6 / 255.0, alpha: 1)
@@ -112,7 +116,6 @@ do {
     }
     let fileManager = FileManager.default
     let outputDirectory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
-    try fileManager.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
 
     let temporaryDirectory = fileManager.temporaryDirectory
         .appendingPathComponent("calliope-icons-\(UUID().uuidString)", isDirectory: true)
