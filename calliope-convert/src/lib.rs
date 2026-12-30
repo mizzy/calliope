@@ -7,7 +7,7 @@
 //! 読み自体も通常候補の上限に数える。limitが1なら登録表記を含めて全体で1件。
 //! convert_withは半角の別形を足す前の全文候補を辞書順で選ぶ関数へ渡す。None・範囲外・0番はconvertと同じ。
 //! 読み全体が登録語なら選ばず、辞書1位の登録語ノードをすべて含む候補だけを渡す。
-//! 選択時は区切りをExactにしたconvertの文節候補と元の全文候補を保ち、選んだ表記を先頭へ移す。上限は1件超えてよい。
+//! 選択時は区切りをExactにしたconvertの文節候補と元の全文候補を保ち、選んだ表記・半角の別形を先頭へ移す。上限は2件まで超えてよい。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
@@ -739,9 +739,10 @@ fn segment_cuts(
     cuts
 }
 
-fn put_first(candidates: &mut Vec<String>, surface: String) {
-    candidates.retain(|candidate| candidate != &surface);
-    candidates.insert(0, surface);
+fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
+    candidates.retain(|candidate| !surfaces.contains(candidate));
+    surfaces.append(candidates);
+    *candidates = surfaces;
 }
 
 pub fn convert(
@@ -789,7 +790,11 @@ pub fn convert_with(
         for (segment, range) in result.segments.iter_mut().zip(cuts.windows(2)) {
             put_first(
                 &mut segment.candidates,
-                lattice.segment_path(best, range).surface,
+                lattice
+                    .candidates(&lattice.segment_path(best, range), &[], 2)
+                    .into_iter()
+                    .map(|candidate| candidate.surface)
+                    .collect(),
             );
         }
         result.candidates = lattice
@@ -797,7 +802,14 @@ pub fn convert_with(
             .into_iter()
             .map(|candidate| candidate.surface)
             .collect();
-        put_first(&mut result.candidates, best.surface.clone());
+        put_first(
+            &mut result.candidates,
+            lattice
+                .candidates(best, &[], 2)
+                .into_iter()
+                .map(|candidate| candidate.surface)
+                .collect(),
+        );
         return result;
     }
     let normal_context = has_user_nodes.then(|| {
