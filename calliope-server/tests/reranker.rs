@@ -2,11 +2,11 @@ use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Command, Output, Stdio};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 struct TestDirectory(PathBuf);
 
@@ -158,4 +158,145 @@ fn corrupt_model_logs_only_error_kind_and_keeps_dictionary_order() {
         output.stderr,
         b"event=reranker_load_failed reason=InvalidData\n"
     );
+}
+
+struct Server {
+    child: Child,
+    input: ChildStdin,
+    replies: mpsc::Receiver<Value>,
+    events: mpsc::Receiver<String>,
+}
+
+impl Server {
+    fn start(dictionary: &Path, user_dictionary: &Path, model: Option<&Path>) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_calliope-server"));
+        command.arg(dictionary).arg(user_dictionary);
+        if let Some(model) = model {
+            command.arg("--zenz-model").arg(model);
+        }
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let stderr = child.stderr.take().unwrap();
+        let (responses, replies) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let reply = serde_json::from_str(&line.unwrap()).unwrap();
+                if responses.send(reply).is_err() {
+                    break;
+                }
+            }
+        });
+        let (logs, events) = mpsc::channel();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines() {
+                if logs.send(line.unwrap()).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            input,
+            replies,
+            events,
+        }
+    }
+
+    fn wait_until_loaded(&self) {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let event = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .expect("採点器の読み込み完了が記録されません");
+            if event == "event=reranker_loaded" {
+                return;
+            }
+            assert!(
+                !event.starts_with("event=reranker_load_failed")
+                    && event != "event=reranker_model_missing"
+                    && !event.starts_with("event=panic"),
+                "採点器を読み込めません: {event}"
+            );
+        }
+    }
+
+    fn convert(&mut self, reading: &str, context: Option<&str>) -> Value {
+        let mut params = json!({"reading": reading});
+        if let Some(context) = context {
+            params["context"] = json!(context);
+        }
+        writeln!(
+            self.input,
+            "{}",
+            json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": params})
+        )
+        .unwrap();
+        self.input.flush().unwrap();
+        let reply = self
+            .replies
+            .recv_timeout(Duration::from_secs(5))
+            .expect("変換の応答がありません");
+        assert_eq!(reply["id"], 1);
+        assert!(reply.get("error").is_none(), "{reply}");
+        reply["result"].clone()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "実辞書・実モデルとMetalが必要です。CALLIOPE_ZENZ_MODELを指定して明示的に実行してください。"]
+fn real_model_reranks_chopsticks_and_bridge_over_stdio() {
+    // make testやCIで無視指定を含めて実行しても、モデルを指定しなければ読み込まない。
+    let Some(model) = std::env::var_os("CALLIOPE_ZENZ_MODEL").filter(|path| !path.is_empty())
+    else {
+        return;
+    };
+    let dictionary = std::env::var_os("CALLIOPE_DICTIONARY_PATH")
+        .expect("CALLIOPE_DICTIONARY_PATHが未設定です。実辞書のパスを指定してください。");
+    let directory = std::env::temp_dir().join(format!("calliope-real-zenz-{}", std::process::id()));
+    fs::create_dir(&directory).unwrap();
+    let directory = TestDirectory(directory);
+    let user = directory.0.join("user.tsv");
+    let mut dictionary_only = Server::start(Path::new(&dictionary), &user, None);
+    let mut server = Server::start(Path::new(&dictionary), &user, Some(Path::new(&model)));
+    server.wait_until_loaded();
+    for (context, reading, expected) in [
+        (
+            Some("お弁当を食べようとしたら、"),
+            "はしをわすれました",
+            "箸を",
+        ),
+        (None, "はしをわたる", "橋を"),
+    ] {
+        let baseline = dictionary_only.convert(reading, context);
+        if context.is_some() {
+            assert_ne!(baseline["segments"][0]["candidates"][0], expected);
+        }
+        let mut result = server.convert(reading, context);
+        // 時間切れで辞書の順へ戻った場合だけ再試行し、誤った採点結果はそのまま失敗にする。
+        for _ in 0..4 {
+            if result["segments"][0]["candidates"][0] == expected || result != baseline {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            result = server.convert(reading, context);
+        }
+        assert_eq!(
+            result["segments"][0]["candidates"][0], expected,
+            "{reading}: {result}"
+        );
+    }
 }

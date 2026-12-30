@@ -28,10 +28,17 @@ impl ZenzScorer {
         if !model.uses_metal() {
             return Err(LoadError::MetalUnavailable);
         }
-        Ok(Self {
-            model: Arc::new(model),
-        })
+        let model = Arc::new(model);
+        // 最初のGPU実行の追加時間を、最初の変換に持ち越さない。
+        warm_up(|prompt, candidates| model.prompt(prompt)?.score(candidates))?;
+        Ok(Self { model })
     }
+}
+
+fn warm_up(score: impl FnOnce(&str, &[&str]) -> io::Result<Vec<f64>>) -> Result<(), LoadError> {
+    score(ZenzPrompt::new("", "ア").as_str(), &["あ"])
+        .map(|_| ())
+        .map_err(|error| LoadError::Failed(error.kind()))
 }
 
 impl Scorer for ZenzScorer {
@@ -308,6 +315,31 @@ mod tests {
             ServerEvent::RerankerLoaded
         );
         (reranker, events)
+    }
+
+    #[test]
+    fn warm_up_scores_one_fixed_prompt_and_candidate() {
+        let mut calls = 0;
+        assert_eq!(
+            warm_up(|prompt, candidates| {
+                calls += 1;
+                assert_eq!(prompt, "\u{ee00}ア\u{ee01}");
+                assert_eq!(candidates, ["あ"]);
+                Ok(vec![-1.0])
+            }),
+            Ok(())
+        );
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn warm_up_errors_are_load_failures_with_only_the_error_kind() {
+        for kind in [io::ErrorKind::InvalidInput, io::ErrorKind::Other] {
+            assert_eq!(
+                warm_up(|_, _| Err(io::Error::new(kind, "秘密の入力 /Users/private/model.gguf"))),
+                Err(LoadError::Failed(kind))
+            );
+        }
     }
 
     #[test]
