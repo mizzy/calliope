@@ -13,6 +13,7 @@ mod test_support;
 mod tests;
 
 pub use remote::RemoteUrl;
+pub use state::discard_bases;
 
 use std::fmt;
 use std::path::PathBuf;
@@ -49,6 +50,7 @@ pub enum SyncError {
     Timeout,
     PublicRepository,
     PrivacyUnknown,
+    PrivacyUnknownApprovable,
     IdentityMissing,
     RemoteNotFile,
     DefaultBranchUnknown,
@@ -76,7 +78,10 @@ impl fmt::Display for SyncError {
                 "公開のリポジトリなので送信しませんでした。辞書の取り込みは済んでいます。"
             }
             Self::PrivacyUnknown => {
-                "公開かどうか確かめられず送信しませんでした。辞書の取り込みは済んでいます。"
+                "公開かどうか確かめられなかったので、送っていません。"
+            }
+            Self::PrivacyUnknownApprovable => {
+                "公開かどうか確かめられないので、送っていません。送ってよければ、設定UserDictionarySyncApprovedRemoteで認めてください。"
             }
             Self::IdentityMissing => "gitの名前とメールアドレス（user.name、user.email）を設定してください。",
             Self::RemoteNotFile => "リモートの辞書がふつうのファイルではありません。",
@@ -114,6 +119,8 @@ enum Phase {
 pub enum LocalDictionary<'a> {
     Missing,
     Present(&'a [u8]),
+    /// ファイルの消失後は、いまの内容を保って和集合で合わせる。
+    Recreated(&'a [u8]),
 }
 
 /// ロック中の内容から、書き換える内容を返す。
@@ -126,6 +133,19 @@ pub fn sync(
     mut store: impl FnMut(&mut DictionaryUpdate<'_>) -> Result<(), String>,
 ) -> Result<SyncReport, SyncError> {
     sync_with(config, &mut store, &git::Git::user()?, &mut |_| Ok(()))
+}
+
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+pub fn sync_with_test_git(
+    config: &SyncConfig,
+    mut store: impl FnMut(&mut DictionaryUpdate<'_>) -> Result<(), String>,
+    executable: PathBuf,
+    home: PathBuf,
+) -> Result<SyncReport, SyncError> {
+    let mut git = git::Git::isolated(home)?;
+    git.executable = executable;
+    sync_with(config, &mut store, &git, &mut |_| Ok(()))
 }
 
 fn sync_with(
@@ -154,6 +174,7 @@ fn sync_with(
                 let (local, missing) = match local {
                     LocalDictionary::Missing => (b"".as_slice(), true),
                     LocalDictionary::Present(bytes) => (bytes, false),
+                    LocalDictionary::Recreated(bytes) => (bytes, true),
                 };
                 let base = if remote.file_present
                     && !missing
@@ -271,11 +292,14 @@ fn allow_sending(
         // 既知のホストは必ず確認できるため、判断できないときは承認があっても送らない。
         git::Visibility::Unknown
             if !effective.known_host()
-                && config.approved_remote.as_deref() == Some(config.remote.as_str())
                 && (effective.same_repository(&config.remote)
                     || effective.verification_url().is_none()) =>
         {
-            Ok(())
+            if config.approved_remote.as_deref() == Some(config.remote.as_str()) {
+                Ok(())
+            } else {
+                Err(SyncError::PrivacyUnknownApprovable)
+            }
         }
         git::Visibility::Unknown => Err(SyncError::PrivacyUnknown),
     }

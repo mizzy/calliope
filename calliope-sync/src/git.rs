@@ -48,7 +48,7 @@ impl Git {
         Ok(git)
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn isolated(home: PathBuf) -> Result<Self, SyncError> {
         Ok(Self {
             executable: find_git()?,

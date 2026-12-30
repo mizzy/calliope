@@ -10,6 +10,64 @@ use std::path::Path;
 #[path = "git_sync_tests.rs"]
 mod git_sync;
 
+#[test]
+fn discard_bases_removes_only_immediate_directory_bases_without_following_links() {
+    use std::os::unix::fs::symlink;
+    let directory = TestDirectory::new();
+    let parent = directory.0.join("cache");
+    for name in ["a", "b"] {
+        let cache = parent.join(name);
+        fs::create_dir_all(cache.join("repo.git")).unwrap();
+        fs::write(cache.join("base.tsv"), "あ\t亜\n").unwrap();
+        fs::write(cache.join("keep"), "keep").unwrap();
+        fs::write(cache.join("repo.git/base.tsv"), "keep").unwrap();
+    }
+    let outside = directory.0.join("outside");
+    fs::create_dir_all(outside.join("nested")).unwrap();
+    fs::write(outside.join("base.tsv"), "keep").unwrap();
+    fs::write(outside.join("nested/base.tsv"), "keep").unwrap();
+    symlink(&outside, parent.join("directory-link")).unwrap();
+    fs::create_dir(parent.join("file-link")).unwrap();
+    symlink(outside.join("base.tsv"), parent.join("file-link/base.tsv")).unwrap();
+    fs::write(parent.join("base.tsv"), "keep").unwrap();
+    discard_bases(&parent);
+    for name in ["a", "b"] {
+        assert!(!parent.join(name).join("base.tsv").exists());
+        assert_eq!(fs::read(parent.join(name).join("keep")).unwrap(), b"keep");
+        assert!(parent.join(name).join("repo.git/base.tsv").exists());
+    }
+    assert!(fs::symlink_metadata(parent.join("file-link/base.tsv")).is_err());
+    assert_eq!(fs::read(outside.join("base.tsv")).unwrap(), b"keep");
+    assert_eq!(fs::read(parent.join("base.tsv")).unwrap(), b"keep");
+    let linked_parent = directory.0.join("linked-parent");
+    symlink(&outside, &linked_parent).unwrap();
+    discard_bases(&linked_parent);
+    assert!(outside.join("nested/base.tsv").exists());
+}
+
+#[test]
+fn discard_bases_ignores_missing_paths_and_continues_after_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TestDirectory::new();
+    let missing = directory.0.join("missing");
+    discard_bases(&missing);
+    assert!(!missing.exists());
+    let parent = directory.0.join("cache");
+    let denied = parent.join("denied");
+    let other = parent.join("other");
+    for cache in [&denied, &other] {
+        fs::create_dir_all(cache).unwrap();
+        fs::write(cache.join("base.tsv"), "あ\t亜\n").unwrap();
+    }
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o500)).unwrap();
+    discard_bases(&parent);
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(denied.join("base.tsv").exists());
+    assert!(!other.join("base.tsv").exists());
+    discard_bases(&denied.join("base.tsv"));
+    assert!(denied.join("base.tsv").exists());
+}
+
 fn retry_busy<T>(mut run: impl FnMut() -> Result<T, SyncError>) -> Result<T, SyncError> {
     // 並行テストのforkが一時的に継承したロックの解放だけを待つ。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -336,7 +394,10 @@ fn unknown_remotes_require_an_exact_approval_after_importing() {
     fs::write(&config.dictionary_path, "い\t伊\n".as_bytes()).unwrap();
     for approval in [None, Some("different".to_owned())] {
         config.approved_remote = approval;
-        assert_eq!(fixture.run(&config), Err(SyncError::PrivacyUnknown));
+        assert_eq!(
+            fixture.run(&config),
+            Err(SyncError::PrivacyUnknownApprovable)
+        );
         assert_eq!(
             words(&fs::read(&config.dictionary_path).unwrap()),
             words("あ\t亜\nい\t伊\n".as_bytes())
@@ -345,6 +406,51 @@ fn unknown_remotes_require_an_exact_approval_after_importing() {
     }
     config.approved_remote = Some(config.remote.as_str().to_owned());
     assert!(fixture.run(&config).unwrap().sent);
+}
+
+#[test]
+fn recreated_dictionary_keeps_new_words_and_restores_words_from_the_base() {
+    let fixture = Fixture::new("main");
+    let config = fixture.config("a");
+    fs::write(&config.dictionary_path, "あ\t亜\nい\t伊\n").unwrap();
+    fixture.run(&config).unwrap();
+    fs::write(&config.dictionary_path, "う\t宇\n").unwrap();
+    let mut recreated = true;
+    sync_with(
+        &config,
+        &mut |update| {
+            let bytes = fs::read(&config.dictionary_path).unwrap();
+            let local = if recreated {
+                LocalDictionary::Recreated(&bytes)
+            } else {
+                LocalDictionary::Present(&bytes)
+            };
+            if let Some(bytes) = update(local) {
+                fs::write(&config.dictionary_path, bytes).unwrap();
+            }
+            recreated = false;
+            Ok(())
+        },
+        &fixture.git,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        words(&fixture.remote_dictionary()),
+        words("あ\t亜\nい\t伊\nう\t宇\n".as_bytes())
+    );
+}
+
+#[test]
+fn privacy_messages_explain_only_applicable_approval() {
+    assert_eq!(
+        SyncError::PrivacyUnknownApprovable.to_string(),
+        "公開かどうか確かめられないので、送っていません。送ってよければ、設定UserDictionarySyncApprovedRemoteで認めてください。"
+    );
+    assert_eq!(
+        SyncError::PrivacyUnknown.to_string(),
+        "公開かどうか確かめられなかったので、送っていません。"
+    );
 }
 
 #[test]

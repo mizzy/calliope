@@ -6,4 +6,8 @@ edition = "2024"
 [dependencies]
 calliope-convert = { path = "../calliope-convert" }
 calliope-dict = { path = "../calliope-dict" }
+calliope-sync = { path = "../calliope-sync" }
 serde_json = "1"
+
+[dev-dependencies]
+calliope-sync = { path = "../calliope-sync", features = ["test-support"] }

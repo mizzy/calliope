@@ -19,6 +19,7 @@ version = "0.1.0"
 dependencies = [
  "calliope-convert",
  "calliope-dict",
+ "calliope-sync",
  "serde_json",
 ]
 

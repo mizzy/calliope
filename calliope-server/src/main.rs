@@ -3,8 +3,11 @@ use calliope_dict::Dictionary;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use sync_worker::SyncWorker;
 use user_dictionary::UserDictionaryFile;
 
+mod sync_worker;
 mod user_dictionary;
 
 fn main() -> io::Result<()> {
@@ -21,8 +24,20 @@ fn main() -> io::Result<()> {
             None
         }
     };
-    let mut user_dictionary =
-        UserDictionaryFile::new(std::env::args_os().nth(2).map(PathBuf::from));
+    let user_path = std::env::args_os().nth(2).map(PathBuf::from);
+    let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+    let sync_state = sync_worker::cache_parent(&arguments);
+    let config = sync_worker::configuration(arguments, user_path.clone());
+    let user_dictionary = Arc::new(Mutex::new(UserDictionaryFile::new(user_path, sync_state)));
+    let sync = config.map(|config| SyncWorker::start(config, user_dictionary.clone()));
+    serve(dictionary.as_ref(), &user_dictionary, sync.as_ref())
+}
+
+fn serve(
+    dictionary: Option<&Dictionary>,
+    user_dictionary: &Mutex<UserDictionaryFile>,
+    sync: Option<&SyncWorker>,
+) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     let mut line = Vec::new();
@@ -31,7 +46,7 @@ fn main() -> io::Result<()> {
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some(response) = handle_line(&line, dictionary.as_ref(), &mut user_dictionary) {
+        if let Some(response) = handle_line(&line, dictionary, user_dictionary, sync) {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
@@ -42,7 +57,8 @@ fn main() -> io::Result<()> {
 fn handle_line(
     line: &[u8],
     dictionary: Option<&Dictionary>,
-    user_dictionary: &mut UserDictionaryFile,
+    user_dictionary: &Mutex<UserDictionaryFile>,
+    sync: Option<&SyncWorker>,
 ) -> Option<String> {
     let Ok(line) = std::str::from_utf8(line) else {
         return Some(error_response(Value::Null, -32700, "Parse error"));
@@ -85,7 +101,7 @@ fn handle_line(
         "list_user_words" | "register_user_word" | "delete_user_word"
     ) {
         let result = if method == "list_user_words" {
-            user_dictionary.list()
+            user_dictionary.lock().unwrap().list()
         } else {
             let params = request.get("params").and_then(Value::as_object);
             let reading = params
@@ -102,13 +118,21 @@ fn handle_line(
                 ));
             };
             if method == "register_user_word" {
-                user_dictionary.register(reading, surface)
+                user_dictionary.lock().unwrap().register(reading, surface)
             } else {
-                user_dictionary.delete(reading, surface)
+                user_dictionary.lock().unwrap().delete(reading, surface)
             }
         };
         match result {
-            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            Ok(mut result) => {
+                if method != "list_user_words"
+                    && let Some(sync) = sync
+                {
+                    sync.changed();
+                }
+                result["sync"] = sync.map_or(Value::Null, SyncWorker::status);
+                json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+            }
             Err(error) => error_response(id.clone(), error.code, &error.message),
         }
     } else if method == "lookup" {
@@ -150,11 +174,8 @@ fn handle_line(
                 "Dictionary is not loaded",
             ));
         };
-        let result = convert(
-            dictionary,
-            user_dictionary.dictionary(),
-            &conversion_request,
-        );
+        let local_dictionary = user_dictionary.lock().unwrap().dictionary();
+        let result = convert(dictionary, &local_dictionary, &conversion_request);
         let segments: Vec<_> = result
             .segments
             .into_iter()
@@ -220,7 +241,12 @@ mod tests {
     use serde_json::{Value, json};
 
     fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
-        super::handle_line(line, dictionary, &mut UserDictionaryFile::new(None))
+        super::handle_line(
+            line,
+            dictionary,
+            &std::sync::Mutex::new(UserDictionaryFile::new(None, None)),
+            None,
+        )
     }
 
     fn response(line: impl AsRef<[u8]>) -> Value {

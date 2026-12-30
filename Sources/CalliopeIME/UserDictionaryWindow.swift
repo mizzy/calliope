@@ -20,6 +20,10 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
     private let countLabel = NSTextField(labelWithString: "0語")
     private let invalidLabel = NSTextField(wrappingLabelWithString: "")
     private let invalidSection = NSStackView()
+    private let syncLabel = NSTextField(wrappingLabelWithString: "")
+    private var refreshTimer: Timer?
+    private var isRefreshing = false
+    private var renderedEntries: [UserDictionaryEntry]?
     private var updatingTable = false
     private var hasOpened = false
 
@@ -55,14 +59,21 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         window.makeKeyAndOrderFront(nil)
         window.makeFirstResponder(readingField)
         reload()
+        if refreshTimer == nil {
+            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.reload(background: true) }
+            RunLoop.main.add(timer, forMode: .common)
+            refreshTimer = timer
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
+        refreshTimer?.invalidate()
+        refreshTimer = nil
         // accessoryのままだとログアウトや再起動を妨げうるため、窓を閉じたら戻す。
         NSApp.setActivationPolicy(.prohibited)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { reload() }
+    func windowDidBecomeKey(_ notification: Notification) { reload(background: true) }
 
     private func configureFieldEditor() {
         guard let editor = window?.fieldEditor(true, for: nil) as? NSTextView else { return }
@@ -164,7 +175,10 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         invalidLabel.widthAnchor.constraint(equalTo: invalidSection.widthAnchor).isActive = true
         pathLabel.widthAnchor.constraint(equalTo: invalidSection.widthAnchor).isActive = true
 
-        let stack = NSStackView(views: [inputRow, messageLabel, list, footer, invalidSection])
+        syncLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        syncLabel.maximumNumberOfLines = 2
+        syncLabel.setContentCompressionResistancePriority(.required, for: .vertical)
+        let stack = NSStackView(views: [inputRow, messageLabel, list, footer, invalidSection, syncLabel])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
@@ -178,7 +192,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             stack.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
             messageLabel.heightAnchor.constraint(greaterThanOrEqualToConstant: 18),
         ])
-        for view in [inputRow, messageLabel, list, footer, invalidSection] {
+        for view in [inputRow, messageLabel, list, footer, invalidSection, syncLabel] {
             view.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
         }
         messageLabel.setContentCompressionResistancePriority(.required, for: .vertical)
@@ -217,14 +231,27 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         NSApp.mainMenu = menu
     }
 
-    private func reload() {
-        guard state.begin(.list) else { return }
-        render()
+    private func reload(background: Bool = false) {
+        guard !isRefreshing, !background || (window?.isVisible == true && !state.isSaving), state.begin(.list) else { return }
+        isRefreshing = true
+        if !background { render() }
         server.send(method: "list_user_words", params: EmptyParams(), timeout: 5) {
             [weak self] (result: Result<UserDictionaryReply, ServerError>) in
-            self?.state.complete(result, operation: .list)
-            self?.render()
+            guard let self else { return }
+            self.isRefreshing = false
+            if background {
+                guard self.window?.isVisible == true else { return }
+                self.refresh(result)
+            } else {
+                self.state.complete(result, operation: .list)
+                self.render()
+            }
         }
+    }
+
+    func refresh(_ result: Result<UserDictionaryReply, ServerError>) {
+        state.refresh(result)
+        render(background: true)
     }
 
     @objc private func registerWord(_ sender: Any?) {
@@ -263,34 +290,54 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
 
-    private func render() {
+    private func render(background: Bool = false) {
         let fieldsEnabled = !state.isRegistering
         for field in [readingField, surfaceField] where field.isEnabled != fieldsEnabled {
             field.isEnabled = fieldsEnabled
         }
         registerButton.isEnabled = !state.isSaving
         deleteButton.isEnabled = !state.isSaving && state.selection != nil
-        messageLabel.stringValue = state.message?.text ?? " "
+        let message = state.message?.text ?? " "
+        if messageLabel.stringValue != message { messageLabel.stringValue = message }
         messageLabel.textColor = state.message?.isError == true ? .systemRed : .labelColor
-        countLabel.stringValue = "\(state.entries.count)語"
+        let count = "\(state.entries.count)語"
+        if countLabel.stringValue != count { countLabel.stringValue = count }
         countLabel.isHidden = !state.hasLoadedEntries
         emptyLabel.isHidden = !state.hasLoadedEntries || !state.entries.isEmpty
         invalidSection.isHidden = state.invalidLineCount == 0
-        invalidLabel.stringValue = "読めない行が\(state.invalidLineCount)行あります。変換には使われません。"
+        let invalid = "読めない行が\(state.invalidLineCount)行あります。変換には使われません。"
+        if invalidLabel.stringValue != invalid { invalidLabel.stringValue = invalid }
+        let sync = userDictionarySyncMessage(state.sync)
+        syncLabel.isHidden = sync == nil
+        if syncLabel.stringValue != sync?.text ?? "" {
+            syncLabel.stringValue = sync?.text ?? ""
+            syncLabel.toolTip = sync?.text
+        }
+        syncLabel.textColor = sync?.isError == true ? .systemRed : .secondaryLabelColor
         updatingTable = true
-        table.reloadData()
+        let scroll = table.enclosingScrollView
+        let position = scroll?.contentView.bounds.origin
+        let entriesChanged = renderedEntries != state.entries
+        if entriesChanged {
+            table.reloadData()
+            renderedEntries = state.entries
+        }
         if let selected = state.selection, let index = state.entries.firstIndex(of: selected) {
-            table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-        } else {
+            if table.selectedRow != index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
+        } else if table.selectedRow != -1 {
             table.deselectAll(nil)
         }
+        if entriesChanged, let scroll, let position {
+            scroll.contentView.scroll(to: position)
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
         updatingTable = false
-        if window?.isVisible == true, let announcement = state.takeAnnouncement() {
+        if !background, window?.isVisible == true, let announcement = state.takeAnnouncement() {
             NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: [
                 .announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ])
         }
-        if window?.isKeyWindow == true, let focus = state.takeFocus() {
+        if !background, window?.isKeyWindow == true, let focus = state.takeFocus() {
             window?.makeFirstResponder(focus == .reading ? readingField : surfaceField)
         }
     }

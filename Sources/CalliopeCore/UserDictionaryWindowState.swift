@@ -16,14 +16,17 @@ public struct UserDictionaryEntry: Codable, Equatable, Sendable {
 public struct UserDictionaryReply: Decodable, Sendable {
     public let entries: [UserDictionaryEntry]
     public let invalidLineCount: Int
+    public let sync: UserDictionarySyncState?
 
-    public init(entries: [UserDictionaryEntry], invalidLineCount: Int) {
+    public init(entries: [UserDictionaryEntry], invalidLineCount: Int, sync: UserDictionarySyncState? = nil) {
         self.entries = entries
         self.invalidLineCount = invalidLineCount
+        self.sync = sync
     }
 
     private enum CodingKeys: String, CodingKey {
         case entries
+        case sync
         case invalidLineCount = "invalid_line_count"
     }
 }
@@ -46,6 +49,7 @@ public struct UserDictionaryWindowState: Sendable {
     public var selection: UserDictionaryEntry?
     public private(set) var invalidLineCount = 0
     public private(set) var hasLoadedEntries = false
+    public private(set) var sync: UserDictionarySyncState?
     public private(set) var message: Message?
     public private(set) var focus: Field? = .reading
     private var messageOperation: Operation?
@@ -75,6 +79,7 @@ public struct UserDictionaryWindowState: Sendable {
             hasLoadedEntries = true
             entries = reply.entries
             invalidLineCount = reply.invalidLineCount
+            sync = reply.sync
             if let selection, !entries.contains(selection) { self.selection = nil }
             switch operation {
             case .list:
@@ -122,6 +127,11 @@ public struct UserDictionaryWindowState: Sendable {
         message = nil
         messageOperation = nil
         announcement = nil
+    }
+
+    public mutating func refresh(_ result: Result<UserDictionaryReply, ServerError>) {
+        guard case .success = result else { return }
+        complete(result, operation: .list)
     }
 
     public mutating func takeAnnouncement() -> String? {

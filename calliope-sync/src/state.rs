@@ -5,6 +5,24 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+/// 別の同期先の基準も、和集合になるだけなので捨てても語は失われない。
+pub fn discard_bases(parent: &Path) {
+    if !parent
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let _ = fs::remove_file(entry.path().join("base.tsv"));
+        }
+    }
+}
+
 pub(crate) struct State {
     pub(crate) directory: PathBuf,
     pub(crate) repo: PathBuf,
