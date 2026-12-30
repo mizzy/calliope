@@ -21,4 +21,16 @@ struct UserDictionaryDisplayTextTests {
     func abbreviatesOnlyPathsUnderHome(path: String, home: String, expected: String) {
         #expect(userDictionaryDisplayPath(path, homeDirectory: home) == expected)
     }
+
+    @Test(arguments: [30, 1_000])
+    func previewsTruncateOnlyBeyondLimitWithoutSplittingCharacters(limit: Int) {
+        for character in ["か\u{3099}", "👩‍💻", "□"] {
+            let exact = String(repeating: character, count: limit)
+            #expect(userDictionaryPreviewText(exact, limit: limit).unicodeScalars.elementsEqual(exact.unicodeScalars))
+            let longer = exact + character
+            #expect(userDictionaryPreviewText(longer, limit: limit).unicodeScalars.elementsEqual((exact + "…").unicodeScalars))
+        }
+        #expect(userDictionaryPreviewText("", limit: limit).isEmpty)
+    }
+
 }

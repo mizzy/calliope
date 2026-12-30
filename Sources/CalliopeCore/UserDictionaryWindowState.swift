@@ -45,10 +45,13 @@ public struct UserDictionaryWindowState: Sendable {
     public private(set) var entries: [UserDictionaryEntry] = []
     public var selection: UserDictionaryEntry?
     public private(set) var invalidLineCount = 0
+    public private(set) var hasLoadedEntries = false
     public private(set) var message: Message?
     public private(set) var focus: Field? = .reading
     private var messageOperation: Operation?
     public private(set) var isSaving = false
+    public private(set) var isRegistering = false
+    private var announcement: String?
 
     public init() {}
 
@@ -56,6 +59,7 @@ public struct UserDictionaryWindowState: Sendable {
         if operation != .list {
             guard !isSaving, operation != .delete || selection != nil else { return false }
             isSaving = true
+            isRegistering = operation == .register
             focus = nil
         }
         return true
@@ -65,8 +69,10 @@ public struct UserDictionaryWindowState: Sendable {
         _ result: Result<UserDictionaryReply, ServerError>, operation: Operation, word: UserDictionaryEntry? = nil
     ) {
         if operation != .list { isSaving = false }
+        if operation == .register { isRegistering = false }
         switch result {
         case .success(let reply):
+            hasLoadedEntries = true
             entries = reply.entries
             invalidLineCount = reply.invalidLineCount
             if let selection, !entries.contains(selection) { self.selection = nil }
@@ -75,33 +81,27 @@ public struct UserDictionaryWindowState: Sendable {
                 if messageOperation == .list { clearMessage() }
             case .register:
                 if let word {
-                    message = .init(text: "\(display(word))を登録しました。", isError: false)
-                    messageOperation = operation
+                    showMessage("\(display(word))を登録しました。", isError: false, operation: operation)
                     selection = entries.first { $0 == word }
                 }
                 focus = .reading
             case .delete:
                 if let word {
-                    message = .init(text: "\(display(word))を削除しました。", isError: false)
-                    messageOperation = operation
+                    showMessage("\(display(word))を削除しました。", isError: false, operation: operation)
                 }
                 selection = nil
             }
         case .failure(let error):
-            messageOperation = operation
+            if operation == .list, messageOperation == .register || messageOperation == .delete { return }
             if operation == .register { focus = .reading }
             switch error {
             case .remote(let code, let text):
                 if code == -32003, let word {
-                    message = .init(text: "\(display(word))は、\(text)", isError: true)
+                    showMessage("\(display(word))は、\(text)", isError: true, operation: operation)
                 } else {
-                    message = .init(text: text, isError: true)
+                    showMessage(text, isError: true, operation: operation)
                 }
-                switch code {
-                case -32001, -32003: focus = .reading
-                case -32002: focus = .surface
-                default: break
-                }
+                if operation == .register, code == -32002 { focus = .surface }
             case .timeout, .disconnected, .invalidResponse, .invalidRequest:
                 let text: String
                 switch operation {
@@ -112,7 +112,7 @@ public struct UserDictionaryWindowState: Sendable {
                 case .delete:
                     text = "Calliopeから応答がありませんでした。削除できたかどうかは、窓を開き直して確かめてください。"
                 }
-                message = .init(text: text, isError: true)
+                showMessage(text, isError: true, operation: operation)
             }
         }
     }
@@ -120,6 +120,18 @@ public struct UserDictionaryWindowState: Sendable {
     public mutating func clearMessage() {
         message = nil
         messageOperation = nil
+        announcement = nil
+    }
+
+    public mutating func takeAnnouncement() -> String? {
+        defer { announcement = nil }
+        return announcement
+    }
+
+    private mutating func showMessage(_ text: String, isError: Bool, operation: Operation) {
+        message = .init(text: text, isError: isError)
+        messageOperation = operation
+        announcement = text
     }
 
     public mutating func takeFocus() -> Field? {
@@ -128,6 +140,8 @@ public struct UserDictionaryWindowState: Sendable {
     }
 
     private func display(_ word: UserDictionaryEntry) -> String {
-        "「\(word.reading)」→「\(userDictionaryDisplayText(word.surface).text)」"
+        let reading = userDictionaryPreviewText(word.reading, limit: 30)
+        let surface = userDictionaryDisplayText(userDictionaryPreviewText(word.surface, limit: 30)).text
+        return "「\(reading)」→「\(surface)」"
     }
 }

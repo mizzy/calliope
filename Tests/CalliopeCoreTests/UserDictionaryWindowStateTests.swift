@@ -255,4 +255,126 @@ struct UserDictionaryWindowStateTests {
         #expect(focus == .reading)
         #expect(state.focus == nil)
     }
+
+    @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
+    func onlyRegistrationDisablesEditing(operation: UserDictionaryWindowState.Operation) {
+        var state = UserDictionaryWindowState()
+        state.selection = other
+        _ = state.takeFocus()
+        #expect(state.begin(operation) == true)
+        #expect(state.isSaving)
+        #expect(state.isRegistering == (operation == .register))
+        #expect(state.focus == nil)
+        #expect(state.begin(.list) == true)
+        state.complete(.success(reply([other])), operation: .list)
+        #expect(state.isRegistering == (operation == .register))
+        state.complete(.success(reply([word])), operation: operation, word: operation == .register ? word : other)
+        #expect(!state.isRegistering)
+        #expect(!state.isSaving)
+        #expect(state.focus == (operation == .register ? .reading : nil))
+    }
+
+    @Test(arguments: [ServerError.timeout, .remote(code: -32002, message: "表記のエラー")])
+    func deletionFailureDoesNotRequestFocusOrDisableEditing(error: ServerError) {
+        var state = UserDictionaryWindowState()
+        state.selection = other
+        _ = state.takeFocus()
+        #expect(state.begin(.delete) == true)
+        #expect(!state.isRegistering)
+        state.complete(.failure(error), operation: .delete, word: other)
+        #expect(state.focus == nil)
+        #expect(!state.isRegistering)
+    }
+
+    @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
+    func failedListKeepsMutationResultAndItsAnnouncement(operation: UserDictionaryWindowState.Operation) {
+        for result in [Result<UserDictionaryReply, ServerError>.success(reply([word])), .failure(.timeout),
+                       .failure(.remote(code: -32004, message: "保存できませんでした。（権限がありません）"))] {
+            var state = UserDictionaryWindowState()
+            state.selection = other
+            #expect(state.begin(operation) == true)
+            state.complete(result, operation: operation, word: operation == .register ? word : other)
+            let message = state.message
+            for error in [ServerError.timeout, .remote(code: -32004, message: "ユーザー辞書を読み込めませんでした。（権限がありません）")] {
+                #expect(state.begin(.list) == true)
+                state.complete(.failure(error), operation: .list)
+                #expect(state.message == message)
+            }
+            let announcement = state.takeAnnouncement()
+            #expect(announcement == message?.text)
+            let repeated = state.takeAnnouncement()
+            #expect(repeated == nil)
+        }
+    }
+
+    @Test
+    func emptyListIsShownOnlyAfterAnAuthoritativeReply() {
+        var state = UserDictionaryWindowState()
+        #expect(!state.hasLoadedEntries)
+        #expect(state.begin(.list) == true)
+        #expect(!state.hasLoadedEntries)
+        state.complete(.failure(.timeout), operation: .list)
+        #expect(!state.hasLoadedEntries)
+        #expect(state.begin(.list) == true)
+        state.complete(.success(reply([])), operation: .list)
+        #expect(state.hasLoadedEntries)
+        #expect(state.entries.isEmpty)
+        state.complete(.failure(.timeout), operation: .list)
+        #expect(state.hasLoadedEntries)
+        var mutation = UserDictionaryWindowState()
+        #expect(mutation.begin(.register) == true)
+        mutation.complete(.success(reply([word])), operation: .register, word: word)
+        #expect(mutation.hasLoadedEntries)
+    }
+
+    @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
+    func mutationMessagesLimitEachFieldToThirtyCharacters(operation: UserDictionaryWindowState.Operation) {
+        for count in [30, 31, 10_000] {
+            let entry = UserDictionaryEntry(reading: String(repeating: "あ", count: count), surface: String(repeating: "👩‍💻", count: count))
+            var state = UserDictionaryWindowState()
+            state.selection = entry
+            #expect(state.begin(operation) == true)
+            state.complete(.success(reply([entry])), operation: operation, word: entry)
+            let reading = String(repeating: "あ", count: 30) + (count > 30 ? "…" : "")
+            let surface = String(repeating: "👩‍💻", count: 30) + (count > 30 ? "…" : "")
+            let suffix = operation == .register ? "を登録しました。" : "を削除しました。"
+            #expect(state.message?.text == "「\(reading)」→「\(surface)」\(suffix)")
+            #expect(state.entries == [entry])
+            #expect(state.entries.first?.surface.unicodeScalars.elementsEqual(entry.surface.unicodeScalars) == true)
+        }
+    }
+
+    @Test
+    func duplicateMessageAlsoLimitsBothFields() {
+        let entry = UserDictionaryEntry(reading: String(repeating: "あ", count: 31), surface: String(repeating: "　", count: 31))
+        var state = UserDictionaryWindowState()
+        #expect(state.begin(.register) == true)
+        state.complete(.failure(.remote(code: -32003, message: "もう登録されています。")), operation: .register, word: entry)
+        #expect(state.message?.text == "「\(String(repeating: "あ", count: 30))…」→「\(String(repeating: "□", count: 30))…」は、もう登録されています。")
+    }
+
+    @Test
+    func newMessagesAreAnnouncedOnceIncludingAnIdenticalLaterResult() {
+        var state = UserDictionaryWindowState()
+        let initial = state.takeAnnouncement()
+        #expect(initial == nil)
+        for _ in 0..<2 {
+            #expect(state.begin(.register) == true)
+            state.complete(.failure(.timeout), operation: .register, word: word)
+            let announcement = state.takeAnnouncement()
+            #expect(announcement == state.message?.text)
+            let repeated = state.takeAnnouncement()
+            #expect(repeated == nil)
+            #expect(state.begin(.list) == true)
+            state.complete(.success(reply([word])), operation: .list)
+            let reread = state.takeAnnouncement()
+            #expect(reread == nil)
+        }
+        #expect(state.begin(.register) == true)
+        state.complete(.success(reply([word])), operation: .register, word: word)
+        state.clearMessage()
+        let cleared = state.takeAnnouncement()
+        #expect(cleared == nil)
+    }
+
 }

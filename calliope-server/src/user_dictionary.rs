@@ -8,9 +8,17 @@ use std::io::{self, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 const MAX_WRITE_ATTEMPTS: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WriteStage {
+    AfterRead,
+    BeforeAppend,
+    BeforeRename,
+    AfterWrite,
+}
 
 pub(super) struct UserDictionaryFile {
     path: Option<PathBuf>,
@@ -63,6 +71,9 @@ impl RpcError {
             io::ErrorKind::ReadOnlyFilesystem => "書き込めない場所です".to_owned(),
             io::ErrorKind::StorageFull => "空き容量がありません".to_owned(),
             io::ErrorKind::IsADirectory => "ディレクトリになっています".to_owned(),
+            io::ErrorKind::InvalidInput => "ファイルの指定が正しくありません".to_owned(),
+            io::ErrorKind::NotFound if reading => "ファイルが見つかりません".to_owned(),
+            io::ErrorKind::NotFound => "保存する場所が見つかりません".to_owned(),
             _ => error.to_string(),
         };
         let action = if reading {
@@ -146,13 +157,22 @@ impl UserDictionaryFile {
 
     pub(super) fn register(&mut self, reading: &str, surface: &str) -> Result<Value, RpcError> {
         let entry = validated_entry(reading, surface)?;
+        self.register_with(&entry, |_, _| {})
+    }
+
+    fn register_with(
+        &mut self,
+        entry: &UserEntry,
+        mut checkpoint: impl FnMut(WriteStage, &Path),
+    ) -> Result<Value, RpcError> {
         let path = self.configured_path()?.to_owned();
         for _ in 0..MAX_WRITE_ATTEMPTS {
             let snapshot = Snapshot::read(&path)?;
+            checkpoint(WriteStage::AfterRead, &path);
             let dictionary = UserDictionary::read(&snapshot.bytes);
             if dictionary
-                .lookup(reading)
-                .any(|existing| existing == &entry)
+                .lookup(entry.reading().as_str())
+                .any(|existing| existing == entry)
             {
                 return Err(RpcError {
                     code: -32003,
@@ -179,7 +199,8 @@ impl UserDictionaryFile {
             {
                 continue;
             }
-            let appended = append_entry(&snapshot.bytes, &entry);
+            checkpoint(WriteStage::BeforeAppend, &path);
+            let appended = append_entry(&snapshot.bytes, entry);
             append_transaction(&mut file, |file| {
                 file.write_all(&appended)?;
                 file.sync_all()
@@ -187,33 +208,53 @@ impl UserDictionaryFile {
             let mut bytes = snapshot.bytes;
             bytes.extend_from_slice(&appended);
             self.cache(&bytes, None);
-            return Ok(self.read_current()?);
+            checkpoint(WriteStage::AfterWrite, &path);
+            match self.read_current() {
+                Ok(response) => {
+                    if self
+                        .dictionary
+                        .lookup(entry.reading().as_str())
+                        .any(|existing| existing == entry)
+                    {
+                        return Ok(response);
+                    }
+                }
+                Err(_) => return Ok(self.entries_response()),
+            }
         }
         Err(concurrent_change().into())
     }
 
     pub(super) fn delete(&mut self, reading: &str, surface: &str) -> Result<Value, RpcError> {
         let entry = validated_entry(reading, surface)?;
-        self.delete_with(&entry, |_| {})
+        self.delete_with(&entry, |_, _| {})
     }
 
     fn delete_with(
         &mut self,
         entry: &UserEntry,
-        mut before_rename: impl FnMut(&Path),
+        mut checkpoint: impl FnMut(WriteStage, &Path),
     ) -> Result<Value, RpcError> {
         let path = self.configured_path()?.to_owned();
         for _ in 0..MAX_WRITE_ATTEMPTS {
             let snapshot = Snapshot::read(&path)?;
+            let resolved = match fs::canonicalize(&path) {
+                Ok(resolved) => Some(resolved),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+                Err(error) => return Err(error.into()),
+            };
+            let parent = resolved
+                .as_deref()
+                .unwrap_or(&path)
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            cleanup_old_temporary_files(parent, SystemTime::now());
             let Some(remaining) = remove_entry(&snapshot.bytes, entry) else {
                 self.cache(&snapshot.bytes, snapshot.signature);
                 return Ok(self.entries_response());
             };
-            let resolved = match fs::canonicalize(&path) {
-                Ok(resolved) => resolved,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-                Err(error) => return Err(error.into()),
-            };
+            let Some(resolved) = resolved else { continue };
             // renameだけでは読み取り専用のファイルも置換できるため、先に書き込み権限を確かめる。
             let writable = OpenOptions::new().write(true).open(&resolved)?;
             let metadata = writable.metadata()?;
@@ -231,7 +272,7 @@ impl UserDictionaryFile {
                 .file
                 .set_permissions(snapshot.permissions.expect("既存のファイルには権限がある"))?;
             temporary.file.sync_all()?;
-            before_rename(&temporary.path);
+            checkpoint(WriteStage::BeforeRename, &temporary.path);
             if FileSignature::at_path(&path)? != snapshot.signature
                 || fs::canonicalize(&path)? != resolved
             {
@@ -239,7 +280,10 @@ impl UserDictionaryFile {
             }
             fs::rename(&temporary.path, &resolved)?;
             self.cache(&remaining, None);
-            return Ok(self.read_current()?);
+            checkpoint(WriteStage::AfterWrite, &path);
+            return Ok(self
+                .read_current()
+                .unwrap_or_else(|_| self.entries_response()));
         }
         Err(concurrent_change().into())
     }
@@ -335,6 +379,44 @@ fn append_transaction(
         return Err(error);
     }
     Ok(())
+}
+
+fn cleanup_old_temporary_files(parent: &Path, now: SystemTime) {
+    let Ok(entries) = fs::read_dir(parent) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some((pid, sequence)) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(".calliope-user-dictionary-"))
+            .and_then(|name| name.strip_suffix(".tmp"))
+            .and_then(|name| name.split_once('-'))
+        else {
+            continue;
+        };
+        if ![pid, sequence]
+            .iter()
+            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            continue;
+        }
+        let Ok(metadata) = fs::symlink_metadata(entry.path()) else {
+            continue;
+        };
+        if !metadata.is_file() {
+            continue;
+        }
+        let Ok(modified) = metadata.modified() else {
+            continue;
+        };
+        if now
+            .duration_since(modified)
+            .is_ok_and(|age| age >= Duration::from_secs(60))
+        {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 struct TemporaryFile {
@@ -434,7 +516,10 @@ mod tests {
         let entry = UserEntry::new("よみ", "削除する語").unwrap();
         let mut attempts = 0;
         let result = dictionary
-            .delete_with(&entry, |_| {
+            .delete_with(&entry, |stage, _| {
+                if stage != WriteStage::BeforeRename {
+                    return;
+                }
                 attempts += 1;
                 if attempts == 1 {
                     fs::write(&path, "よみ\t削除する語\nあい\t外で追加した語\r\n").unwrap();
@@ -458,7 +543,10 @@ mod tests {
         let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
         let entry = UserEntry::new("よみ", "削除する語").unwrap();
         let mut attempts = 0;
-        let result = dictionary.delete_with(&entry, |_| {
+        let result = dictionary.delete_with(&entry, |stage, _| {
+            if stage != WriteStage::BeforeRename {
+                return;
+            }
             attempts += 1;
             fs::write(
                 &path,
@@ -482,6 +570,10 @@ mod tests {
             (io::ErrorKind::ReadOnlyFilesystem, "書き込めない場所です"),
             (io::ErrorKind::StorageFull, "空き容量がありません"),
             (io::ErrorKind::IsADirectory, "ディレクトリになっています"),
+            (
+                io::ErrorKind::InvalidInput,
+                "ファイルの指定が正しくありません",
+            ),
         ] {
             assert_eq!(
                 RpcError::io(io::Error::from(kind), false).message,
@@ -492,6 +584,18 @@ mod tests {
                 format!("ユーザー辞書を読み込めませんでした。（{reason}）")
             );
         }
+        assert_eq!(
+            RpcError::io(io::Error::from(io::ErrorKind::NotFound), false).message,
+            "保存できませんでした。（保存する場所が見つかりません）"
+        );
+        assert_eq!(
+            RpcError::io(io::Error::from(io::ErrorKind::NotFound), true).message,
+            "ユーザー辞書を読み込めませんでした。（ファイルが見つかりません）"
+        );
+        assert_eq!(
+            RpcError::io(io::Error::from_raw_os_error(22), false).message,
+            "保存できませんでした。（ファイルの指定が正しくありません）"
+        );
         assert_eq!(
             RpcError::io(io::Error::other("OSの理由"), false).message,
             "保存できませんでした。（OSの理由）"
@@ -506,8 +610,11 @@ mod tests {
         fs::write(&path, original).unwrap();
         let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
         let entry = UserEntry::new("よみ", "削除する語").unwrap();
-        let result =
-            dictionary.delete_with(&entry, |temporary| fs::remove_file(temporary).unwrap());
+        let result = dictionary.delete_with(&entry, |stage, temporary| {
+            if stage == WriteStage::BeforeRename {
+                fs::remove_file(temporary).unwrap();
+            }
+        });
         assert_eq!(result.unwrap_err().code, -32004);
         assert_eq!(fs::read(&path).unwrap(), original.as_bytes());
         assert_eq!(fs::read_dir(&directory.0).unwrap().count(), 1);
@@ -533,6 +640,254 @@ mod tests {
                 response["result"],
                 json!({"entries":expected,"invalid_line_count":0})
             );
+        }
+    }
+
+    #[test]
+    fn registration_retries_if_an_existing_file_changes_after_read() {
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        let replacement = directory.0.join("replacement.tsv");
+        fs::write(&path, "さとう\t最初の語\n").unwrap();
+        let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+        let entry = UserEntry::new("よみ", "登録語").unwrap();
+        let mut reads = 0;
+        let result = dictionary
+            .register_with(&entry, |stage, _| {
+                if stage == WriteStage::AfterRead {
+                    reads += 1;
+                    if reads == 1 {
+                        fs::write(&replacement, "あい\t外で追加した語").unwrap();
+                        fs::rename(&replacement, &path).unwrap();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(reads, 2);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "あい\t外で追加した語\nよみ\t登録語\n"
+        );
+        assert_eq!(
+            result,
+            json!({"entries":[{"reading":"あい","surface":"外で追加した語"},{"reading":"よみ","surface":"登録語"}],"invalid_line_count":0})
+        );
+    }
+
+    #[test]
+    fn registration_retries_if_a_nonempty_file_is_created_after_reading_absence() {
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+        let entry = UserEntry::new("よみ", "登録語").unwrap();
+        let mut reads = 0;
+        let result = dictionary
+            .register_with(&entry, |stage, _| {
+                if stage == WriteStage::AfterRead {
+                    reads += 1;
+                    if reads == 1 {
+                        fs::write(&path, "あい\t外で追加した語").unwrap();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(reads, 2);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "あい\t外で追加した語\nよみ\t登録語\n"
+        );
+        assert_eq!(result["entries"].as_array().unwrap().len(), 2);
+        assert_eq!(result["invalid_line_count"], 0);
+    }
+
+    #[test]
+    fn registration_retries_if_path_is_replaced_between_signature_check_and_append() {
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        let previous = directory.0.join("previous.tsv");
+        fs::write(&path, "さとう\t前のファイル\n").unwrap();
+        let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+        let entry = UserEntry::new("よみ", "登録語").unwrap();
+        let mut appends = 0;
+        let result = dictionary
+            .register_with(&entry, |stage, _| {
+                if stage == WriteStage::BeforeAppend {
+                    appends += 1;
+                    if appends == 1 {
+                        fs::rename(&path, &previous).unwrap();
+                        fs::write(&path, "あい\t新しいファイル\r\n").unwrap();
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(appends, 2);
+        assert_eq!(
+            fs::read_to_string(&previous).unwrap(),
+            "さとう\t前のファイル\nよみ\t登録語\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "あい\t新しいファイル\r\nよみ\t登録語\n"
+        );
+        assert_eq!(result["entries"][0]["surface"], "新しいファイル");
+        assert_eq!(result["entries"][1]["surface"], "登録語");
+        assert_eq!(dictionary.dictionary().lookup("よみ").count(), 1);
+    }
+
+    #[test]
+    fn registration_stops_after_bounded_retries_when_replacements_keep_losing_the_append() {
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        let replacement = directory.0.join("replacement.tsv");
+        fs::write(&path, "あい\t外部の語0\n").unwrap();
+        let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+        let entry = UserEntry::new("よみ", "登録語").unwrap();
+        let mut appends = 0;
+        let result = dictionary.register_with(&entry, |stage, _| {
+            if stage == WriteStage::BeforeAppend {
+                appends += 1;
+                fs::write(&replacement, format!("あい\t外部の語{appends}\n")).unwrap();
+                fs::rename(&replacement, &path).unwrap();
+            }
+        });
+        assert_eq!(result.unwrap_err().code, -32004);
+        assert_eq!(appends, MAX_WRITE_ATTEMPTS);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("あい\t外部の語{appends}\n")
+        );
+        assert_eq!(dictionary.dictionary().lookup("よみ").count(), 0);
+    }
+
+    #[test]
+    fn successful_writes_return_cached_entries_if_rereading_is_denied() {
+        use std::os::unix::fs::PermissionsExt;
+        for registering in [true, false] {
+            let directory = Directory::new();
+            let path = directory.0.join("user.tsv");
+            let mut original = "\u{feff}あい\t既存の語\r\n".as_bytes().to_vec();
+            original.extend_from_slice(b"\xff\r\n");
+            if !registering {
+                original.extend_from_slice("よみ\t登録語\n".as_bytes());
+            }
+            fs::write(&path, &original).unwrap();
+            let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+            let entry = UserEntry::new("よみ", "登録語").unwrap();
+            let mut writes = 0;
+            let mut deny_reread = |stage, _: &Path| {
+                if stage == WriteStage::AfterWrite {
+                    writes += 1;
+                    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+                }
+            };
+            let result = if registering {
+                dictionary.register_with(&entry, &mut deny_reread)
+            } else {
+                dictionary.delete_with(&entry, &mut deny_reread)
+            };
+            let listed = dictionary.list();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(writes, 1);
+            let result = result.unwrap();
+            let mut entries = vec![json!({"reading":"あい","surface":"既存の語"})];
+            if registering {
+                entries.push(json!({"reading":"よみ","surface":"登録語"}));
+            }
+            assert_eq!(result, json!({"entries":entries,"invalid_line_count":1}));
+            assert_eq!(listed.unwrap_err().code, -32004);
+            let mut expected = "\u{feff}あい\t既存の語\r\n".as_bytes().to_vec();
+            expected.extend_from_slice(b"\xff\r\n");
+            if registering {
+                expected.extend_from_slice("よみ\t登録語\n".as_bytes());
+            }
+            assert_eq!(fs::read(&path).unwrap(), expected);
+        }
+    }
+
+    fn write_aged_file(path: &Path, modified: SystemTime) {
+        fs::write(path, b"temporary bytes").unwrap();
+        File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    #[test]
+    fn temporary_cleanup_requires_the_exact_name_and_at_least_sixty_seconds() {
+        use std::time::Duration;
+        let directory = Directory::new();
+        let now = SystemTime::now();
+        let old = now - Duration::from_secs(60);
+        let names = [
+            (".calliope-user-dictionary-123-0.tmp", old, false),
+            (
+                ".calliope-user-dictionary-123-1.tmp",
+                now - Duration::from_secs(59),
+                true,
+            ),
+            (
+                ".calliope-user-dictionary-123-2.tmp",
+                now + Duration::from_secs(60),
+                true,
+            ),
+            (".calliope-user-dictionary-other.tmp", old, true),
+            (".calliope-user-dictionary-123-.tmp", old, true),
+            (".calliope-user-dictionary--1.tmp", old, true),
+            (".calliope-user-dictionary-123-a.tmp", old, true),
+            (".calliope-user-dictionary-123-1-2.tmp", old, true),
+            (".calliope-user-dictionary-123-3.tmp.bak", old, true),
+            ("calliope-user-dictionary-123-4.tmp", old, true),
+        ];
+        for (name, modified, _) in names {
+            write_aged_file(&directory.0.join(name), modified);
+        }
+        let matching_directory = directory.0.join(".calliope-user-dictionary-123-5.tmp");
+        fs::create_dir(&matching_directory).unwrap();
+        File::open(&matching_directory)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let link = directory.0.join(".calliope-user-dictionary-123-6.tmp");
+        std::os::unix::fs::symlink(
+            directory.0.join(".calliope-user-dictionary-other.tmp"),
+            &link,
+        )
+        .unwrap();
+        cleanup_old_temporary_files(&directory.0, now);
+        for (name, _, keep) in names {
+            assert_eq!(directory.0.join(name).exists(), keep, "{name}");
+        }
+        assert!(matching_directory.is_dir());
+        assert!(fs::symlink_metadata(link).unwrap().file_type().is_symlink());
+        cleanup_old_temporary_files(&directory.0.join("missing-directory"), now);
+    }
+
+    #[test]
+    fn deletion_cleans_old_temporary_files_in_the_resolved_directory_even_for_absent_words() {
+        use std::time::Duration;
+        let directory = Directory::new();
+        let target_directory = directory.0.join("target");
+        fs::create_dir(&target_directory).unwrap();
+        let target = target_directory.join("user.tsv");
+        let link = directory.0.join("user.tsv");
+        fs::write(&target, "よみ\t削除する語\n").unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let stale = target_directory.join(".calliope-user-dictionary-123-0.tmp");
+        let recent = target_directory.join(".calliope-user-dictionary-123-1.tmp");
+        let elsewhere = directory.0.join(".calliope-user-dictionary-123-0.tmp");
+        let old = SystemTime::now() - Duration::from_secs(120);
+        write_aged_file(&recent, SystemTime::now());
+        write_aged_file(&elsewhere, old);
+        let mut dictionary = UserDictionaryFile::new(Some(link));
+        for _ in 0..2 {
+            write_aged_file(&stale, old);
+            let result = dictionary.delete("よみ", "削除する語").unwrap();
+            assert_eq!(result["entries"], json!([]));
+            assert!(!stale.exists());
+            assert!(recent.exists());
+            assert!(elsewhere.exists());
         }
     }
 }

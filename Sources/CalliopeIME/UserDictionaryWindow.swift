@@ -13,6 +13,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
     private let readingField = NSTextField()
     private let surfaceField = NSTextField()
     private let surfaceEditor = NSTextView(frame: .zero)
+    private let fieldUndoHistory = UserDictionaryFieldUndoHistory()
     private let registerButton = NSButton(title: "登録", target: nil, action: nil)
     private let deleteButton = NSButton(title: "削除", target: nil, action: nil)
     private let messageLabel = NSTextField(wrappingLabelWithString: " ")
@@ -70,7 +71,9 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
     }
 
     func controlTextDidBeginEditing(_ notification: Notification) {
-        ((notification.object as? NSTextField)?.currentEditor() as? NSTextView)?.allowsUndo = true
+        guard let editor = (notification.object as? NSTextField)?.currentEditor() as? NSTextView else { return }
+        editor.allowsUndo = true
+        fieldUndoHistory.remember(editor.undoManager)
     }
 
     private func configureSurfaceEditor() {
@@ -83,6 +86,9 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         surfaceEditor.isAutomaticSpellingCorrectionEnabled = false
         surfaceEditor.isAutomaticDataDetectionEnabled = false
         surfaceEditor.isAutomaticLinkDetectionEnabled = false
+        surfaceEditor.smartInsertDeleteEnabled = false
+        surfaceEditor.isAutomaticTextCompletionEnabled = false
+        surfaceEditor.inlinePredictionType = .no
     }
 
     private func buildInterface() {
@@ -94,6 +100,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             // 単一行モードは貼り付けた改行も除くため使わない。
             field.cell?.usesSingleLineMode = false
         }
+        messageLabel.maximumNumberOfLines = 3
         readingField.setAccessibilityLabel("読み")
         surfaceField.setAccessibilityLabel("表記")
         readingField.nextKeyView = surfaceField
@@ -258,6 +265,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             guard let self else { return }
             self.state.complete(result, operation: operation, word: word)
             if operation == .register, case .success = result {
+                self.fieldUndoHistory.clear()
                 self.readingField.stringValue = ""
                 self.surfaceField.stringValue = ""
             }
@@ -266,14 +274,17 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
     }
 
     private func render() {
-        readingField.isEnabled = !state.isSaving
-        surfaceField.isEnabled = !state.isSaving
+        let fieldsEnabled = !state.isRegistering
+        for field in [readingField, surfaceField] where field.isEnabled != fieldsEnabled {
+            field.isEnabled = fieldsEnabled
+        }
         registerButton.isEnabled = !state.isSaving
         deleteButton.isEnabled = !state.isSaving && state.selection != nil
         messageLabel.stringValue = state.message?.text ?? " "
         messageLabel.textColor = state.message?.isError == true ? .systemRed : .labelColor
         countLabel.stringValue = "\(state.entries.count)語"
-        emptyLabel.isHidden = !state.entries.isEmpty
+        countLabel.isHidden = !state.hasLoadedEntries
+        emptyLabel.isHidden = !state.hasLoadedEntries || !state.entries.isEmpty
         invalidSection.isHidden = state.invalidLineCount == 0
         invalidLabel.stringValue = "読めない行が\(state.invalidLineCount)行あります。変換には使われません。"
         updatingTable = true
@@ -285,6 +296,11 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             table.deselectAll(nil)
         }
         updatingTable = false
+        if window?.isVisible == true, let announcement = state.takeAnnouncement() {
+            NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: [
+                .announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
         if window?.isKeyWindow == true, let focus = state.takeFocus() {
             window?.makeFirstResponder(focus == .reading ? readingField : surfaceField)
         }
@@ -331,7 +347,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
                               range: NSRange(location: range.lowerBound, length: range.count))
         }
         cell.textField?.attributedStringValue = text
-        cell.toolTip = display.text
+        cell.toolTip = userDictionaryPreviewText(display.text, limit: 1_000)
         return cell
     }
 }

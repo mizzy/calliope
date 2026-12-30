@@ -19,3 +19,8 @@ public func userDictionaryDisplayText(_ surface: String) -> UserDictionaryDispla
     }
     return UserDictionaryDisplayText(text: text, spacePlaceholderRanges: ranges)
 }
+
+public func userDictionaryPreviewText(_ text: String, limit: Int) -> String {
+    let preview = text.prefix(limit)
+    return String(preview) + (preview.endIndex == text.endIndex ? "" : "…")
+}
