@@ -1,6 +1,6 @@
 # Calliope
 
-macOS用の日本語入力メソッド（IME）です。自作のLLM推論エンジン[Pyxis](https://github.com/mizzy/pyxis)と組み合わせることを目指しています。
+macOS用の日本語入力メソッド（IME）です。自作のLLM推論エンジン[Pyxis](https://github.com/mizzy/pyxis)で、変換候補を並べ替えます。
 
 名前は、ギリシャ神話で弁舌と叙事詩をつかさどるムーサ、[カリオペ](https://ja.wikipedia.org/wiki/カリオペー)から取りました。
 
