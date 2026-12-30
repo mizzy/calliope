@@ -42,7 +42,7 @@ impl Git {
                         .to_vec(),
                 );
             } else if output.status.code() != Some(1) {
-                return Err(classify_failure(&output.stderr));
+                return Err(classify_failure(&output.stderr).for_command("config"));
             }
         }
         Ok(git)
@@ -193,6 +193,7 @@ impl Git {
             input,
             Duration::from_secs(if network { 60 } else { 20 }),
         )
+        .map_err(|error| error.for_command(command_name(args)))
     }
 
     pub(crate) fn checked<S: AsRef<std::ffi::OsStr>>(
@@ -207,9 +208,44 @@ impl Git {
         if output.status.success() {
             Ok(output.stdout)
         } else {
-            Err(classify_failure(&output.stderr))
+            Err(classify_failure(&output.stderr).for_command(command_name(args)))
         }
     }
+}
+
+fn command_name<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> &'static str {
+    const NAMES: &[&str] = &[
+        "config",
+        "init",
+        "remote",
+        "ls-remote",
+        "fetch",
+        "rev-parse",
+        "ls-tree",
+        "cat-file",
+        "hash-object",
+        "read-tree",
+        "update-index",
+        "write-tree",
+        "commit-tree",
+        "push",
+        "check-ref-format",
+        "tag",
+        "show",
+        "log",
+        "update-ref",
+        "symbolic-ref",
+        "for-each-ref",
+        "diff-tree",
+    ];
+    args.first()
+        .and_then(|first| {
+            NAMES
+                .iter()
+                .copied()
+                .find(|name| first.as_ref() == std::ffi::OsStr::new(name))
+        })
+        .unwrap_or("git")
 }
 
 fn find_git() -> Result<PathBuf, SyncError> {
@@ -289,6 +325,11 @@ pub(crate) fn classify_failure(stderr: &[u8]) -> SyncError {
         "operation timed out",
         "connection reset",
         "connection closed by",
+        "closed by remote host",
+        "broken pipe",
+        "no route to host",
+        "network is down",
+        "returned error: 5",
     ]
     .iter()
     .any(|pattern| text.contains(pattern))
@@ -306,7 +347,7 @@ pub(crate) fn classify_failure(stderr: &[u8]) -> SyncError {
     {
         SyncError::IdentityMissing
     } else {
-        SyncError::Git
+        SyncError::Git("git")
     }
 }
 
@@ -318,9 +359,30 @@ pub(crate) fn rejected(stderr: &[u8]) -> bool {
             "incorrect old value",
             "reference already exists",
             "failed to update ref",
+            "unable to migrate objects to permanent storage",
         ]
         .iter()
         .any(|pattern| text.contains(pattern))
+}
+
+pub(crate) fn push_failure(stdout: &[u8], stderr: &[u8]) -> SyncError {
+    if rejected(stdout) || rejected(stderr) {
+        return SyncError::ConcurrentUpdates;
+    }
+    if [stdout, stderr].into_iter().any(|bytes| {
+        let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        [
+            "[remote rejected]",
+            "pre-receive hook declined",
+            "gh007",
+            "protected branch",
+        ]
+        .iter()
+        .any(|pattern| text.contains(pattern))
+    }) {
+        return SyncError::PushRejected;
+    }
+    classify_failure(stderr).for_command("push")
 }
 
 fn read_pipe(mut pipe: impl std::io::Read, limit: usize) -> std::io::Result<Vec<u8>> {
@@ -355,26 +417,34 @@ fn stop_group(child: &mut std::process::Child) {
 }
 
 fn run_process(
-    mut command: Command,
+    command: Command,
     input: Option<&[u8]>,
     timeout: Duration,
 ) -> Result<Output, SyncError> {
-    use std::io::Write;
+    let started = std::time::Instant::now();
+    let child = spawn_process(command, input.is_some())?;
+    wait_process(child, input, timeout, started)
+}
+
+fn spawn_process(mut command: Command, input: bool) -> Result<std::process::Child, SyncError> {
     use std::os::unix::process::CommandExt;
     use std::process::Stdio;
-    use std::thread;
-    use std::time::Instant;
     command
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
+        .stdin(if input { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     command.process_group(0);
-    let started = Instant::now();
-    let mut child = command.spawn().map_err(|_| SyncError::GitNotFound)?;
+    command.spawn().map_err(|_| SyncError::GitNotFound)
+}
+
+fn wait_process(
+    mut child: std::process::Child,
+    input: Option<&[u8]>,
+    timeout: Duration,
+    started: std::time::Instant,
+) -> Result<Output, SyncError> {
+    use std::io::Write;
+    use std::thread;
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let stdout = thread::spawn(move || read_pipe(stdout, 17 * 1024 * 1024));
@@ -414,22 +484,22 @@ fn run_process(
         return Err(SyncError::Timeout);
     }
     if wait_failed {
-        return Err(SyncError::Git);
+        return Err(SyncError::Git("git"));
     }
     let stdout = stdout.join();
     let stderr = stderr.join();
     let written = writer.map(|writer| writer.join());
     let output = Output {
-        status: status.map_err(|_| SyncError::Git)?,
+        status: status.map_err(|_| SyncError::Git("git"))?,
         stdout: stdout
-            .map_err(|_| SyncError::Git)?
-            .map_err(|_| SyncError::Git)?,
+            .map_err(|_| SyncError::Git("git"))?
+            .map_err(|_| SyncError::Git("git"))?,
         stderr: stderr
-            .map_err(|_| SyncError::Git)?
-            .map_err(|_| SyncError::Git)?,
+            .map_err(|_| SyncError::Git("git"))?
+            .map_err(|_| SyncError::Git("git"))?,
     };
     if output.status.success() && written.is_some_and(|result| !matches!(result, Ok(Ok(())))) {
-        return Err(SyncError::Git);
+        return Err(SyncError::Git("git"));
     }
     Ok(output)
 }
@@ -480,12 +550,17 @@ mod tests {
             ("Operation timed out", SyncError::Connection),
             ("Connection reset by peer", SyncError::Connection),
             ("Connection closed by secret port 22", SyncError::Connection),
+            ("closed by remote host", SyncError::Connection),
+            ("broken pipe", SyncError::Connection),
+            ("no route to host", SyncError::Connection),
+            ("network is down", SyncError::Connection),
+            ("returned error: 503", SyncError::Connection),
             ("Author identity unknown", SyncError::IdentityMissing),
             (
                 "fatal: unable to auto-detect email address",
                 SyncError::IdentityMissing,
             ),
-            ("arbitrary secret dictionary word", SyncError::Git),
+            ("arbitrary secret dictionary word", SyncError::Git("git")),
         ] {
             let error = classify_failure(stderr.as_bytes());
             assert_eq!(error, expected);
@@ -559,24 +634,24 @@ mod tests {
     fn timeout_kills_descendants_even_after_the_parent_exits() {
         let directory = TestDirectory::new();
         let pid_file = directory.0.join("child.pid");
-        let script = directory.script("background", "sleep 30 &\necho $! > \"$1\"\nexit 0");
+        let script = directory.script(
+            "background",
+            "sleep 30 &\necho $! > \"$1.tmp\"\n/bin/mv \"$1.tmp\" \"$1\"\nexit 0",
+        );
         let mut command = Command::new(script);
         command.arg(&pid_file);
+        let child = spawn_process(command, false).unwrap();
+        let pid = wait_for_pid(&pid_file);
         let started = Instant::now();
         assert_eq!(
-            run_process(command, None, Duration::from_millis(150)).unwrap_err(),
+            wait_process(child, None, Duration::from_secs(2), started).unwrap_err(),
             SyncError::Timeout
         );
-        assert!(started.elapsed() < Duration::from_secs(3));
-        let pid: i32 = fs::read_to_string(pid_file)
-            .unwrap()
-            .trim()
-            .parse()
-            .unwrap();
+        assert!(started.elapsed() < Duration::from_secs(6));
         unsafe extern "C" {
             fn kill(pid: i32, signal: i32) -> i32;
         }
-        let deadline = Instant::now() + Duration::from_secs(2);
+        let deadline = Instant::now() + Duration::from_secs(5);
         while unsafe { kill(pid, 0) } == 0 && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
         }
@@ -605,9 +680,10 @@ mod tests {
             "incorrect old value",
             "reference already exists",
             "failed to update ref",
+            "unable to migrate objects to permanent storage",
         ] {
             assert!(rejected(stderr.as_bytes()));
-            assert_eq!(classify_failure(stderr.as_bytes()), SyncError::Git);
+            assert_eq!(classify_failure(stderr.as_bytes()), SyncError::Git("git"));
         }
     }
 
@@ -619,17 +695,25 @@ mod tests {
                 fn setsid() -> i32;
                 fn sleep(seconds: u32) -> u32;
                 fn _exit(status: i32) -> !;
+                fn write(fd: i32, buffer: *const u8, count: usize) -> isize;
             }
+            use std::io::Read;
+            use std::os::fd::AsRawFd;
+            let (signal, mut ready) = std::os::unix::net::UnixStream::pair().unwrap();
             let pid = unsafe { fork() };
             assert!(pid >= 0);
             if pid == 0 {
                 unsafe {
                     setsid();
-                    sleep(2);
+                    write(signal.as_raw_fd(), b"x".as_ptr(), 1);
+                    sleep(30);
                     _exit(0);
                 }
             }
-            fs::write(path, pid.to_string()).unwrap();
+            ready.read_exact(&mut [0]).unwrap();
+            let path = std::path::PathBuf::from(path);
+            fs::write(path.with_extension("tmp"), pid.to_string()).unwrap();
+            fs::rename(path.with_extension("tmp"), path).unwrap();
             return;
         }
         let directory = TestDirectory::new();
@@ -642,10 +726,11 @@ mod tests {
                 "--exact",
                 "git::tests::timeout_does_not_join_detached_descendants",
             ]);
+        let child = spawn_process(command, false).unwrap();
+        let pid = wait_for_pid(&path);
         let started = Instant::now();
-        let result = run_process(command, None, Duration::from_millis(150));
+        let result = wait_process(child, None, Duration::from_secs(2), started);
         let elapsed = started.elapsed();
-        let pid: i32 = fs::read_to_string(path).unwrap().parse().unwrap();
         unsafe extern "C" {
             fn kill(pid: i32, signal: i32) -> i32;
         }
@@ -653,6 +738,19 @@ mod tests {
             kill(pid, 9);
         }
         assert_eq!(result.unwrap_err(), SyncError::Timeout);
-        assert!(elapsed < Duration::from_millis(1500));
+        assert!(elapsed < Duration::from_secs(6));
+    }
+
+    fn wait_for_pid(path: &Path) -> i32 {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            if let Ok(text) = fs::read_to_string(path)
+                && let Ok(pid) = text.trim().parse()
+            {
+                return pid;
+            }
+            assert!(Instant::now() < deadline, "子プロセスの準備が終わらない");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

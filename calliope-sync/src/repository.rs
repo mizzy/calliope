@@ -5,7 +5,6 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 pub(crate) const MAX_DICTIONARY_BYTES: usize = 16 * 1024 * 1024;
 const REMOTE_REF: &str = "refs/calliope/remote";
@@ -16,64 +15,39 @@ pub(crate) struct Connection {
     pub(crate) push: RemoteUrl,
 }
 
+fn rewritten(bytes: Vec<u8>) -> Result<RemoteUrl, SyncError> {
+    let text = String::from_utf8(bytes).map_err(|_| SyncError::RemoteRewrite)?;
+    RemoteUrl::new(text.strip_suffix('\n').unwrap_or(&text)).map_err(|_| SyncError::RemoteRewrite)
+}
+
+pub(crate) fn resolve_fetch(git: &Git, original: &RemoteUrl) -> Result<RemoteUrl, SyncError> {
+    rewritten(git.checked(
+        None,
+        &["ls-remote", "--get-url", "--", original.as_str()],
+        None,
+        None,
+        false,
+    )?)
+}
+
 pub(crate) fn connect(
     git: &Git,
     state: &State,
     original: &RemoteUrl,
+    fetch: &RemoteUrl,
 ) -> Result<Connection, SyncError> {
     if !state.repo.exists() {
         ensure_repo(git, state, "sha1")?;
     }
-    let names = git.checked(Some(&state.repo), &["remote"], None, None, false)?;
-    let names = String::from_utf8(names).map_err(|_| SyncError::Git)?;
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut name = "calliope".to_owned();
-    while names.lines().any(|existing| existing == name) {
-        name = format!(
-            "calliope-sync-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        );
-    }
+    let name = state.remote_name.clone();
     let git = git.with_config(&format!("remote.{name}.url"), original.as_str().as_ref());
-    // get-urlは控えに定義のある名前だけを受け付ける。URLは保存しない。
-    git.checked(
+    let push = rewritten(git.checked(
         Some(&state.repo),
-        &[
-            "config",
-            "--local",
-            &format!("remote.{name}.skipDefaultUpdate"),
-            "true",
-        ],
+        &["remote", "get-url", "--push", &name],
         None,
         None,
         false,
-    )?;
-    let address = |push| -> Result<RemoteUrl, SyncError> {
-        let args = if push {
-            vec!["remote", "get-url", "--push", &name]
-        } else {
-            vec!["remote", "get-url", &name]
-        };
-        let bytes = git.checked(Some(&state.repo), &args, None, None, false)?;
-        let text = String::from_utf8(bytes).map_err(|_| SyncError::InvalidRemote)?;
-        RemoteUrl::new(text.strip_suffix('\n').unwrap_or(&text))
-    };
-    let addresses = (|| Ok::<_, SyncError>((address(false)?, address(true)?)))();
-    let cleanup = git.checked(
-        Some(&state.repo),
-        &[
-            "config",
-            "--local",
-            "--remove-section",
-            &format!("remote.{name}"),
-        ],
-        None,
-        None,
-        false,
-    );
-    let (fetch, push) = addresses?;
-    cleanup?;
+    )?)?;
     if !fetch.same_repository(&push) {
         return Err(SyncError::RemoteMismatch);
     }
@@ -88,11 +62,11 @@ pub(crate) struct Snapshot {
     mode: String,
 }
 
-pub(crate) fn oid(bytes: Vec<u8>) -> Result<String, SyncError> {
-    let value = String::from_utf8(bytes).map_err(|_| SyncError::Git)?;
+fn oid(bytes: Vec<u8>, command: &'static str) -> Result<String, SyncError> {
+    let value = String::from_utf8(bytes).map_err(|_| SyncError::Git(command))?;
     let value = value.trim();
     if !matches!(value.len(), 40 | 64) || !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(SyncError::Git);
+        return Err(SyncError::Git(command));
     }
     Ok(value.to_owned())
 }
@@ -112,7 +86,7 @@ pub(crate) fn fetch(git: &Git, state: &State, remote: &str) -> Result<Snapshot, 
         None,
         true,
     )?;
-    let refs = std::str::from_utf8(&refs).map_err(|_| SyncError::Git)?;
+    let refs = std::str::from_utf8(&refs).map_err(|_| SyncError::Git("ls-remote"))?;
     let mut branch = None;
     let mut tip = None;
     let mut heads = BTreeMap::new();
@@ -124,15 +98,18 @@ pub(crate) fn fetch(git: &Git, state: &State, remote: &str) -> Result<Snapshot, 
             branch = Some(
                 reference
                     .strip_prefix("refs/heads/")
-                    .ok_or(SyncError::Git)?
+                    .ok_or(SyncError::Git("ls-remote"))?
                     .to_owned(),
             );
         } else if let Some(value) = line.strip_suffix("\tHEAD") {
-            tip = Some(oid(value.as_bytes().to_vec())?);
+            tip = Some(oid(value.as_bytes().to_vec(), "ls-remote")?);
         } else if let Some((value, reference)) = line.split_once('\t')
             && let Some(branch) = reference.strip_prefix("refs/heads/")
         {
-            heads.insert(branch.to_owned(), oid(value.as_bytes().to_vec())?);
+            heads.insert(
+                branch.to_owned(),
+                oid(value.as_bytes().to_vec(), "ls-remote")?,
+            );
         }
     }
     let (branch, tip) = match (branch, tip) {
@@ -167,66 +144,86 @@ pub(crate) fn fetch(git: &Git, state: &State, remote: &str) -> Result<Snapshot, 
         file_present: false,
         mode: "100644".to_owned(),
     };
-    if snapshot.tip.is_none() {
+    let Some(advertised) = snapshot.tip.as_ref() else {
         return Ok(snapshot);
-    }
-    git.checked(
+    };
+    let cached = git.run(
         Some(&state.repo),
         &[
-            "fetch",
-            "--depth=1",
-            "--no-tags",
-            "--no-recurse-submodules",
-            "--",
-            remote,
-            &format!("+refs/heads/{}:{REMOTE_REF}", snapshot.branch),
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{REMOTE_REF}^{{commit}}"),
         ],
         None,
         None,
-        true,
-    )?;
-    let tip = oid(git.checked(
-        Some(&state.repo),
-        &["rev-parse", "--verify", &format!("{REMOTE_REF}^{{commit}}")],
-        None,
-        None,
         false,
-    )?)?;
+    )?;
+    let cached = if cached.status.success() {
+        Some(oid(cached.stdout, "rev-parse")?)
+    } else if cached.status.code() == Some(1) {
+        None
+    } else {
+        return Err(crate::git::classify_failure(&cached.stderr).for_command("rev-parse"));
+    };
+    if cached.as_ref() != Some(advertised) {
+        git.checked(
+            Some(&state.repo),
+            &[
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--",
+                remote,
+                &format!("+refs/heads/{}:{REMOTE_REF}", snapshot.branch),
+            ],
+            None,
+            None,
+            true,
+        )?;
+        snapshot.tip = Some(oid(
+            git.checked(
+                Some(&state.repo),
+                &["rev-parse", "--verify", &format!("{REMOTE_REF}^{{commit}}")],
+                None,
+                None,
+                false,
+            )?,
+            "rev-parse",
+        )?);
+    }
     let tree = git.checked(
         Some(&state.repo),
-        &["ls-tree", "-z", &tip, "--", "user-dictionary.tsv"],
+        &[
+            "ls-tree",
+            "-l",
+            "-z",
+            snapshot.tip.as_deref().unwrap(),
+            "--",
+            "user-dictionary.tsv",
+        ],
         None,
         None,
         false,
     )?;
-    snapshot.tip = Some(tip);
     if tree.is_empty() {
         return Ok(snapshot);
     }
-    let line = std::str::from_utf8(&tree).map_err(|_| SyncError::Git)?;
+    let line = std::str::from_utf8(&tree).map_err(|_| SyncError::Git("ls-tree"))?;
     let (metadata, path) = line
         .strip_suffix('\0')
         .and_then(|line| line.split_once('\t'))
-        .ok_or(SyncError::Git)?;
-    let fields: Vec<_> = metadata.split(' ').collect();
-    if fields.len() != 3 || path != "user-dictionary.tsv" {
-        return Err(SyncError::Git);
+        .ok_or(SyncError::Git("ls-tree"))?;
+    let fields: Vec<_> = metadata.split_whitespace().collect();
+    if fields.len() != 4 || path != "user-dictionary.tsv" {
+        return Err(SyncError::Git("ls-tree"));
     }
     if !matches!(fields[0], "100644" | "100755") || fields[1] != "blob" {
         return Err(SyncError::RemoteNotFile);
     }
-    let blob = oid(fields[2].as_bytes().to_vec())?;
-    let size = git.checked(
-        Some(&state.repo),
-        &["cat-file", "-s", &blob],
-        None,
-        None,
-        false,
-    )?;
-    let size: usize = std::str::from_utf8(&size)
-        .ok()
-        .and_then(|text| text.trim().parse().ok())
-        .ok_or(SyncError::Git)?;
+    let blob = oid(fields[2].as_bytes().to_vec(), "ls-tree")?;
+    let size: usize = fields[3].parse().map_err(|_| SyncError::Git("ls-tree"))?;
     if size > MAX_DICTIONARY_BYTES {
         return Err(SyncError::DictionaryTooLarge);
     }
@@ -238,7 +235,7 @@ pub(crate) fn fetch(git: &Git, state: &State, remote: &str) -> Result<Snapshot, 
         false,
     )?;
     if snapshot.bytes.len() != size {
-        return Err(SyncError::Git);
+        return Err(SyncError::Git("cat-file"));
     }
     snapshot.file_present = true;
     snapshot.mode = fields[0].to_owned();
@@ -274,7 +271,20 @@ pub(crate) fn ensure_repo(git: &Git, state: &State, format: &str) -> Result<(), 
         false,
     )?;
     fs::set_permissions(&state.repo, fs::Permissions::from_mode(0o700))
-        .map_err(|_| SyncError::State)
+        .map_err(|_| SyncError::State)?;
+    git.checked(
+        Some(&state.repo),
+        &[
+            "config",
+            "--local",
+            &format!("remote.{}.skipDefaultUpdate", state.remote_name),
+            "true",
+        ],
+        None,
+        None,
+        false,
+    )?;
+    Ok(())
 }
 
 pub(crate) fn commit(
@@ -283,16 +293,19 @@ pub(crate) fn commit(
     remote: &Snapshot,
     bytes: &[u8],
 ) -> Result<String, SyncError> {
-    let blob = oid(git.checked(
-        Some(&state.repo),
-        &["hash-object", "-w", "--no-filters", "--stdin"],
-        Some(bytes),
-        None,
-        false,
-    )?)?;
+    let blob = oid(
+        git.checked(
+            Some(&state.repo),
+            &["hash-object", "-w", "--no-filters", "--stdin"],
+            Some(bytes),
+            None,
+            false,
+        )?,
+        "hash-object",
+    )?;
     let index = state.repo.join("calliope-index");
     if index.exists() {
-        fs::remove_file(&index).map_err(|_| SyncError::Git)?;
+        fs::remove_file(&index).map_err(|_| SyncError::Git("read-tree"))?;
     }
     git.checked(
         Some(&state.repo),
@@ -313,18 +326,24 @@ pub(crate) fn commit(
         Some(&index),
         false,
     )?;
-    let tree = oid(git.checked(
-        Some(&state.repo),
-        &["write-tree"],
-        None,
-        Some(&index),
-        false,
-    )?)?;
+    let tree = oid(
+        git.checked(
+            Some(&state.repo),
+            &["write-tree"],
+            None,
+            Some(&index),
+            false,
+        )?,
+        "write-tree",
+    )?;
     let mut args = vec!["commit-tree", &tree, "-m", "ユーザー辞書を更新"];
     if let Some(tip) = &remote.tip {
         args.extend(["-p", tip]);
     }
-    oid(git.checked(Some(&state.repo), &args, None, None, false)?)
+    oid(
+        git.checked(Some(&state.repo), &args, None, None, false)?,
+        "commit-tree",
+    )
 }
 
 pub(crate) fn visibility(
@@ -362,7 +381,7 @@ pub(crate) fn visibility(
         );
         anonymous = anonymous.with_config("http.proxy", &value);
     } else if proxy.status.code() != Some(1) {
-        return Err(crate::git::classify_failure(&proxy.stderr));
+        return Err(crate::git::classify_failure(&proxy.stderr).for_command("config"));
     }
     match anonymous.run(None, &["ls-remote", "--", &url], None, None, true) {
         Ok(output) => Ok(classify_visibility(output.status.success(), &output.stderr)),

@@ -1,142 +1,223 @@
 use crate::SyncError;
 use std::fmt;
+use std::net::Ipv6Addr;
 
 #[derive(Clone, PartialEq, Eq)]
-pub struct RemoteUrl(String);
+pub struct RemoteUrl {
+    original: String,
+    target: Target,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Target {
+    Https(Network),
+    Ssh(Network),
+    Local(String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Network {
+    host: Host,
+    port: Option<u16>,
+    username: Option<String>,
+    path: String,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum Host {
+    Dns(String),
+    Ipv6(Ipv6Addr),
+}
+
+impl Host {
+    fn known(&self) -> bool {
+        matches!(self, Self::Dns(host) if matches!(host.as_str(), "github.com" | "gitlab.com" | "bitbucket.org"))
+    }
+
+    fn authority(&self) -> String {
+        match self {
+            Self::Dns(host) => host.clone(),
+            Self::Ipv6(address) => format!("[{address}]"),
+        }
+    }
+}
 
 impl RemoteUrl {
     pub fn new(text: impl Into<String>) -> Result<Self, SyncError> {
-        let text = text.into();
-        let valid = !text.is_empty()
-            && !text.starts_with('-')
-            && !text.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-            && if text.starts_with('/') {
-                true
-            } else if let Some(rest) = text.strip_prefix("https://") {
-                authority_host(rest.split(['/', '?', '#']).next().unwrap_or(""), false).is_some()
-            } else {
-                ssh_parts(&text).is_some()
-            };
-        if !valid {
+        let original = text.into();
+        if original.is_empty()
+            || original.starts_with('-')
+            || original
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
             return Err(SyncError::InvalidRemote);
         }
-        Ok(Self(text))
+        let target = if original.starts_with('/') {
+            Target::Local(original.clone())
+        } else if let Some(rest) = original.strip_prefix("https://") {
+            Target::Https(parse_url(rest, false)?)
+        } else if let Some(rest) = original.strip_prefix("ssh://") {
+            Target::Ssh(parse_url(rest, true)?)
+        } else {
+            let (authority, path) = original.split_once(':').ok_or(SyncError::InvalidRemote)?;
+            if path.is_empty() {
+                return Err(SyncError::InvalidRemote);
+            }
+            Target::Ssh(parse_network(authority, path, true, false)?)
+        };
+        Ok(Self { original, target })
     }
 
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.original
     }
 
-    pub(crate) fn same_repository(&self, other: &Self) -> bool {
-        self == other
-            || self
-                .repository_parts()
-                .is_some_and(|parts| Some(parts) == other.repository_parts())
+    fn network(&self) -> Option<&Network> {
+        match &self.target {
+            Target::Https(network) | Target::Ssh(network) => Some(network),
+            Target::Local(_) => None,
+        }
     }
 
     pub(crate) fn known_host(&self) -> bool {
-        self.0
-            .strip_prefix("https://")
-            .and_then(|rest| {
-                authority_host(rest.split(['/', '?', '#']).next().unwrap_or(""), false)
-            })
-            .or_else(|| ssh_parts(&self.0).map(|(host, _)| host))
-            .is_some_and(known_host)
+        self.network().is_some_and(|network| network.host.known())
     }
 
-    fn repository_parts(&self) -> Option<(String, String)> {
-        let (host, path) = if let Some(rest) = self.0.strip_prefix("https://") {
-            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-            (authority_host(authority, false)?, path)
-        } else {
-            ssh_parts(&self.0)?
-        };
-        let path = path.trim_matches('/');
-        let path = path
-            .strip_suffix(".git")
-            .unwrap_or(path)
-            .trim_end_matches('/');
-        let authority = self
-            .0
-            .strip_prefix("https://")
-            .or_else(|| self.0.strip_prefix("ssh://"))
-            .and_then(|rest| rest.split('/').next())
-            .map(|authority| authority.rsplit('@').next().unwrap_or(authority))
-            .unwrap_or(host);
-        Some((authority.to_ascii_lowercase(), path.to_owned()))
+    pub(crate) fn same_repository(&self, other: &Self) -> bool {
+        match (&self.target, &other.target) {
+            (Target::Local(a), Target::Local(b)) => a == b,
+            _ => match (self.network(), other.network()) {
+                (Some(a), Some(b)) => {
+                    a.host == b.host
+                        && a.port == b.port
+                        && repository_path(&a.path) == repository_path(&b.path)
+                }
+                _ => false,
+            },
+        }
     }
 
     pub(crate) fn verification_url(&self) -> Option<String> {
-        if self.0.starts_with("https://") {
-            return Some(self.0.clone());
-        }
-        let (host, path) = ssh_parts(&self.0)?;
-        if !known_host(host) {
+        let network = self.network()?;
+        if !network.host.known() && !matches!(self.target, Target::Https(_)) {
             return None;
         }
-        let host = host.to_ascii_lowercase();
-        Some(format!("https://{host}/{}", path.trim_start_matches('/')))
+        let mut authority = network.host.authority();
+        if !network.host.known()
+            && let Some(port) = network.port
+        {
+            authority.push_str(&format!(":{port}"));
+        }
+        Some(format!(
+            "https://{authority}/{}",
+            network.path.strip_prefix('/').unwrap_or(&network.path)
+        ))
     }
 }
 
-fn known_host(host: &str) -> bool {
-    ["github.com", "gitlab.com", "bitbucket.org"]
-        .iter()
-        .any(|known| host.eq_ignore_ascii_case(known))
+fn repository_path(path: &str) -> &str {
+    let path = path.strip_prefix('/').unwrap_or(path);
+    let path = path.strip_suffix('/').unwrap_or(path);
+    path.strip_suffix(".git").unwrap_or(path)
 }
 
-fn authority_host(authority: &str, username: bool) -> Option<&str> {
-    let host = if let Some((user, host)) = authority.split_once('@') {
-        if !username || user.is_empty() || user.contains(':') {
-            return None;
-        }
-        host
-    } else {
-        authority
-    };
-    let (host, port) = if let Some(rest) = host.strip_prefix('[') {
-        let (address, tail) = rest.split_once(']')?;
-        address.parse::<std::net::Ipv6Addr>().ok()?;
-        (
-            address,
-            if tail.is_empty() {
-                None
-            } else {
-                Some(tail.strip_prefix(':')?)
-            },
-        )
-    } else if let Some((host, port)) = host.split_once(':') {
-        (host, Some(port))
-    } else {
-        (host, None)
-    };
-    if host.is_empty()
-        || host.starts_with('-')
-        || host.contains(['@', '/', '?', '#', '[', ']'])
-        || port.is_some_and(|port| port.parse::<u16>().is_err())
+fn parse_url(rest: &str, ssh: bool) -> Result<Network, SyncError> {
+    let boundary = rest.find('/').unwrap_or(rest.len());
+    if ssh && boundary == rest.len() {
+        return Err(SyncError::InvalidRemote);
+    }
+    parse_network(&rest[..boundary], &rest[boundary..], ssh, true)
+}
+
+fn parse_network(
+    authority: &str,
+    path: &str,
+    allow_user: bool,
+    url: bool,
+) -> Result<Network, SyncError> {
+    if !path
+        .bytes()
+        .all(|byte| byte.is_ascii_alphanumeric() || b"._-~+/".contains(&byte))
     {
-        return None;
+        return Err(SyncError::InvalidRemote);
     }
-    Some(host)
-}
-
-fn ssh_parts(text: &str) -> Option<(&str, &str)> {
-    if let Some(rest) = text.strip_prefix("ssh://") {
-        let (authority, path) = rest.split_once('/')?;
-        if path.is_empty() {
-            return None;
+    let segments: Vec<_> = path.split('/').collect();
+    if segments.iter().enumerate().any(|(index, segment)| {
+        matches!(*segment, "." | "..")
+            || (segment.is_empty() && index != 0 && index + 1 != segments.len())
+    }) {
+        return Err(SyncError::InvalidRemote);
+    }
+    let (username, authority) = if let Some((user, host)) = authority.split_once('@') {
+        if !allow_user
+            || user.is_empty()
+            || !user
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+        {
+            return Err(SyncError::InvalidRemote);
         }
-        Some((authority_host(authority, true)?, path))
+        (Some(user.to_owned()), host)
     } else {
-        if text.starts_with('/') || text.contains("://") {
-            return None;
+        (None, authority)
+    };
+    let (host, port) = if let Some(rest) = authority.strip_prefix('[') {
+        if !url {
+            return Err(SyncError::InvalidRemote);
         }
-        let (authority, path) = text.split_once(':')?;
-        if path.is_empty() || path.starts_with(':') {
-            return None;
+        let (address, tail) = rest.split_once(']').ok_or(SyncError::InvalidRemote)?;
+        let address = address.parse().map_err(|_| SyncError::InvalidRemote)?;
+        let port = if tail.is_empty() {
+            None
+        } else {
+            Some(tail.strip_prefix(':').ok_or(SyncError::InvalidRemote)?)
+        };
+        (Host::Ipv6(address), port)
+    } else {
+        let (host, port) = if url {
+            authority
+                .split_once(':')
+                .map_or((authority, None), |(host, port)| (host, Some(port)))
+        } else {
+            (authority, None)
+        };
+        if host.is_empty()
+            || host.starts_with('-')
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-.".contains(&byte))
+        {
+            return Err(SyncError::InvalidRemote);
         }
-        Some((authority_host(authority, true)?, path))
-    }
+        let lower = host.to_ascii_lowercase();
+        let lower = lower.trim_end_matches('.');
+        if lower.is_empty() {
+            return Err(SyncError::InvalidRemote);
+        }
+        let alias = lower.strip_prefix("www.").unwrap_or(lower);
+        let host = match alias {
+            "github.com" | "ssh.github.com" => "github.com",
+            "gitlab.com" | "altssh.gitlab.com" => "gitlab.com",
+            "bitbucket.org" | "altssh.bitbucket.org" => "bitbucket.org",
+            _ => lower,
+        };
+        (Host::Dns(host.to_owned()), port)
+    };
+    let port = port
+        .map(|port| {
+            if port.is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(SyncError::InvalidRemote);
+            }
+            port.parse().map_err(|_| SyncError::InvalidRemote)
+        })
+        .transpose()?;
+    Ok(Network {
+        host,
+        port,
+        username,
+        path: path.to_owned(),
+    })
 }
 
 impl fmt::Debug for RemoteUrl {
@@ -159,6 +240,8 @@ mod tests {
             "git@example.com:path",
             "example.com:path",
             "/private/tmp/repo.git",
+            "https://[2001:db8::1]:8443/owner/repo.git",
+            "ssh://git.user_1-name@[::1]:2222/owner/repo",
         ] {
             assert_eq!(RemoteUrl::new(text).unwrap().as_str(), text);
         }
@@ -184,6 +267,17 @@ mod tests {
             "host:pa th",
             "host:pa\u{3000}th",
             "host:pa\0th",
+            "ssh://git@github.com/git/git%2Egit",
+            "ssh://git@github.com/git/x%2F..%2Fgit",
+            "ssh://git@github%2Ecom/git/git",
+            "[git@bitbucket.org:22]:atlassian/aui",
+            "ssh://user+name@host/repo",
+            "ssh://git@host/a//b",
+            "https://host/a/../b",
+            "https://host/./repo",
+            "https://host/repo?token=x",
+            "https://host/repo#fragment",
+            "https://host/repo@other",
         ] {
             assert_eq!(RemoteUrl::new(text), Err(SyncError::InvalidRemote));
         }
@@ -212,6 +306,34 @@ mod tests {
             ("git@example.com:repo", None),
             ("ssh://git@example.com/repo", None),
             ("/private/tmp/repo.git", None),
+            (
+                "https://[::1]:8443/owner/repo",
+                Some("https://[::1]:8443/owner/repo"),
+            ),
+            (
+                "git@www.github.com:owner/repo",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "git@GitHub.Com.:owner/repo",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "ssh://git@ssh.github.com:443/owner/repo",
+                Some("https://github.com/owner/repo"),
+            ),
+            (
+                "ssh://git@altssh.gitlab.com:443/owner/repo",
+                Some("https://gitlab.com/owner/repo"),
+            ),
+            (
+                "ssh://git@altssh.bitbucket.org:443/owner/repo",
+                Some("https://bitbucket.org/owner/repo"),
+            ),
+            (
+                "https://WWW.GITHUB.COM.:8443/owner/repo",
+                Some("https://github.com/owner/repo"),
+            ),
         ] {
             assert_eq!(
                 RemoteUrl::new(text).unwrap().verification_url().as_deref(),

@@ -1,4 +1,4 @@
-use crate::{SyncConfig, SyncError};
+use crate::{RemoteUrl, SyncConfig, SyncError};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 pub(crate) struct State {
     pub(crate) directory: PathBuf,
     pub(crate) repo: PathBuf,
+    pub(crate) remote_name: String,
     _lock: File,
 }
 
 impl State {
-    pub(crate) fn open(config: &SyncConfig) -> Result<Self, SyncError> {
-        let directory = config.cache_parent.join(directory_name(config));
+    pub(crate) fn open(config: &SyncConfig, fetch: &RemoteUrl) -> Result<Self, SyncError> {
+        let hash = directory_name(config, fetch);
+        let directory = config.cache_parent.join(&hash);
         fs::DirBuilder::new()
             .mode(0o700)
             .recursive(true)
@@ -29,10 +31,14 @@ impl State {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))
             .map_err(|_| SyncError::State)?;
         let lock = File::open(&directory).map_err(|_| SyncError::State)?;
-        lock.lock().map_err(|_| SyncError::State)?;
+        lock.try_lock().map_err(|error| match error {
+            std::fs::TryLockError::WouldBlock => SyncError::Busy,
+            _ => SyncError::State,
+        })?;
         Ok(Self {
             repo: directory.join("repo.git"),
             directory,
+            remote_name: format!("calliope-{hash}"),
             _lock: lock,
         })
     }
@@ -89,11 +95,11 @@ fn atomic_write(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), SyncEr
         .map_err(|_| SyncError::State)
 }
 
-pub(crate) fn directory_name(config: &SyncConfig) -> String {
+pub(crate) fn directory_name(config: &SyncConfig, fetch: &RemoteUrl) -> String {
     // 長さ付きの2項目をFNV-1aでまとめ、版によらず同じ名前にする。
     let mut hash = 0x6c62272e07bb014262b821756295c58d_u128;
     for field in [
-        config.remote.as_str().as_bytes(),
+        fetch.as_str().as_bytes(),
         config.dictionary_path.as_os_str().as_bytes(),
     ] {
         for byte in (field.len() as u64).to_le_bytes().iter().chain(field) {

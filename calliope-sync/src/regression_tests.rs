@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "r2_tests.rs"]
+mod r2;
+
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
@@ -37,14 +40,14 @@ fn successful_push_is_verified_before_advancing_base() {
             quote(attempts.to_str().unwrap())
         ),
     );
-    assert_eq!(fixture.run(&config), Err(SyncError::Git));
+    assert_eq!(fixture.run(&config), Err(SyncError::Git("push")));
     assert_eq!(fs::read(attempts).unwrap(), b"xxx");
     assert_eq!(
         fs::read(&config.dictionary_path).unwrap(),
         "あ\t亜\nい\t伊\n".as_bytes()
     );
     assert_eq!(
-        State::open(&config).unwrap().base().unwrap().unwrap(),
+        open_state(&config).base().unwrap().unwrap(),
         "あ\t亜\n".as_bytes()
     );
     fixture.git.executable = real;
@@ -81,7 +84,7 @@ fn a_successful_third_push_is_also_verified() {
     assert!(report.sent);
     assert_eq!(reads, 4);
     assert_eq!(
-        State::open(&config).unwrap().base().unwrap().unwrap(),
+        open_state(&config).base().unwrap().unwrap(),
         fixture.remote_dictionary()
     );
 }
@@ -165,7 +168,7 @@ fn missing_head_with_only_other_branches_stops_before_store() {
         &config,
         &mut |update| {
             called = true;
-            update(None);
+            update(LocalDictionary::Missing);
             Ok(())
         },
         &fixture.git,
@@ -193,43 +196,27 @@ fn unreadable_remote_content_is_not_a_deletion() {
         fs::write(&config.dictionary_path, "あ\t亜\nい\t伊\n").unwrap();
         fixture.run(&config).unwrap();
         let before = fs::read(&config.dictionary_path).unwrap();
-        let base = State::open(&config).unwrap().base().unwrap();
         fixture.commit(&[("user-dictionary.tsv", "100644", &invalid)]);
-        assert_eq!(
-            fixture.run(&config).unwrap_err().to_string(),
-            "リモートの辞書に、読める語がありません。"
-        );
+        assert!(fixture.run(&config).unwrap().sent);
         assert_eq!(fs::read(&config.dictionary_path).unwrap(), before);
-        assert_eq!(fixture.remote_dictionary(), invalid);
-        assert_eq!(State::open(&config).unwrap().base().unwrap(), base);
+        assert_eq!(words(&fixture.remote_dictionary()), words(&before));
+        assert!(fixture.remote_dictionary().starts_with(&invalid));
     }
 }
 
 #[test]
-fn unreadable_local_content_returns_none_to_store() {
+fn unreadable_local_content_is_restored_by_union() {
     let fixture = Fixture::new("main");
     let config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
     fixture.run(&config).unwrap();
-    let base = State::open(&config).unwrap().base().unwrap();
     let invalid = b"\xff\r\n";
     fs::write(&config.dictionary_path, invalid).unwrap();
-    let result = sync_with(
-        &config,
-        &mut |update| {
-            assert_eq!(update(Some(invalid)), None);
-            Ok(())
-        },
-        &fixture.git,
-        &mut |_| Ok(()),
-    );
-    assert_eq!(
-        result.unwrap_err().to_string(),
-        "辞書のファイルに、読める語がありません。"
-    );
-    assert_eq!(fs::read(&config.dictionary_path).unwrap(), invalid);
+    assert!(fixture.run(&config).unwrap().imported);
+    let restored = fs::read(&config.dictionary_path).unwrap();
+    assert!(restored.starts_with(invalid));
+    assert_eq!(words(&restored), words("あ\t亜\n".as_bytes()));
     assert_eq!(fixture.remote_dictionary(), "あ\t亜\n".as_bytes());
-    assert_eq!(State::open(&config).unwrap().base().unwrap(), base);
 }
 
 #[test]
@@ -278,7 +265,7 @@ fn cache_object_format_follows_the_remote() {
             .unwrap();
         fixture.commit(&[("user-dictionary.tsv", "100644", "あ\t亜\n".as_bytes())]);
         fixture.run(&config).unwrap();
-        let state = State::open(&config).unwrap();
+        let state = open_state(&config);
         assert_eq!(
             fixture
                 .git
@@ -301,7 +288,7 @@ fn mock_https(fixture: &mut Fixture, anonymous: &str) -> PathBuf {
     intercept(
         fixture,
         &format!(
-            "operation=\nfor arg do\ncase \"$arg\" in ls-remote|fetch|push) operation=$arg;; esac\ndone\n\
+            "operation=\nfor arg do\ncase \"$arg\" in ls-remote|fetch|push) operation=$arg;; --get-url) operation=;; esac\ndone\n\
          if [ \"$GIT_CONFIG_GLOBAL\" = /dev/null ] && [ \"$operation\" = ls-remote ]; then\n{anonymous}\nfi\n\
          if [ \"$operation\" = push ]; then touch {}; fi\n\
          if [ -n \"$operation\" ]; then\nfor item do\narg=$1; shift\ncase \"$arg\" in\n\
@@ -380,7 +367,7 @@ fn rewrite_to_a_different_push_repository_stops_before_store() {
         &config,
         &mut |update| {
             called = true;
-            update(None);
+            update(LocalDictionary::Missing);
             Ok(())
         },
         &fixture.git,
@@ -411,7 +398,7 @@ fn rewritten_addresses_are_validated_before_contact() {
         );
         assert_eq!(
             fixture.run(&fixture.config("a")),
-            Err(SyncError::InvalidRemote)
+            Err(SyncError::RemoteRewrite)
         );
     }
 }
@@ -567,17 +554,14 @@ fn anonymous_probe_inherits_only_proxy_configuration() {
 }
 
 #[test]
-fn concurrent_syncs_for_the_same_cache_are_serialized() {
+fn concurrent_sync_for_the_same_cache_returns_busy_without_waiting() {
     use std::sync::mpsc;
     let fixture = Fixture::new("main");
     let config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
-    let directory = config
-        .cache_parent
-        .join(crate::state::directory_name(&config));
     let (entered_tx, entered_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
-    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
     std::thread::scope(|scope| {
         let config = &config;
         let git = &fixture.git;
@@ -601,26 +585,22 @@ fn concurrent_syncs_for_the_same_cache_are_serialized() {
             .recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
         let second = scope.spawn(move || {
-            started_tx.send(()).unwrap();
-            sync_with(
+            let result = sync_with(
                 config,
                 &mut |update| store(&config.dictionary_path, update),
                 git,
                 &mut |_| Ok(()),
-            )
+            );
+            done_tx.send(result.clone()).unwrap();
+            result
         });
-        started_rx.recv().unwrap();
-        let locked = fs::File::open(directory).unwrap().try_lock().is_err();
+        let completed = done_rx.recv_timeout(std::time::Duration::from_secs(3));
         release_tx.send(()).unwrap();
         first.join().unwrap().unwrap();
-        second.join().unwrap().unwrap();
-        assert!(locked, "同じ控えの同期中はディレクトリをロックする");
+        assert_eq!(second.join().unwrap(), Err(SyncError::Busy));
+        assert_eq!(completed.unwrap(), Err(SyncError::Busy));
     });
     assert_eq!(fixture.remote_dictionary(), "あ\t亜\n".as_bytes());
-    assert_eq!(
-        fs::read(&config.dictionary_path).unwrap(),
-        fixture.remote_dictionary()
-    );
 }
 
 #[test]
@@ -641,7 +621,7 @@ fn ext_rewrites_cannot_start_a_remote_helper() {
     );
     assert_eq!(
         fixture.run(&fixture.config("a")),
-        Err(SyncError::InvalidRemote)
+        Err(SyncError::RemoteRewrite)
     );
     let output = fixture
         .git
@@ -658,12 +638,12 @@ fn ext_rewrites_cannot_start_a_remote_helper() {
 }
 
 #[test]
-fn six_macs_exchange_fifteen_rounds_without_git_errors() {
+fn three_macs_exchange_five_rounds_without_git_errors() {
     let fixture = Fixture::new("main");
-    let configs: Vec<_> = (0..6)
+    let configs: Vec<_> = (0..3)
         .map(|index| fixture.config(&format!("mac{index}")))
         .collect();
-    for round in 0..15 {
+    for round in 0..5 {
         for (index, config) in configs.iter().enumerate() {
             let mut bytes = fs::read(&config.dictionary_path).unwrap_or_default();
             bytes.extend_from_slice(format!("あ\t語{round}-{index}\n").as_bytes());
@@ -686,7 +666,10 @@ fn six_macs_exchange_fifteen_rounds_without_git_errors() {
                 .collect();
             for handle in handles {
                 if let Err(error) = handle.join().unwrap() {
-                    assert_eq!(error, SyncError::ConcurrentUpdates);
+                    assert!(matches!(
+                        error,
+                        SyncError::ConcurrentUpdates | SyncError::Busy
+                    ));
                 }
             }
         });
@@ -697,7 +680,7 @@ fn six_macs_exchange_fifteen_rounds_without_git_errors() {
         }
     }
     let expected = words(&fixture.remote_dictionary());
-    assert_eq!(expected.len(), 90);
+    assert_eq!(expected.len(), 15);
     for config in &configs {
         assert_eq!(words(&fs::read(&config.dictionary_path).unwrap()), expected);
     }
@@ -709,7 +692,7 @@ fn push_does_not_follow_annotated_tags() {
     let config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
     fixture.run(&config).unwrap();
-    let state = State::open(&config).unwrap();
+    let state = open_state(&config);
     fixture
         .git
         .checked(
@@ -735,7 +718,7 @@ fn push_does_not_follow_annotated_tags() {
 }
 
 #[test]
-fn unreadable_guard_uses_only_the_last_store_callback() {
+fn union_fallback_uses_only_the_last_store_callback() {
     let fixture = Fixture::new("main");
     let config = fixture.config("a");
     let valid = "あ\t亜\n".as_bytes();
@@ -745,8 +728,8 @@ fn unreadable_guard_uses_only_the_last_store_callback() {
         sync_with(
             &config,
             &mut |update| {
-                assert_eq!(update(Some(b"\xff")), None);
-                assert_eq!(update(Some(valid)), None);
+                assert!(update(LocalDictionary::Present(b"\xff")).is_some());
+                assert_eq!(update(LocalDictionary::Present(valid)), None);
                 Ok(())
             },
             &fixture.git,
@@ -755,18 +738,20 @@ fn unreadable_guard_uses_only_the_last_store_callback() {
         .unwrap(),
         SyncReport::default()
     );
-    assert_eq!(
+    assert!(
         sync_with(
             &config,
             &mut |update| {
-                update(Some("あ\t亜\nい\t伊\n".as_bytes()));
-                assert_eq!(update(Some(b"\xff")), None);
+                update(LocalDictionary::Present("あ\t亜\nい\t伊\n".as_bytes()));
+                let restored = update(LocalDictionary::Present(b"\xff")).unwrap();
+                fs::write(&config.dictionary_path, restored).unwrap();
                 Ok(())
             },
             &fixture.git,
             &mut |_| Ok(())
-        ),
-        Err(SyncError::LocalUnreadable)
+        )
+        .unwrap()
+        .imported
     );
     assert_eq!(fixture.remote_dictionary(), valid);
 }

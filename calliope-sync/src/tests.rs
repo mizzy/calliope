@@ -10,6 +10,23 @@ use std::path::Path;
 #[path = "regression_tests.rs"]
 mod regressions;
 
+fn retry_busy<T>(mut run: impl FnMut() -> Result<T, SyncError>) -> Result<T, SyncError> {
+    // 並行テストのforkが一時的に継承したロックの解放だけを待つ。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match run() {
+            Err(SyncError::Busy) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(5))
+            }
+            result => return result,
+        }
+    }
+}
+
+fn open_state(config: &SyncConfig) -> State {
+    retry_busy(|| State::open(config, &config.remote)).unwrap()
+}
+
 struct Fixture {
     directory: TestDirectory,
     git: Git,
@@ -62,12 +79,14 @@ impl Fixture {
     }
 
     fn run(&self, config: &SyncConfig) -> Result<SyncReport, SyncError> {
-        sync_with(
-            config,
-            &mut |update| store(&config.dictionary_path, update),
-            &self.git,
-            &mut |_| Ok(()),
-        )
+        retry_busy(|| {
+            sync_with(
+                config,
+                &mut |update| store(&config.dictionary_path, update),
+                &self.git,
+                &mut |_| Ok(()),
+            )
+        })
     }
 
     fn output(&self, args: &[&str]) -> Vec<u8> {
@@ -192,7 +211,11 @@ fn store(path: &Path, update: &mut DictionaryUpdate<'_>) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => return Err("読めません。".to_owned()),
     };
-    if let Some(updated) = update(bytes.as_deref()) {
+    if let Some(updated) = update(
+        bytes
+            .as_deref()
+            .map_or(LocalDictionary::Missing, LocalDictionary::Present),
+    ) {
         fs::write(path, updated).map_err(|_| "書けません。".to_owned())?;
     }
     Ok(())
@@ -331,7 +354,7 @@ fn cache_identity_permissions_and_base_are_separate_from_the_repo() {
     let mut config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
     fixture.run(&config).unwrap();
-    let state = State::open(&config).unwrap();
+    let state = open_state(&config);
     let mut contents: Vec<_> = fs::read_dir(&state.directory)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
@@ -358,13 +381,13 @@ fn cache_identity_permissions_and_base_are_separate_from_the_repo() {
     let first = state.directory.clone();
     drop(state);
     config.dictionary_path = fixture.directory.0.join("different.tsv");
-    let state = State::open(&config).unwrap();
+    let state = open_state(&config);
     assert_ne!(state.directory, first);
     assert_eq!(state.base().unwrap(), None);
     drop(state);
     config.dictionary_path = fixture.directory.0.join("a.tsv");
     config.remote = RemoteUrl::new("/another/repo").unwrap();
-    assert_ne!(State::open(&config).unwrap().directory, first);
+    assert_ne!(open_state(&config).directory, first);
 }
 
 #[test]
@@ -534,11 +557,11 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
                 return store(&config.dictionary_path, update);
             }
             first = false;
-            assert!(update(Some("い\t捨てた結果\n".as_bytes())).is_some());
+            assert!(update(LocalDictionary::Present("い\t捨てた結果\n".as_bytes())).is_some());
             let bytes = "う\t最後の結果\n".as_bytes();
             fs::write(
                 &config.dictionary_path,
-                update(Some(bytes)).unwrap_or_else(|| bytes.to_vec()),
+                update(LocalDictionary::Present(bytes)).unwrap_or_else(|| bytes.to_vec()),
             )
             .unwrap();
             Ok(())
@@ -572,13 +595,13 @@ fn deletion_after_an_interrupted_send_does_not_resurrect_imported_words() {
                 &fixture.git,
                 &mut |phase| {
                     if phase == stop {
-                        Err(SyncError::Git)
+                        Err(SyncError::Git("git"))
                     } else {
                         Ok(())
                     }
                 }
             ),
-            Err(SyncError::Git)
+            Err(SyncError::Git("git"))
         );
         assert_eq!(
             words(&fs::read(&config.dictionary_path).unwrap()),
@@ -608,12 +631,12 @@ fn interrupted_syncs_converge_without_an_intervening_edit() {
                 &mut |update| store(&config.dictionary_path, update),
                 &fixture.git,
                 &mut |phase| if phase == stop {
-                    Err(SyncError::Git)
+                    Err(SyncError::Git("git"))
                 } else {
                     Ok(())
                 },
             ),
-            Err(SyncError::Git)
+            Err(SyncError::Git("git"))
         );
         fixture.run(&config).unwrap();
         let expected = words("あ\t亜\nい\t伊\n".as_bytes());
@@ -630,7 +653,7 @@ fn corrupt_repositories_and_leftover_git_locks_are_discarded() {
         let config = fixture.config("a");
         fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
         fixture.run(&config).unwrap();
-        let state = State::open(&config).unwrap();
+        let state = open_state(&config);
         let repo = state.repo.clone();
         let base = state.base().unwrap();
         if let Some(file) = corrupt_file {
@@ -645,9 +668,9 @@ fn corrupt_repositories_and_leftover_git_locks_are_discarded() {
             "100644",
             "あ\t亜\nい\t伊\n".as_bytes(),
         )]);
-        assert_eq!(fixture.run(&config), Err(SyncError::Git));
+        assert!(matches!(fixture.run(&config), Err(SyncError::Git(_))));
         assert!(!repo.exists());
-        assert_eq!(State::open(&config).unwrap().base().unwrap(), base);
+        assert_eq!(open_state(&config).base().unwrap(), base);
         fixture.run(&config).unwrap();
         assert_eq!(
             words(&fs::read(&config.dictionary_path).unwrap()),
@@ -968,7 +991,7 @@ fn classified_access_failures_preserve_the_repository() {
     let config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
     fixture.run(&config).unwrap();
-    let state = State::open(&config).unwrap();
+    let state = open_state(&config);
     let repo = state.repo.clone();
     let base = state.base().unwrap();
     fs::write(repo.join("preserve"), b"keep").unwrap();
@@ -978,7 +1001,10 @@ fn classified_access_failures_preserve_the_repository() {
             "Repository not found.",
             "リポジトリが見つからないか、見る権限がありません。",
         ),
-        ("Host key verification failed.", "同期先に認証できません。"),
+        (
+            "Host key verification failed.",
+            "同期先に認証できません。ターミナルで「git ls-remote」が通るか確かめてください。",
+        ),
         ("Operation timed out", "同期先につながりません。"),
     ] {
         fixture.git.executable = fixture.directory.script(
@@ -987,7 +1013,7 @@ fn classified_access_failures_preserve_the_repository() {
         );
         assert_eq!(fixture.run(&config).unwrap_err().to_string(), expected);
         assert_eq!(fs::read(repo.join("preserve")).unwrap(), b"keep");
-        assert_eq!(State::open(&config).unwrap().base().unwrap(), base);
+        assert_eq!(open_state(&config).base().unwrap(), base);
     }
 }
 
@@ -998,7 +1024,7 @@ fn unchanged_base_is_not_rewritten_but_changed_content_is_saved() {
     let config = fixture.config("a");
     fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
     fixture.run(&config).unwrap();
-    let state = State::open(&config).unwrap();
+    let state = open_state(&config);
     let base = state.directory.join("base.tsv");
     drop(state);
     let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(123456789);

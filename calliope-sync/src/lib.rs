@@ -1,6 +1,6 @@
 //! gitの控えを使ったユーザー辞書の同期。
 //! 強制終了してもファイルとリモートを壊さず、次の同期で収束する。
-//! store成功〜base確定やpush成功〜base確定の間の終了、または送信の応答を受け取れなかった場合、次回までの削除や再登録が取り消されうる。
+//! 取り込みや送信の確定前の終了や応答の喪失では、次回までの削除・再登録や、失敗中の別のMacでの削除が戻りうる。
 
 mod git;
 mod remote;
@@ -38,30 +38,34 @@ pub enum SyncError {
     Connection,
     RepositoryUnavailable,
     RemoteMismatch,
+    RemoteRewrite,
+    Busy,
+    PushRejected,
     Timeout,
     PublicRepository,
     PrivacyUnknown,
     IdentityMissing,
     RemoteNotFile,
     DefaultBranchUnknown,
-    RemoteUnreadable,
-    LocalUnreadable,
     DictionaryTooLarge,
     Dictionary(String),
     State,
     ConcurrentUpdates,
-    Git,
+    Git(&'static str),
 }
 
 impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::GitNotFound => "gitが見つかりません。",
-            Self::InvalidRemote => "同期先のアドレスが正しくありません。",
-            Self::Authentication => "同期先に認証できません。",
+            Self::GitNotFound => "gitが見つかりません。ターミナルで「xcode-select --install」を実行してください。",
+            Self::InvalidRemote => "同期先のアドレスの書き方が正しくありません。",
+            Self::Authentication => "同期先に認証できません。ターミナルで「git ls-remote」が通るか確かめてください。",
             Self::Connection => "同期先につながりません。",
             Self::RepositoryUnavailable => "リポジトリが見つからないか、見る権限がありません。",
             Self::RemoteMismatch => "gitの設定で、取り込む先と送る先が違います。",
+            Self::RemoteRewrite => "gitの設定（insteadOf）で書き換わった同期先を使えません。",
+            Self::Busy => "前の同期がまだ終わっていません。",
+            Self::PushRejected => "同期先に断られました。メールアドレスの公開設定か、ブランチの保護を確かめてください。",
             Self::Timeout => "同期の処理が時間切れになりました。",
             Self::PublicRepository => {
                 "公開のリポジトリなので送信しませんでした。辞書の取り込みは済んでいます。"
@@ -69,21 +73,28 @@ impl fmt::Display for SyncError {
             Self::PrivacyUnknown => {
                 "公開かどうか確かめられず送信しませんでした。辞書の取り込みは済んでいます。"
             }
-            Self::IdentityMissing => "gitの名前とメールアドレスを設定してください。",
+            Self::IdentityMissing => "gitの名前とメールアドレス（user.name、user.email）を設定してください。",
             Self::RemoteNotFile => "リモートの辞書がふつうのファイルではありません。",
             Self::DefaultBranchUnknown => "リモートの既定のブランチがわかりません。",
-            Self::RemoteUnreadable => "リモートの辞書に、読める語がありません。",
-            Self::LocalUnreadable => "辞書のファイルに、読める語がありません。",
             Self::DictionaryTooLarge => "同期する辞書が大きすぎます。",
             Self::Dictionary(message) => message,
             Self::State => "同期の控えを読み書きできません。",
             Self::ConcurrentUpdates => "ほかのMacの更新が続いたため同期できませんでした。",
-            Self::Git => "gitの処理に失敗しました。",
+            Self::Git(command) => return write!(f, "gitの処理に失敗しました（{command}）。"),
         })
     }
 }
 
 impl std::error::Error for SyncError {}
+
+impl SyncError {
+    pub(crate) fn for_command(self, command: &'static str) -> Self {
+        match self {
+            Self::Git(_) => Self::Git(command),
+            other => other,
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
@@ -93,8 +104,15 @@ enum Phase {
     AfterPush,
 }
 
+/// Missingはリモートから復元する。同期済みのPresentの空の内容は全Macへ削除として伝える。
+#[derive(Clone, Copy)]
+pub enum LocalDictionary<'a> {
+    Missing,
+    Present(&'a [u8]),
+}
+
 /// ロック中の内容から、書き換える内容を返す。
-pub type DictionaryUpdate<'a> = dyn FnMut(Option<&[u8]>) -> Option<Vec<u8>> + 'a;
+pub type DictionaryUpdate<'a> = dyn FnMut(LocalDictionary<'_>) -> Option<Vec<u8>> + 'a;
 
 /// storeは辞書をロックして更新関数を呼び、Someだけを書き込む。
 /// storeのエラー文はそのまま返すため、語やアドレスを含めない責任は呼び出し側にある。
@@ -111,9 +129,10 @@ fn sync_with(
     git: &git::Git,
     checkpoint: &mut impl FnMut(Phase) -> Result<(), SyncError>,
 ) -> Result<SyncReport, SyncError> {
-    let state = state::State::open(config)?;
+    let fetch_address = repository::resolve_fetch(git, &config.remote)?;
+    let state = state::State::open(config, &fetch_address)?;
     let result = (|| {
-        let connection = repository::connect(git, &state, &config.remote)?;
+        let connection = repository::connect(git, &state, &config.remote, &fetch_address)?;
         let git = &connection.git;
         let mut report = SyncReport::default();
         let mut pushes = 0;
@@ -121,32 +140,26 @@ fn sync_with(
         loop {
             let remote = repository::fetch(git, &state, &connection.name)?;
             let base = state.base()?;
-            let base_has_words = base.as_deref().is_some_and(has_words);
-            if base_has_words && is_unreadable(&remote.bytes) {
-                return Err(SyncError::RemoteUnreadable);
-            }
+            let remote_needs_union = needs_union(&remote.bytes);
             let mut outgoing = None;
             let mut imported = false;
             let mut called = false;
-            let mut local_unreadable = false;
             store(&mut |local| {
                 called = true;
-                local_unreadable = base_has_words && local.is_some_and(is_unreadable);
-                if local_unreadable {
-                    outgoing = None;
-                    imported = false;
-                    return None;
-                }
-                let base = if remote.file_present && local.is_some() {
+                let (local, missing) = match local {
+                    LocalDictionary::Missing => (b"".as_slice(), true),
+                    LocalDictionary::Present(bytes) => (bytes, false),
+                };
+                let base = if remote.file_present
+                    && !missing
+                    && !remote_needs_union
+                    && !needs_union(local)
+                {
                     base.as_deref()
                 } else {
                     None
                 };
-                let result = calliope_dict::user_dict_merge::merge(
-                    base,
-                    local.unwrap_or_default(),
-                    &remote.bytes,
-                );
+                let result = calliope_dict::user_dict_merge::merge(base, local, &remote.bytes);
                 imported = result.local.is_some();
                 outgoing = result.remote;
                 result.local
@@ -156,9 +169,6 @@ fn sync_with(
                 return Err(SyncError::Dictionary(
                     "辞書の内容を受け取れませんでした。".to_owned(),
                 ));
-            }
-            if local_unreadable {
-                return Err(SyncError::LocalUnreadable);
             }
             report.imported |= imported;
             checkpoint(Phase::AfterStore)?;
@@ -170,7 +180,7 @@ fn sync_with(
             };
             if pushes == 3 {
                 return Err(if successful_push {
-                    SyncError::Git
+                    SyncError::Git("push")
                 } else {
                     SyncError::ConcurrentUpdates
                 });
@@ -201,19 +211,20 @@ fn sync_with(
             )?;
             pushes += 1;
             if !pushed.status.success() {
-                if git::rejected(&pushed.stdout) || git::rejected(&pushed.stderr) {
+                let error = git::push_failure(&pushed.stdout, &pushed.stderr);
+                if error == SyncError::ConcurrentUpdates {
                     if pushes == 3 && !successful_push {
                         return Err(SyncError::ConcurrentUpdates);
                     }
                     continue;
                 }
-                return Err(git::classify_failure(&pushed.stderr));
+                return Err(error);
             }
             successful_push = true;
             checkpoint(Phase::AfterPush)?;
         }
     })();
-    if matches!(result, Err(SyncError::Git | SyncError::Timeout)) {
+    if matches!(result, Err(SyncError::Git(_) | SyncError::Timeout)) {
         state.discard_repo();
     }
     result
@@ -226,12 +237,16 @@ fn has_words(bytes: &[u8]) -> bool {
         .is_some()
 }
 
-fn is_unreadable(bytes: &[u8]) -> bool {
-    !bytes
-        .strip_prefix(b"\xef\xbb\xbf")
-        .unwrap_or(bytes)
-        .is_empty()
-        && !has_words(bytes)
+fn needs_union(bytes: &[u8]) -> bool {
+    !has_words(bytes)
+        && bytes
+            .strip_prefix(b"\xef\xbb\xbf")
+            .unwrap_or(bytes)
+            .split(|&byte| byte == b'\n')
+            .any(|line| {
+                !line.starts_with(b"#")
+                    && std::str::from_utf8(line).map_or(true, |text| !text.trim().is_empty())
+            })
 }
 
 fn allow_sending(
