@@ -333,12 +333,15 @@ fn unreadable_directory_keeps_last_dictionary_and_logs_once_per_failure_episode(
     let stderr = server.finish();
     assert_eq!(stderr.lines().count(), 2, "{stderr}");
     assert!(
-        stderr.lines().all(|line| line.contains("directory")),
+        stderr
+            .lines()
+            .all(|line| line == "event=user_dictionary_load_failed reason=IsADirectory"),
         "{stderr}"
     );
     assert!(!stderr.contains("秘密の登録語"));
     assert!(!stderr.contains("復旧後の登録語"));
     assert!(!stderr.contains("あい"));
+    assert!(!stderr.contains(path.to_str().unwrap()));
 }
 
 #[test]

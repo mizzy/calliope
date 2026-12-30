@@ -1,26 +1,29 @@
 use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
 use calliope_dict::Dictionary;
 use serde_json::{Value, json};
+use server_event::ServerEvent;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use sync_worker::SyncWorker;
 use user_dictionary::UserDictionaryFile;
 
+mod server_event;
 mod sync_worker;
 mod user_dictionary;
 
-fn main() -> io::Result<()> {
+fn main() -> std::process::ExitCode {
+    server_event::install_panic_hook();
     let dictionary = match std::env::args_os().nth(1) {
         Some(path) => match Dictionary::load(&path) {
             Ok(dictionary) => Some(dictionary),
             Err(error) => {
-                eprintln!("Failed to load dictionary: {error}");
-                std::process::exit(1);
+                ServerEvent::DictionaryLoadFailed(error.kind()).write();
+                return std::process::ExitCode::FAILURE;
             }
         },
         None => {
-            eprintln!("Dictionary path was not provided; continuing without a dictionary");
+            ServerEvent::DictionaryMissing.write();
             None
         }
     };
@@ -30,7 +33,13 @@ fn main() -> io::Result<()> {
     let config = sync_worker::configuration(arguments, user_path.clone());
     let user_dictionary = Arc::new(Mutex::new(UserDictionaryFile::new(user_path, sync_state)));
     let sync = config.map(|config| SyncWorker::start(config, user_dictionary.clone()));
-    serve(dictionary.as_ref(), &user_dictionary, sync.as_ref())
+    match serve(dictionary.as_ref(), &user_dictionary, sync.as_ref()) {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            ServerEvent::IoFailed(error.kind()).write();
+            std::process::ExitCode::FAILURE
+        }
+    }
 }
 
 fn serve(

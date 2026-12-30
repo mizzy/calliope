@@ -78,7 +78,7 @@ fn running_preserves_last_result_and_identical_failures_are_logged_once() {
             started.send(()).unwrap();
             results.recv().unwrap()
         },
-        move |message| logged.lock().unwrap().push(message.to_owned()),
+        move |event| logged.lock().unwrap().push(event),
     );
     attempts.recv_timeout(Duration::from_secs(1)).unwrap();
     assert_eq!(worker.status(), json!({"running":true,"last":null}));
@@ -92,13 +92,58 @@ fn running_preserves_last_result_and_identical_failures_are_logged_once() {
     assert_eq!(worker.status(), json!({"running":true,"last":failed}));
     finish.send(Err(SyncError::Connection)).unwrap();
     wait_for(|| worker.status()["running"] == false);
-    assert_eq!(*logs.lock().unwrap(), ["同期先につながりません。"]);
+    assert_eq!(
+        *logs.lock().unwrap(),
+        [ServerEvent::SyncFailed(
+            crate::server_event::SyncFailure::Connection
+        )]
+    );
     worker.changed();
     attempts.recv_timeout(Duration::from_secs(1)).unwrap();
     finish.send(Ok(())).unwrap();
     wait_for(|| worker.status()["running"] == false);
     assert_eq!(worker.status()["last"]["error"], Value::Null);
     drop(worker);
+    thread.join().unwrap();
+}
+
+#[test]
+fn dictionary_failures_hide_private_text_and_log_only_message_changes() {
+    let (started, attempts) = mpsc::channel();
+    let (finish, results) = mpsc::channel();
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let logged = logs.clone();
+    let (worker, thread) = SyncWorker::spawn(
+        Timing {
+            debounce: Duration::ZERO,
+            interval: Duration::from_secs(60),
+        },
+        move || {
+            started.send(()).unwrap();
+            results.recv().unwrap()
+        },
+        move |event| logged.lock().unwrap().push(event),
+    );
+    let first = "秘密の登録語 /Users/private/user.tsv https://secret.example/repo.git\n\r\x1b";
+    let second = "別の秘密の語\n/Users/another/user.tsv";
+    for (message, expected_count) in [(first, 1), (first, 1), (second, 2)] {
+        attempts.recv_timeout(Duration::from_secs(1)).unwrap();
+        finish
+            .send(Err(SyncError::Dictionary(message.to_owned())))
+            .unwrap();
+        wait_for(|| worker.status()["running"] == false);
+        assert_eq!(worker.status()["last"]["error"], message);
+        let logs = logs.lock().unwrap();
+        assert_eq!(logs.len(), expected_count);
+        assert!(logs.iter().all(|event| {
+            *event == ServerEvent::SyncFailed(crate::server_event::SyncFailure::Dictionary)
+                && event.to_string() == "event=sync_failed reason=Dictionary"
+        }));
+        worker.changed();
+    }
+    attempts.recv_timeout(Duration::from_secs(1)).unwrap();
+    drop(worker);
+    finish.send(Ok(())).unwrap();
     thread.join().unwrap();
 }
 
@@ -222,7 +267,7 @@ fn sync_stdio_child() {
                 )
                 .map(|_| ())
             },
-            |message| eprintln!("{message}"),
+            ServerEvent::write,
         )
         .0
     });
@@ -487,7 +532,7 @@ fn restart_after_offline_recreation_preserves_all_words_on_both_servers() {
     fs::remove_file(fixture.root.join("a.tsv")).unwrap();
     a.register("う", "宇");
     assert_eq!(a.list()["entries"].as_array().unwrap().len(), 1);
-    assert_eq!(a.finish(), "同期先につながりません。\n");
+    assert_eq!(a.finish(), "event=sync_failed reason=Connection\n");
     fs::remove_file(fixture.root.join("fail")).unwrap();
     let mut a = fixture.server("a", None);
     wait_for(|| a.list()["sync"]["last"].is_object() && a.list()["sync"]["running"] == false);
@@ -499,7 +544,7 @@ fn restart_after_offline_recreation_preserves_all_words_on_both_servers() {
         assert_eq!(server.list()["entries"].as_array().unwrap().len(), 3);
     }
     assert!(a.finish().is_empty());
-    assert_eq!(b.finish(), "同期先につながりません。\n");
+    assert_eq!(b.finish(), "event=sync_failed reason=Connection\n");
 }
 
 #[test]
@@ -672,13 +717,10 @@ fn failure_is_visible_without_disclosing_words_or_addresses_and_recovers() {
         server.list()["sync"]["last"].is_object()
             && server.list()["sync"]["last"]["error"].is_null()
     });
-    assert_eq!(server.finish(), "同期先につながりません。\n");
+    assert_eq!(server.finish(), "event=sync_failed reason=Connection\n");
     let mut invalid = fixture.server("invalid", Some("secret-address invalid"));
     wait_for(|| invalid.list()["sync"]["last"]["error"].is_string());
     invalid.register("あい", "非公開の登録語");
     assert_eq!(invalid.convert("あい")["candidates"][0], "非公開の登録語");
-    assert_eq!(
-        invalid.finish(),
-        "同期先のアドレスの書き方が正しくありません。使える書き方は、READMEの「別のMacと合わせる」にあります。\n"
-    );
+    assert_eq!(invalid.finish(), "event=sync_failed reason=InvalidRemote\n");
 }
