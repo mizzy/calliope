@@ -82,16 +82,7 @@ fn sanitize(text: &str) -> String {
 struct Job {
     prompt: ZenzPrompt,
     candidates: Vec<ZenzCandidate>,
-    deadline: Instant,
     reply: mpsc::Sender<Result<Vec<f64>, ScoreError>>,
-}
-
-struct WorkerStatus(Arc<AtomicBool>);
-
-impl Drop for WorkerStatus {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -102,7 +93,7 @@ enum FailureKind {
 
 pub(super) struct Reranker {
     jobs: mpsc::Sender<Job>,
-    ready: Arc<AtomicBool>,
+    idle: Arc<AtomicBool>,
     timeout: Duration,
     last_failure: Mutex<Option<FailureKind>>,
     record: Arc<dyn Fn(ServerEvent) + Send + Sync>,
@@ -121,14 +112,13 @@ impl Reranker {
         record: impl Fn(ServerEvent) + Send + Sync + 'static,
     ) -> Self {
         let (jobs, receiver) = mpsc::channel::<Job>();
-        let ready = Arc::new(AtomicBool::new(false));
-        let worker_status = WorkerStatus(ready.clone());
+        let idle = Arc::new(AtomicBool::new(false));
+        let worker_idle = idle.clone();
         let record = Arc::new(record);
         let worker_record = record.clone();
         // 採点器はこのスレッドで作り、GPUの状態を別スレッドへ渡さない。
         // 終了時も読み込みや採点を待たず、joinしない。
         std::thread::spawn(move || {
-            let status = worker_status;
             let mut scorer = match load() {
                 Ok(scorer) => scorer,
                 Err(reason) => {
@@ -136,19 +126,17 @@ impl Reranker {
                     return;
                 }
             };
-            status.0.store(true, Ordering::Release);
+            worker_idle.store(true, Ordering::Release);
             worker_record(ServerEvent::RerankerLoaded);
             for job in receiver {
-                if Instant::now() >= job.deadline {
-                    continue;
-                }
                 let scores = scorer.score(&job.prompt, &job.candidates);
+                worker_idle.store(true, Ordering::Release);
                 let _ = job.reply.send(scores);
             }
         });
         Self {
             jobs,
-            ready,
+            idle,
             timeout,
             last_failure: Mutex::new(None),
             record,
@@ -161,7 +149,12 @@ impl Reranker {
         reading: &str,
         candidates: &[&str],
     ) -> Option<usize> {
-        if !self.ready.load(Ordering::Acquire) {
+        // 読み込み中・採点中・停止後には仕事を積まず、辞書の順へ戻す。
+        if self
+            .idle
+            .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
             return None;
         }
         let deadline = Instant::now() + self.timeout;
@@ -173,11 +166,9 @@ impl Reranker {
                 .iter()
                 .map(|candidate| ZenzCandidate::new(candidate))
                 .collect(),
-            deadline,
             reply,
         };
         let scores = if self.jobs.send(job).is_err() {
-            self.ready.store(false, Ordering::Release);
             Err(ScoreError::WorkerStopped)
         } else {
             let result = response.recv_timeout(deadline.saturating_duration_since(Instant::now()));
@@ -188,10 +179,7 @@ impl Reranker {
             }
             match result {
                 Ok(scores) => scores,
-                Err(_) => {
-                    self.ready.store(false, Ordering::Release);
-                    Err(ScoreError::WorkerStopped)
-                }
+                Err(_) => Err(ScoreError::WorkerStopped),
             }
         };
         let choice = scores.and_then(|scores| {
@@ -427,17 +415,33 @@ mod tests {
         );
         reranker.timeout = WAIT;
         release.send(()).unwrap();
-        assert_eq!(reranker.choose("", "い", &["伊", "井"]), Some(0));
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(index) = reranker.choose("", "い", &["伊", "井"]) {
+                assert_eq!(index, 0);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
     }
 
     #[test]
-    fn expired_queued_jobs_are_not_scored_and_timeouts_are_deduplicated() {
+    fn busy_calls_skip_waiting_and_logging_until_scoring_resumes() {
         let (entered, began) = mpsc::channel();
         let (release, gate) = mpsc::channel();
+        let mut calls = 0;
         let (mut reranker, events) = ready(move |prompt, _| {
+            calls += 1;
             entered.send(prompt.as_str().to_owned()).unwrap();
-            gate.recv().unwrap();
-            Ok(vec![0.0, 1.0])
+            if calls != 2 {
+                gate.recv().unwrap();
+            }
+            Ok(if calls == 1 {
+                vec![0.0, 9.0]
+            } else {
+                vec![9.0, 0.0]
+            })
         });
         reranker.timeout = Duration::from_millis(25);
         std::thread::scope(|scope| {
@@ -445,31 +449,74 @@ mod tests {
             assert_eq!(began.recv_timeout(WAIT).unwrap(), "\u{ee00}ア\u{ee01}");
             assert_eq!(first.join().unwrap(), None);
         });
-        assert_eq!(reranker.choose("", "い", &["伊", "井"]), None);
         assert_eq!(
             events.recv_timeout(WAIT).unwrap(),
             ServerEvent::RerankerTimeout
         );
+        reranker.timeout = WAIT * 2;
+        std::thread::scope(|scope| {
+            let (done, completion) = mpsc::channel();
+            let shared = &reranker;
+            let busy =
+                scope.spawn(move || done.send(shared.choose("", "い", &["伊", "井"])).unwrap());
+            let skipped = completion.recv_timeout(WAIT);
+            // 採点は止めたまま応答を確かめ、失敗時も採点器と呼び出し元を解放する。
+            release.send(()).unwrap();
+            busy.join().unwrap();
+            assert_eq!(skipped, Ok(None));
+        });
         assert!(events.try_recv().is_err());
         reranker.timeout = WAIT;
-        release.send(()).unwrap();
-        std::thread::scope(|scope| {
-            let third = scope.spawn(|| reranker.choose("", "う", &["宇", "羽"]));
-            assert_eq!(began.recv_timeout(WAIT).unwrap(), "\u{ee00}ウ\u{ee01}");
-            release.send(()).unwrap();
-            assert_eq!(third.join().unwrap(), Some(1));
-        });
+        let deadline = Instant::now() + WAIT;
+        loop {
+            if let Some(index) = reranker.choose("", "う", &["宇", "羽"]) {
+                assert_eq!(index, 0);
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(began.recv_timeout(WAIT).unwrap(), "\u{ee00}ウ\u{ee01}");
+        assert!(events.try_recv().is_err());
         reranker.timeout = Duration::from_millis(25);
         std::thread::scope(|scope| {
-            let fourth = scope.spawn(|| reranker.choose("", "え", &["絵", "江"]));
-            began.recv_timeout(WAIT).unwrap();
-            assert_eq!(fourth.join().unwrap(), None);
+            let next = scope.spawn(|| reranker.choose("", "え", &["絵", "江"]));
+            assert_eq!(began.recv_timeout(WAIT).unwrap(), "\u{ee00}エ\u{ee01}");
+            assert_eq!(next.join().unwrap(), None);
         });
         assert_eq!(
             events.recv_timeout(WAIT).unwrap(),
             ServerEvent::RerankerTimeout
         );
         release.send(()).unwrap();
+    }
+
+    #[test]
+    fn busy_calls_are_skipped_before_the_first_request_times_out() {
+        let (entered, began) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (mut reranker, events) = ready(move |prompt, _| {
+            entered.send(prompt.as_str().to_owned()).unwrap();
+            gate.recv().unwrap();
+            Ok(vec![0.0, 1.0])
+        });
+        reranker.timeout = WAIT * 2;
+        std::thread::scope(|scope| {
+            let first = scope.spawn(|| reranker.choose("", "あ", &["亜", "阿"]));
+            began.recv_timeout(WAIT).unwrap();
+            let (done, completion) = mpsc::channel();
+            let shared = &reranker;
+            let busy =
+                scope.spawn(move || done.send(shared.choose("", "い", &["伊", "井"])).unwrap());
+            let skipped = completion.recv_timeout(WAIT);
+            release.send(()).unwrap();
+            release.send(()).unwrap();
+            assert_eq!(first.join().unwrap(), Some(1));
+            busy.join().unwrap();
+            assert_eq!(skipped, Ok(None));
+        });
+        assert!(began.try_recv().is_err());
+        assert!(events.try_recv().is_err());
     }
 
     #[test]
@@ -501,7 +548,7 @@ mod tests {
     fn worker_panic_falls_back_and_later_calls_do_not_wait() {
         let (reranker, _) = ready(|_, _| panic!("採点器の失敗"));
         assert_eq!(reranker.choose("", "あ", &["亜", "阿"]), None);
-        assert!(!reranker.ready.load(Ordering::Acquire));
+        assert!(!reranker.idle.load(Ordering::Acquire));
         assert_eq!(reranker.choose("", "あ", &["亜", "阿"]), None);
     }
 

@@ -1,13 +1,13 @@
 //! 辞書と接続コストを使うかな漢字変換。
 //! 入力は最大200Unicodeスカラー値、通常候補数は1〜100件。
-//! 全文候補はlimit件まで。文節では通常候補とは別に登録語の形も返す。
+//! 全文候補は通常limit件まで。文節では通常候補とは別に登録語の形も返す。
 //! 読み全体に一致するユーザー語は行順で先頭に置く。
 //! 文中の文節ではラティスの1位を保ち、一致するユーザー語を行順で続ける。
 //! limitが2以上なら登録表記をすべて返し、文節と登録語に一致する全文では読み自体も含める。
 //! 読み自体も通常候補の上限に数える。limitが1なら登録表記を含めて全体で1件。
-//! convert_withは半角の別形を足す前の全文候補を辞書順で選ぶ関数へ渡し、選ばれた経路を1位にする。
-//! 読み全体が登録語なら選ばず、辞書1位の登録語ノードをすべて含む候補だけを渡す。Noneならconvertと同じ結果を返す。
-//! ラティスに登録語ノードがあれば、選んだ経路の文節表記1件を、登録語の追加分とは別に通常候補の上限外に残せる。
+//! convert_withは半角の別形を足す前の全文候補を辞書順で選ぶ関数へ渡す。None・範囲外・0番はconvertと同じ。
+//! 読み全体が登録語なら選ばず、辞書1位の登録語ノードをすべて含む候補だけを渡す。
+//! 選択時は区切りをExactにしたconvertの文節候補と元の全文候補を保ち、選んだ表記を先頭へ移す。上限は1件超えてよい。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
@@ -705,6 +705,45 @@ fn choose_path_index(
         .unwrap_or(0)
 }
 
+fn segment_cuts(
+    lattice: &Lattice<'_>,
+    request: &ConversionRequest<'_>,
+    best: &Path,
+    whole_user_reading: bool,
+) -> Vec<usize> {
+    let mut cuts = request.forced_cuts.clone();
+    // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
+    if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
+        // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
+        cuts.pop();
+        for pair in best.nodes.windows(2) {
+            let previous = lattice
+                .dictionary
+                .pos_class(lattice.nodes[pair[0]].rid)
+                .expect("検証済みの品詞ID");
+            let current = &lattice.nodes[pair[1]];
+            if current.start > tail_start
+                && starts_bunsetsu(
+                    previous,
+                    lattice
+                        .dictionary
+                        .pos_class(current.lid)
+                        .expect("検証済みの品詞ID"),
+                )
+            {
+                cuts.push(current.start);
+            }
+        }
+        cuts.push(request.reading.len());
+    }
+    cuts
+}
+
+fn put_first(candidates: &mut Vec<String>, surface: String) {
+    candidates.retain(|candidate| candidate != &surface);
+    candidates.insert(0, surface);
+}
+
 pub fn convert(
     dictionary: &Dictionary,
     user: &UserDictionary,
@@ -737,26 +776,29 @@ pub fn convert_with(
         choose_path_index(&lattice, &paths, choose)
     };
     let best = &paths[selected];
-    let mut cuts = request.forced_cuts.clone();
-    // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
-    if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
-        // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
-        cuts.pop();
-        for pair in best.nodes.windows(2) {
-            let previous = dictionary
-                .pos_class(lattice.nodes[pair[0]].rid)
-                .expect("検証済みの品詞ID");
-            let current = &lattice.nodes[pair[1]];
-            if current.start > tail_start
-                && starts_bunsetsu(
-                    previous,
-                    dictionary.pos_class(current.lid).expect("検証済みの品詞ID"),
-                )
-            {
-                cuts.push(current.start);
-            }
+    let cuts = segment_cuts(&lattice, request, best, whole_user_reading);
+    if selected != 0 {
+        let exact_request = ConversionRequest {
+            reading: request.reading,
+            char_offsets: request.char_offsets.clone(),
+            forced_cuts: cuts.clone(),
+            automatic_tail_start: None,
+            limit: request.limit,
+        };
+        let mut result = convert(dictionary, user, &exact_request);
+        for (segment, range) in result.segments.iter_mut().zip(cuts.windows(2)) {
+            put_first(
+                &mut segment.candidates,
+                lattice.segment_path(best, range).surface,
+            );
         }
-        cuts.push(request.reading.len());
+        result.candidates = lattice
+            .candidates(&paths[0], &paths, request.limit)
+            .into_iter()
+            .map(|candidate| candidate.surface)
+            .collect();
+        put_first(&mut result.candidates, best.surface.clone());
+        return result;
     }
     let normal_context = has_user_nodes.then(|| {
         let context_request = ConversionRequest {
