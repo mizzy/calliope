@@ -394,6 +394,10 @@ public struct InputSession {
         handle(.other).update
     }
 
+    public mutating func discardComposition() {
+        state = .composing(RomajiConverter())
+    }
+
     private mutating func takeDisplayedText() -> String? {
         defer { state = .composing(RomajiConverter()) }
         switch state {
