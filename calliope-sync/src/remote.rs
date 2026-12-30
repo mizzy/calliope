@@ -27,16 +27,62 @@ impl RemoteUrl {
         &self.0
     }
 
+    pub(crate) fn same_repository(&self, other: &Self) -> bool {
+        self == other
+            || self
+                .repository_parts()
+                .is_some_and(|parts| Some(parts) == other.repository_parts())
+    }
+
+    pub(crate) fn known_host(&self) -> bool {
+        self.0
+            .strip_prefix("https://")
+            .and_then(|rest| {
+                authority_host(rest.split(['/', '?', '#']).next().unwrap_or(""), false)
+            })
+            .or_else(|| ssh_parts(&self.0).map(|(host, _)| host))
+            .is_some_and(known_host)
+    }
+
+    fn repository_parts(&self) -> Option<(String, String)> {
+        let (host, path) = if let Some(rest) = self.0.strip_prefix("https://") {
+            let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
+            (authority_host(authority, false)?, path)
+        } else {
+            ssh_parts(&self.0)?
+        };
+        let path = path.trim_matches('/');
+        let path = path
+            .strip_suffix(".git")
+            .unwrap_or(path)
+            .trim_end_matches('/');
+        let authority = self
+            .0
+            .strip_prefix("https://")
+            .or_else(|| self.0.strip_prefix("ssh://"))
+            .and_then(|rest| rest.split('/').next())
+            .map(|authority| authority.rsplit('@').next().unwrap_or(authority))
+            .unwrap_or(host);
+        Some((authority.to_ascii_lowercase(), path.to_owned()))
+    }
+
     pub(crate) fn verification_url(&self) -> Option<String> {
         if self.0.starts_with("https://") {
             return Some(self.0.clone());
         }
         let (host, path) = ssh_parts(&self.0)?;
-        let host = ["github.com", "gitlab.com", "bitbucket.org"]
-            .into_iter()
-            .find(|known| host.eq_ignore_ascii_case(known))?;
+        if !known_host(host) {
+            return None;
+        }
+        let host = host.to_ascii_lowercase();
         Some(format!("https://{host}/{}", path.trim_start_matches('/')))
     }
+}
+
+fn known_host(host: &str) -> bool {
+    ["github.com", "gitlab.com", "bitbucket.org"]
+        .iter()
+        .any(|known| host.eq_ignore_ascii_case(known))
 }
 
 fn authority_host(authority: &str, username: bool) -> Option<&str> {
@@ -184,11 +230,11 @@ mod tests {
         ] {
             assert_eq!(classify_visibility(false, stderr), Visibility::Private);
         }
-        for stderr in [
-            b"".as_slice(),
-            b"Could not resolve host: secret",
-            b"Permission denied",
-        ] {
+        assert_eq!(
+            classify_visibility(false, b"Could not resolve host: secret"),
+            Visibility::Connection
+        );
+        for stderr in [b"".as_slice(), b"Permission denied"] {
             assert_eq!(classify_visibility(false, stderr), Visibility::Unknown);
         }
     }
@@ -206,5 +252,47 @@ mod tests {
             assert!(!error.to_string().contains("secret"));
             assert!(!error.to_string().contains('\n'));
         }
+    }
+
+    #[test]
+    fn repository_identity_ignores_transport_user_and_trailing_git_or_slash() {
+        let original = RemoteUrl::new("https://github.com/owner/repo.git/").unwrap();
+        for text in [
+            "https://github.com/owner/repo",
+            "ssh://git@github.com/owner/repo.git",
+            "git@github.com:owner/repo/",
+        ] {
+            assert!(original.same_repository(&RemoteUrl::new(text).unwrap()));
+        }
+        for text in [
+            "https://github.com/another/repo",
+            "https://gitlab.com/owner/repo",
+            "https://github.com:8443/owner/repo",
+            "/owner/repo",
+        ] {
+            assert!(!original.same_repository(&RemoteUrl::new(text).unwrap()));
+        }
+        assert!(
+            RemoteUrl::new("/same/repo")
+                .unwrap()
+                .same_repository(&RemoteUrl::new("/same/repo").unwrap())
+        );
+        for host in ["github.com", "gitlab.com", "bitbucket.org"] {
+            assert!(
+                RemoteUrl::new(format!("https://{host}/owner/repo"))
+                    .unwrap()
+                    .known_host()
+            );
+        }
+        assert!(
+            !RemoteUrl::new("https://github.com.example/owner/repo")
+                .unwrap()
+                .known_host()
+        );
+        assert!(
+            RemoteUrl::new("https://github.com:8443/owner/repo")
+                .unwrap()
+                .known_host()
+        );
     }
 }

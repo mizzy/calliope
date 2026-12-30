@@ -7,6 +7,9 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
+#[path = "regression_tests.rs"]
+mod regressions;
+
 struct Fixture {
     directory: TestDirectory,
     git: Git,
@@ -376,6 +379,14 @@ fn the_public_entry_point_uses_the_child_process_environment() {
             dictionary_path: root.join("public.tsv"),
         };
         let git = Git::user().unwrap();
+        assert_eq!(
+            git.command(None, None)
+                .get_envs()
+                .find(|(key, _)| *key == "GIT_DEFAULT_HASH")
+                .unwrap()
+                .1,
+            None
+        );
         if std::env::var_os("PATH").is_none() {
             let command = git.command(None, None);
             let path = command
@@ -414,6 +425,7 @@ fn the_public_entry_point_uses_the_child_process_environment() {
             .env("HOME", home)
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_DEFAULT_HASH", "sha256")
             .env("CALLIOPE_SYNC_TEST_ROOT", &fixture.directory.0)
             .env("GIT_DIR", fixture.directory.0.join("wrong-repository"))
             .env("GIT_WORK_TREE", fixture.directory.0.join("wrong-work-tree"))
@@ -462,7 +474,7 @@ fn retries_a_push_race_started_inside_store() {
         &mut |_| Ok(()),
     )
     .unwrap();
-    assert_eq!(calls, 2);
+    assert_eq!(calls, 3);
     assert_eq!(
         report,
         SyncReport {
@@ -514,9 +526,14 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
     let fixture = Fixture::new("main");
     fixture.commit(&[("user-dictionary.tsv", "100644", "あ\t亜\n".as_bytes())]);
     let config = fixture.config("a");
+    let mut first = true;
     let report = sync_with(
         &config,
         &mut |update| {
+            if !first {
+                return store(&config.dictionary_path, update);
+            }
+            first = false;
             assert!(update(Some("い\t捨てた結果\n".as_bytes())).is_some());
             let bytes = "う\t最後の結果\n".as_bytes();
             fs::write(
@@ -724,10 +741,13 @@ fn public_repositories_are_never_approved_and_unchanged_files_need_no_approval()
     let fixture = Fixture::new("main");
     let mut config = fixture.config("a");
     assert_eq!(
-        allow_sending(git::Visibility::Public, &config),
+        allow_sending(git::Visibility::Public, &config, &config.remote),
         Err(SyncError::PublicRepository)
     );
-    assert_eq!(allow_sending(git::Visibility::Private, &config), Ok(()));
+    assert_eq!(
+        allow_sending(git::Visibility::Private, &config, &config.remote),
+        Ok(())
+    );
     fixture.commit(&[("user-dictionary.tsv", "100644", "あ\t亜\n".as_bytes())]);
     config.approved_remote = None;
     assert_eq!(

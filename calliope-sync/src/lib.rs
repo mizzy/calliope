@@ -1,6 +1,6 @@
 //! gitの控えを使ったユーザー辞書の同期。
 //! 強制終了してもファイルとリモートを壊さず、次の同期で収束する。
-//! store成功〜base確定やpush成功〜base確定の間に終了すると、次回までの削除や再登録が取り消されうる。
+//! store成功〜base確定やpush成功〜base確定の間の終了、または送信の応答を受け取れなかった場合、次回までの削除や再登録が取り消されうる。
 
 mod git;
 mod remote;
@@ -37,11 +37,15 @@ pub enum SyncError {
     Authentication,
     Connection,
     RepositoryUnavailable,
+    RemoteMismatch,
     Timeout,
     PublicRepository,
     PrivacyUnknown,
     IdentityMissing,
     RemoteNotFile,
+    DefaultBranchUnknown,
+    RemoteUnreadable,
+    LocalUnreadable,
     DictionaryTooLarge,
     Dictionary(String),
     State,
@@ -57,6 +61,7 @@ impl fmt::Display for SyncError {
             Self::Authentication => "同期先に認証できません。",
             Self::Connection => "同期先につながりません。",
             Self::RepositoryUnavailable => "リポジトリが見つからないか、見る権限がありません。",
+            Self::RemoteMismatch => "gitの設定で、取り込む先と送る先が違います。",
             Self::Timeout => "同期の処理が時間切れになりました。",
             Self::PublicRepository => {
                 "公開のリポジトリなので送信しませんでした。辞書の取り込みは済んでいます。"
@@ -66,6 +71,9 @@ impl fmt::Display for SyncError {
             }
             Self::IdentityMissing => "gitの名前とメールアドレスを設定してください。",
             Self::RemoteNotFile => "リモートの辞書がふつうのファイルではありません。",
+            Self::DefaultBranchUnknown => "リモートの既定のブランチがわかりません。",
+            Self::RemoteUnreadable => "リモートの辞書に、読める語がありません。",
+            Self::LocalUnreadable => "辞書のファイルに、読める語がありません。",
             Self::DictionaryTooLarge => "同期する辞書が大きすぎます。",
             Self::Dictionary(message) => message,
             Self::State => "同期の控えを読み書きできません。",
@@ -105,15 +113,30 @@ fn sync_with(
 ) -> Result<SyncReport, SyncError> {
     let state = state::State::open(config)?;
     let result = (|| {
+        let connection = repository::connect(git, &state, &config.remote)?;
+        let git = &connection.git;
         let mut report = SyncReport::default();
-        for _ in 0..3 {
-            let remote = repository::fetch(git, &state, &config.remote)?;
+        let mut pushes = 0;
+        let mut successful_push = false;
+        loop {
+            let remote = repository::fetch(git, &state, &connection.name)?;
             let base = state.base()?;
+            let base_has_words = base.as_deref().is_some_and(has_words);
+            if base_has_words && is_unreadable(&remote.bytes) {
+                return Err(SyncError::RemoteUnreadable);
+            }
             let mut outgoing = None;
             let mut imported = false;
             let mut called = false;
+            let mut local_unreadable = false;
             store(&mut |local| {
                 called = true;
+                local_unreadable = base_has_words && local.is_some_and(is_unreadable);
+                if local_unreadable {
+                    outgoing = None;
+                    imported = false;
+                    return None;
+                }
                 let base = if remote.file_present && local.is_some() {
                     base.as_deref()
                 } else {
@@ -134,18 +157,29 @@ fn sync_with(
                     "辞書の内容を受け取れませんでした。".to_owned(),
                 ));
             }
+            if local_unreadable {
+                return Err(SyncError::LocalUnreadable);
+            }
             report.imported |= imported;
             checkpoint(Phase::AfterStore)?;
             state.write_base(&remote.bytes)?;
             checkpoint(Phase::AfterBase)?;
             let Some(outgoing) = outgoing else {
+                report.sent = successful_push;
                 return Ok(report);
             };
+            if pushes == 3 {
+                return Err(if successful_push {
+                    SyncError::Git
+                } else {
+                    SyncError::ConcurrentUpdates
+                });
+            }
             if outgoing.len() > repository::MAX_DICTIONARY_BYTES {
                 return Err(SyncError::DictionaryTooLarge);
             }
-            let visibility = repository::visibility(git, &state, &config.remote)?;
-            allow_sending(visibility, config)?;
+            let visibility = repository::visibility(git, &state, &connection.push)?;
+            allow_sending(visibility, config, &connection.push)?;
             let commit = repository::commit(git, &state, &remote, &outgoing)?;
             checkpoint(Phase::BeforePush)?;
             let pushed = git.run(
@@ -154,26 +188,30 @@ fn sync_with(
                     "push",
                     "--porcelain",
                     "--no-verify",
+                    "--recurse-submodules=no",
+                    "--no-signed",
+                    "--no-follow-tags",
                     "--",
-                    config.remote.as_str(),
+                    &connection.name,
                     &format!("{commit}:refs/heads/{}", remote.branch),
                 ],
                 None,
                 None,
                 true,
             )?;
+            pushes += 1;
             if !pushed.status.success() {
                 if git::rejected(&pushed.stdout) || git::rejected(&pushed.stderr) {
+                    if pushes == 3 && !successful_push {
+                        return Err(SyncError::ConcurrentUpdates);
+                    }
                     continue;
                 }
                 return Err(git::classify_failure(&pushed.stderr));
             }
+            successful_push = true;
             checkpoint(Phase::AfterPush)?;
-            state.write_base(&outgoing)?;
-            report.sent = true;
-            return Ok(report);
         }
-        Err(SyncError::ConcurrentUpdates)
     })();
     if matches!(result, Err(SyncError::Git | SyncError::Timeout)) {
         state.discard_repo();
@@ -181,12 +219,35 @@ fn sync_with(
     result
 }
 
-fn allow_sending(visibility: git::Visibility, config: &SyncConfig) -> Result<(), SyncError> {
+fn has_words(bytes: &[u8]) -> bool {
+    calliope_dict::user_dict::UserDictionary::read(bytes)
+        .entries()
+        .next()
+        .is_some()
+}
+
+fn is_unreadable(bytes: &[u8]) -> bool {
+    !bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .unwrap_or(bytes)
+        .is_empty()
+        && !has_words(bytes)
+}
+
+fn allow_sending(
+    visibility: git::Visibility,
+    config: &SyncConfig,
+    effective: &RemoteUrl,
+) -> Result<(), SyncError> {
     match visibility {
         git::Visibility::Public => Err(SyncError::PublicRepository),
         git::Visibility::Private => Ok(()),
+        git::Visibility::Connection => Err(SyncError::Connection),
         git::Visibility::Unknown
-            if config.approved_remote.as_deref() == Some(config.remote.as_str()) =>
+            if !effective.known_host()
+                && config.approved_remote.as_deref() == Some(config.remote.as_str())
+                && (effective.same_repository(&config.remote)
+                    || effective.verification_url().is_none()) =>
         {
             Ok(())
         }

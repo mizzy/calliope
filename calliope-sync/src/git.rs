@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::Duration;
 
+#[derive(Clone)]
 pub(crate) struct Git {
     pub(crate) executable: PathBuf,
     pub(crate) home: Option<PathBuf>,
     pub(crate) anonymous: bool,
     pub(crate) ssh: OsString,
+    configuration: Vec<OsString>,
 }
 
 impl Git {
@@ -18,6 +20,7 @@ impl Git {
             home: None,
             anonymous: false,
             ssh: "ssh".into(),
+            configuration: Vec::new(),
         };
         if let Some(command) = std::env::var_os("GIT_SSH_COMMAND") {
             git.ssh = command;
@@ -52,6 +55,7 @@ impl Git {
             home: Some(home),
             anonymous: false,
             ssh: "ssh".into(),
+            configuration: Vec::new(),
         })
     }
 
@@ -61,7 +65,17 @@ impl Git {
             home: Some(home),
             anonymous: true,
             ssh: "ssh".into(),
+            configuration: Vec::new(),
         }
+    }
+
+    pub(crate) fn with_config(&self, key: &str, value: &std::ffi::OsStr) -> Self {
+        let mut git = self.clone();
+        let mut assignment = OsString::from(key);
+        assignment.push("=");
+        assignment.push(value);
+        git.configuration.extend(["-c".into(), assignment]);
+        git
     }
 
     pub(crate) fn command(&self, repo: Option<&Path>, index: Option<&Path>) -> Command {
@@ -86,6 +100,7 @@ impl Git {
             "GIT_WORK_TREE",
             "GIT_COMMON_DIR",
             "GIT_CONFIG",
+            "GIT_DEFAULT_HASH",
             "GIT_INDEX_FILE",
             "GIT_OBJECT_DIRECTORY",
             "GIT_ALTERNATE_OBJECT_DIRECTORIES",
@@ -133,10 +148,27 @@ impl Git {
                 "commit.gpgSign=false",
                 "-c",
                 "user.useConfigOnly=true",
+                "-c",
+                "push.pushOption=",
             ]);
         if self.anonymous {
             command.args(["-c", "credential.helper="]);
+            for key in [
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "no_proxy",
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "NO_PROXY",
+            ] {
+                if let Some(value) = std::env::var_os(key) {
+                    command.env(key, value);
+                }
+            }
         }
+        command.args(&self.configuration);
         if let Some(repo) = repo {
             command.arg("--git-dir").arg(repo);
         }
@@ -201,6 +233,7 @@ fn find_git() -> Result<PathBuf, SyncError> {
 pub(crate) enum Visibility {
     Public,
     Private,
+    Connection,
     Unknown,
 }
 
@@ -211,6 +244,8 @@ pub(crate) fn classify_visibility(success: bool, stderr: &[u8]) -> Visibility {
         || String::from_utf8_lossy(stderr).contains("Authentication failed")
     {
         Visibility::Private
+    } else if classify_failure(stderr) == SyncError::Connection {
+        Visibility::Connection
     } else {
         Visibility::Unknown
     }
@@ -246,6 +281,7 @@ pub(crate) fn classify_failure(stderr: &[u8]) -> SyncError {
     } else if [
         "could not resolve host",
         "could not resolve hostname",
+        "could not resolve proxy",
         "failed to connect",
         "connection refused",
         "connection timed out",
@@ -275,7 +311,16 @@ pub(crate) fn classify_failure(stderr: &[u8]) -> SyncError {
 }
 
 pub(crate) fn rejected(stderr: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
     classify_failure(stderr) == SyncError::ConcurrentUpdates
+        || [
+            "cannot lock ref",
+            "incorrect old value",
+            "reference already exists",
+            "failed to update ref",
+        ]
+        .iter()
+        .any(|pattern| text.contains(pattern))
 }
 
 fn read_pipe(mut pipe: impl std::io::Read, limit: usize) -> std::io::Result<Vec<u8>> {
@@ -365,15 +410,15 @@ fn run_process(
         thread::sleep(Duration::from_millis(2));
     }
     let status = child.wait();
-    let stdout = stdout.join();
-    let stderr = stderr.join();
-    let written = writer.map(|writer| writer.join());
     if timed_out {
         return Err(SyncError::Timeout);
     }
     if wait_failed {
         return Err(SyncError::Git);
     }
+    let stdout = stdout.join();
+    let stderr = stderr.join();
+    let written = writer.map(|writer| writer.join());
     let output = Output {
         status: status.map_err(|_| SyncError::Git)?,
         stdout: stdout
@@ -551,5 +596,63 @@ mod tests {
         assert!(output.status.success());
         assert_eq!(output.stdout.len(), 256 * 1024);
         assert_eq!(output.stderr.len(), 256 * 1024);
+    }
+
+    #[test]
+    fn ref_update_races_are_rejected_only_for_push() {
+        for stderr in [
+            "cannot lock ref",
+            "incorrect old value",
+            "reference already exists",
+            "failed to update ref",
+        ] {
+            assert!(rejected(stderr.as_bytes()));
+            assert_eq!(classify_failure(stderr.as_bytes()), SyncError::Git);
+        }
+    }
+
+    #[test]
+    fn timeout_does_not_join_detached_descendants() {
+        if let Some(path) = std::env::var_os("CALLIOPE_ESCAPED_PID") {
+            unsafe extern "C" {
+                fn fork() -> i32;
+                fn setsid() -> i32;
+                fn sleep(seconds: u32) -> u32;
+                fn _exit(status: i32) -> !;
+            }
+            let pid = unsafe { fork() };
+            assert!(pid >= 0);
+            if pid == 0 {
+                unsafe {
+                    setsid();
+                    sleep(2);
+                    _exit(0);
+                }
+            }
+            fs::write(path, pid.to_string()).unwrap();
+            return;
+        }
+        let directory = TestDirectory::new();
+        let path = directory.0.join("detached.pid");
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .env_clear()
+            .env("CALLIOPE_ESCAPED_PID", &path)
+            .args([
+                "--exact",
+                "git::tests::timeout_does_not_join_detached_descendants",
+            ]);
+        let started = Instant::now();
+        let result = run_process(command, None, Duration::from_millis(150));
+        let elapsed = started.elapsed();
+        let pid: i32 = fs::read_to_string(path).unwrap().parse().unwrap();
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        unsafe {
+            kill(pid, 9);
+        }
+        assert_eq!(result.unwrap_err(), SyncError::Timeout);
+        assert!(elapsed < Duration::from_millis(1500));
     }
 }
