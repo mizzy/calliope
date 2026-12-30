@@ -84,6 +84,10 @@ pub(super) struct RpcError {
 }
 
 impl RpcError {
+    fn read(error: io::Error) -> Self {
+        Self::io(error, true)
+    }
+
     fn io(error: io::Error, reading: bool) -> Self {
         let reason = match error.kind() {
             io::ErrorKind::PermissionDenied => "権限がありません".to_owned(),
@@ -163,9 +167,15 @@ impl UserDictionaryFile {
     fn mark_missing(&mut self) {
         if !self.missing_seen {
             self.missing_seen = true;
-            if let Some(parent) = &self.sync_state {
-                calliope_sync::discard_bases(parent);
-            }
+            self.discard_missing_base();
+        }
+    }
+
+    pub(super) fn discard_missing_base(&self) {
+        if self.missing_seen
+            && let Some(parent) = &self.sync_state
+        {
+            calliope_sync::discard_bases(parent);
         }
     }
 
@@ -223,13 +233,37 @@ impl UserDictionaryFile {
                     message: "もう登録されています。".to_owned(),
                 });
             }
-            if let Some(parent) = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-            {
-                fs::create_dir_all(parent)?;
-            }
-            let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
+            let opened = if snapshot.signature.is_some() {
+                OpenOptions::new().append(true).open(&path)
+            } else {
+                if let Some(parent) = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                {
+                    fs::create_dir_all(parent)?;
+                }
+                let target = resolve_target(&path, 0)?;
+                OpenOptions::new()
+                    .append(true)
+                    .create_new(true)
+                    .open(target)
+            };
+            let mut file = match opened {
+                Ok(file) => file,
+                Err(error)
+                    if snapshot.signature.is_some() && error.kind() == io::ErrorKind::NotFound =>
+                {
+                    self.mark_missing();
+                    continue;
+                }
+                Err(error)
+                    if snapshot.signature.is_none()
+                        && error.kind() == io::ErrorKind::AlreadyExists =>
+                {
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            };
             let metadata = file.metadata()?;
             check_regular(&metadata)?;
             let signature = FileSignature::from_metadata(&metadata)?;
@@ -286,7 +320,9 @@ impl UserDictionaryFile {
                 remove_entry(bytes, entry)
             },
             Duration::ZERO,
+            RpcError::from,
             checkpoint,
+            sync_directory,
         )
         .map(|response| response.expect("削除は待機しない"))
     }
@@ -301,7 +337,13 @@ impl UserDictionaryFile {
             {
                 let mut file = shared.lock().unwrap();
                 let result = file
-                    .rewrite_with(update, stability.quiet, |_, _| {})
+                    .rewrite_with(
+                        update,
+                        stability.quiet,
+                        RpcError::read,
+                        |_, _| {},
+                        sync_directory,
+                    )
                     .map_err(|error| error.message)?;
                 if result.is_some() {
                     file.missing_seen = false;
@@ -343,11 +385,13 @@ impl UserDictionaryFile {
         &mut self,
         make_bytes: &mut DictionaryUpdate<'_>,
         quiet: Duration,
+        read_error: fn(io::Error) -> RpcError,
         mut checkpoint: impl FnMut(WriteStage, &Path),
+        mut sync_parent: impl FnMut(&Path) -> io::Result<()>,
     ) -> Result<Option<Value>, RpcError> {
         let path = self.configured_path()?.to_owned();
         for _ in 0..MAX_WRITE_ATTEMPTS {
-            let signature = self.path_signature(&path)?;
+            let signature = self.path_signature(&path).map_err(read_error)?;
             if signature.is_some_and(|signature| {
                 SystemTime::now()
                     .duration_since(signature.modified)
@@ -355,11 +399,11 @@ impl UserDictionaryFile {
             }) {
                 return Ok(None);
             }
-            let snapshot = self.snapshot(&path)?;
+            let snapshot = self.snapshot(&path).map_err(read_error)?;
             if snapshot.signature != signature {
                 continue;
             }
-            let resolved = resolve_target(&path, 0)?;
+            let resolved = resolve_target(&path, 0).map_err(read_error)?;
             let parent = resolved
                 .parent()
                 .filter(|parent| !parent.as_os_str().is_empty())
@@ -373,7 +417,7 @@ impl UserDictionaryFile {
                 LocalDictionary::Present(&snapshot.bytes)
             };
             let Some(remaining) = make_bytes(local) else {
-                if self.path_signature(&path)? != snapshot.signature {
+                if self.path_signature(&path).map_err(read_error)? != snapshot.signature {
                     continue;
                 }
                 self.cache(&snapshot.bytes, snapshot.signature);
@@ -408,6 +452,9 @@ impl UserDictionaryFile {
                 continue;
             }
             fs::rename(&temporary.path, &resolved)?;
+            // 控えの基準だけが残ると、電源断後に取り込んだ語を削除とみなす。
+            // 辞書のrenameも先に永続化する。
+            let _ = sync_parent(parent);
             let committed = FileSignature::from_metadata(&temporary.file.metadata()?)?;
             self.cache(&remaining, None);
             checkpoint(WriteStage::AfterWrite, &path);
@@ -534,6 +581,10 @@ fn append_transaction(
         return Err(error);
     }
     Ok(())
+}
+
+fn sync_directory(parent: &Path) -> io::Result<()> {
+    File::open(parent)?.sync_all()
 }
 
 fn cleanup_old_temporary_files(parent: &Path, now: SystemTime) {
@@ -670,6 +721,35 @@ mod tests {
             fs::metadata(&path).unwrap().mode() & 0o777,
             fs::metadata(registered).unwrap().mode() & 0o777
         );
+    }
+
+    #[test]
+    fn sync_distinguishes_read_errors_without_changing_mutation_errors() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        fs::write(&path, "あ\t亜\n").unwrap();
+        let file = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
+        for (mode, expected) in [
+            (
+                0o000,
+                "ユーザー辞書を読み込めませんでした。（権限がありません）",
+            ),
+            (0o444, "保存できませんでした。（権限がありません）"),
+        ] {
+            fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+            let sync = UserDictionaryFile::sync_store(&file, &mut |_| Some(vec![]), immediate());
+            let registered = file.lock().unwrap().register("い", "伊");
+            let deleted = file.lock().unwrap().delete("あ", "亜");
+            fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(sync.unwrap_err(), expected);
+            for result in [registered, deleted] {
+                assert_eq!(
+                    result.unwrap_err().message,
+                    "保存できませんでした。（権限がありません）"
+                );
+            }
+        }
     }
 
     #[test]
@@ -1041,6 +1121,56 @@ mod tests {
     }
 
     #[test]
+    fn rewrite_syncs_the_target_directory_after_rename_and_ignores_sync_failure() {
+        use std::cell::Cell;
+        use std::os::unix::fs::symlink;
+        for fail in [false, true] {
+            let directory = Directory::new();
+            let target = directory.0.join("target/user.tsv");
+            fs::create_dir(target.parent().unwrap()).unwrap();
+            fs::write(&target, "あ\t亜\n").unwrap();
+            let link = directory.0.join("user.tsv");
+            symlink("target/user.tsv", &link).unwrap();
+            let mut dictionary = UserDictionaryFile::new(Some(link.clone()), None);
+            let synced = Cell::new(false);
+            let response = dictionary
+                .rewrite_with(
+                    &mut |_| Some("い\t伊\n".as_bytes().to_vec()),
+                    Duration::ZERO,
+                    RpcError::from,
+                    |stage, _| {
+                        if stage == WriteStage::AfterWrite {
+                            assert!(synced.get());
+                        }
+                    },
+                    |parent| {
+                        assert_eq!(parent, fs::canonicalize(target.parent().unwrap()).unwrap());
+                        assert_eq!(fs::read(&target).unwrap(), "い\t伊\n".as_bytes());
+                        assert!(
+                            fs::symlink_metadata(&link)
+                                .unwrap()
+                                .file_type()
+                                .is_symlink()
+                        );
+                        synced.set(true);
+                        if fail {
+                            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+                        } else {
+                            sync_directory(parent)
+                        }
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            assert!(synced.get());
+            assert_eq!(
+                response["entries"],
+                json!([{"reading":"い","surface":"伊"}])
+            );
+        }
+    }
+
+    #[test]
     fn deletion_stops_after_bounded_retries_without_replacing_external_changes() {
         let directory = Directory::new();
         let path = directory.0.join("user.tsv");
@@ -1181,6 +1311,117 @@ mod tests {
             result,
             json!({"entries":[{"reading":"あい","surface":"外で追加した語"},{"reading":"よみ","surface":"登録語"}],"invalid_line_count":0})
         );
+    }
+
+    #[test]
+    fn registration_records_disappearance_between_snapshot_and_open() {
+        use std::os::unix::fs::symlink;
+        for linked in [false, true] {
+            let directory = Directory::new();
+            let target = directory.0.join("target/user.tsv");
+            fs::create_dir(target.parent().unwrap()).unwrap();
+            let original = "あ\t亜\nい\t伊\n".as_bytes();
+            fs::write(&target, original).unwrap();
+            let path = if linked {
+                let link = directory.0.join("user.tsv");
+                symlink("target/user.tsv", &link).unwrap();
+                link
+            } else {
+                target.clone()
+            };
+            let parent = directory.0.join("state");
+            let base = parent.join("remote/base.tsv");
+            fs::create_dir_all(base.parent().unwrap()).unwrap();
+            fs::write(&base, original).unwrap();
+            let mut dictionary = UserDictionaryFile::new(Some(path.clone()), Some(parent));
+            let entry = UserEntry::new("う", "宇").unwrap();
+            let mut reads = 0;
+            let result = dictionary
+                .register_with(&entry, |stage, _| {
+                    if stage == WriteStage::AfterRead {
+                        reads += 1;
+                        if reads == 1 {
+                            fs::remove_file(&target).unwrap();
+                        } else {
+                            assert!(!base.exists());
+                            assert!(!target.exists());
+                        }
+                    }
+                })
+                .unwrap();
+            assert_eq!(reads, 2);
+            assert_eq!(result["entries"], json!([{"reading":"う","surface":"宇"}]));
+            assert_eq!(fs::read(&target).unwrap(), "う\t宇\n".as_bytes());
+            if linked {
+                assert!(
+                    fs::symlink_metadata(&path)
+                        .unwrap()
+                        .file_type()
+                        .is_symlink()
+                );
+            }
+            let shared = Mutex::new(dictionary);
+            UserDictionaryFile::sync_store(
+                &shared,
+                &mut |local| {
+                    let LocalDictionary::Recreated(bytes) = local else {
+                        panic!("消失の記録が必要")
+                    };
+                    calliope_dict::user_dict_merge::merge(None, bytes, original).local
+                },
+                immediate(),
+            )
+            .unwrap();
+            assert_eq!(
+                shared.lock().unwrap().list().unwrap()["entries"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn registration_creates_symlink_targets_and_retries_even_for_new_empty_files() {
+        use std::os::unix::fs::symlink;
+        for linked in [false, true] {
+            for interfered in [false, true] {
+                let directory = Directory::new();
+                let target = directory.0.join("target/user.tsv");
+                fs::create_dir(target.parent().unwrap()).unwrap();
+                let path = if linked {
+                    let link = directory.0.join("user.tsv");
+                    symlink("target/user.tsv", &link).unwrap();
+                    link
+                } else {
+                    target.clone()
+                };
+                let mut dictionary = UserDictionaryFile::new(Some(path.clone()), None);
+                let entry = UserEntry::new("よみ", "登録語").unwrap();
+                let mut reads = 0;
+                dictionary
+                    .register_with(&entry, |stage, _| {
+                        if stage == WriteStage::AfterRead {
+                            reads += 1;
+                            if interfered && reads == 1 {
+                                fs::write(&target, "").unwrap();
+                            }
+                        }
+                    })
+                    .unwrap();
+                assert_eq!(reads, if interfered { 2 } else { 1 });
+                assert_eq!(fs::read(&target).unwrap(), "よみ\t登録語\n".as_bytes());
+                if linked {
+                    assert!(
+                        fs::symlink_metadata(&path)
+                            .unwrap()
+                            .file_type()
+                            .is_symlink()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

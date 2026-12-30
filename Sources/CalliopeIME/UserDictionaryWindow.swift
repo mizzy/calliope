@@ -60,7 +60,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         window.makeFirstResponder(readingField)
         reload()
         if refreshTimer == nil {
-            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.reload(background: true) }
+            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in self?.reload() }
             RunLoop.main.add(timer, forMode: .common)
             refreshTimer = timer
         }
@@ -73,7 +73,10 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         NSApp.setActivationPolicy(.prohibited)
     }
 
-    func windowDidBecomeKey(_ notification: Notification) { reload(background: true) }
+    func windowDidBecomeKey(_ notification: Notification) {
+        render()
+        reload()
+    }
 
     private func configureFieldEditor() {
         guard let editor = window?.fieldEditor(true, for: nil) as? NSTextView else { return }
@@ -231,27 +234,20 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         NSApp.mainMenu = menu
     }
 
-    private func reload(background: Bool = false) {
-        guard !isRefreshing, !background || (window?.isVisible == true && !state.isSaving), state.begin(.list) else { return }
+    func reload() {
+        guard !isRefreshing, state.begin(.list) else { return }
         isRefreshing = true
-        if !background { render() }
+        render()
         server.send(method: "list_user_words", params: EmptyParams(), timeout: 5) {
             [weak self] (result: Result<UserDictionaryReply, ServerError>) in
-            guard let self else { return }
-            self.isRefreshing = false
-            if background {
-                guard self.window?.isVisible == true else { return }
-                self.refresh(result)
-            } else {
-                self.state.complete(result, operation: .list)
-                self.render()
-            }
+            self?.completeList(result)
         }
     }
 
-    func refresh(_ result: Result<UserDictionaryReply, ServerError>) {
-        state.refresh(result)
-        render(background: true)
+    func completeList(_ result: Result<UserDictionaryReply, ServerError>) {
+        isRefreshing = false
+        state.complete(result, operation: .list)
+        render()
     }
 
     @objc private func registerWord(_ sender: Any?) {
@@ -290,7 +286,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         }
     }
 
-    private func render(background: Bool = false) {
+    private func render() {
         let fieldsEnabled = !state.isRegistering
         for field in [readingField, surfaceField] where field.isEnabled != fieldsEnabled {
             field.isEnabled = fieldsEnabled
@@ -332,12 +328,12 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             scroll.reflectScrolledClipView(scroll.contentView)
         }
         updatingTable = false
-        if !background, window?.isVisible == true, let announcement = state.takeAnnouncement() {
+        if window?.isVisible == true, let announcement = state.takeAnnouncement() {
             NSAccessibility.post(element: messageLabel, notification: .announcementRequested, userInfo: [
                 .announcement: announcement, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ])
         }
-        if !background, window?.isKeyWindow == true, let focus = state.takeFocus() {
+        if window?.isKeyWindow == true, let focus = state.takeFocus() {
             window?.makeFirstResponder(focus == .reading ? readingField : surfaceField)
         }
     }

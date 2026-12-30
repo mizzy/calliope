@@ -11,6 +11,38 @@ use std::path::Path;
 mod git_sync;
 
 #[test]
+fn messages_explain_remote_failures_without_disclosing_addresses() {
+    for (error, message) in [
+        (
+            SyncError::PublicRepository,
+            "公開のリポジトリなので、送っていません。リポジトリを非公開にしてください。",
+        ),
+        (
+            SyncError::RepositoryUnavailable,
+            "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。",
+        ),
+        (
+            SyncError::InvalidRemote,
+            "同期先のアドレスの書き方が正しくありません。使える書き方は、READMEの「別のMacと合わせる」にあります。",
+        ),
+        (
+            SyncError::RemoteMismatch,
+            "gitの設定（insteadOf、pushInsteadOf）で、取り込む先と送る先が違います。",
+        ),
+        (
+            SyncError::RemoteNotFile,
+            "同期先の辞書がふつうのファイルではありません。",
+        ),
+        (
+            SyncError::DefaultBranchUnknown,
+            "同期先の既定のブランチがわかりません。",
+        ),
+    ] {
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
 fn discard_bases_removes_only_immediate_directory_bases_without_following_links() {
     use std::os::unix::fs::symlink;
     let directory = TestDirectory::new();
@@ -1105,7 +1137,7 @@ fn classified_access_failures_preserve_the_repository() {
     for (stderr, expected) in [
         (
             "Repository not found.",
-            "リポジトリが見つからないか、見る権限がありません。",
+            "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。",
         ),
         (
             "Host key verification failed.",

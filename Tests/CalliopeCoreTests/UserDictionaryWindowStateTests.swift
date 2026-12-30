@@ -354,7 +354,21 @@ struct UserDictionaryWindowStateTests {
     }
 
     @Test
-    func newMessagesAreAnnouncedOnceIncludingAnIdenticalLaterResult() {
+    func duplicateRegistrationIsAnnouncedOnEveryAttempt() {
+        var state = UserDictionaryWindowState()
+        let expected = "「みっじー」→「mizzy」は、もう登録されています。"
+        for _ in 0..<2 {
+            #expect(state.begin(.register) == true)
+            state.complete(.failure(.remote(code: -32003, message: "もう登録されています。")), operation: .register, word: word)
+            let announcement = state.takeAnnouncement()
+            #expect(announcement == expected)
+            let repeated = state.takeAnnouncement()
+            #expect(repeated == nil)
+        }
+    }
+
+    @Test
+    func mutationResultsAreAnnouncedOnceAndListSuccessIsSilent() {
         var state = UserDictionaryWindowState()
         let initial = state.takeAnnouncement()
         #expect(initial == nil)

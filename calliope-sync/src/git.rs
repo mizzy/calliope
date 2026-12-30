@@ -365,6 +365,19 @@ pub(crate) fn push_failure(stdout: &[u8], stderr: &[u8]) -> SyncError {
     }
     if [stdout, stderr].into_iter().any(|bytes| {
         let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+        classify_failure(bytes) == SyncError::Authentication
+            || [
+                "permission denied",
+                "write access to repository not granted",
+                "not allowed to push",
+            ]
+            .iter()
+            .any(|pattern| text.contains(pattern))
+    }) {
+        return SyncError::PushPermissionDenied;
+    }
+    if [stdout, stderr].into_iter().any(|bytes| {
+        let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
         [
             "[remote rejected]",
             "pre-receive hook declined",
@@ -506,6 +519,27 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn push_permission_errors_explain_write_access() {
+        for stderr in [
+            "Authentication failed for 'secret'",
+            "Permission to secret/repo denied to user.",
+            "The requested URL returned error: 403",
+            "remote: Write access to repository not granted.",
+            "remote: You are not allowed to push code to this project.",
+            "[remote rejected] permission denied",
+        ] {
+            assert_eq!(
+                push_failure(b"", stderr.as_bytes()).to_string(),
+                "同期先に書き込めません。書き込む権限があるか確かめてください。"
+            );
+        }
+        assert_eq!(
+            classify_failure(b"Authentication failed for 'secret'"),
+            SyncError::Authentication
+        );
+    }
+
+    #[test]
     fn classifies_failures_without_exposing_raw_stderr() {
         for (stderr, expected) in [
             (
@@ -574,7 +608,7 @@ mod tests {
         ] {
             assert_eq!(
                 classify_failure(stderr.as_bytes()).to_string(),
-                "リポジトリが見つからないか、見る権限がありません。"
+                "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。"
             );
         }
     }

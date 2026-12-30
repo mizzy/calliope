@@ -18,7 +18,11 @@ pub(super) fn configuration(
     arguments: Vec<OsString>,
     dictionary_path: Option<PathBuf>,
 ) -> Option<Result<SyncConfig, SyncError>> {
-    if arguments.is_empty() {
+    if !arguments
+        .iter()
+        .step_by(2)
+        .any(|flag| flag == "--sync-remote")
+    {
         return None;
     }
     Some((|| {
@@ -90,14 +94,24 @@ impl SyncWorker {
             Timing::default(),
             move || {
                 let config = config.as_ref().map_err(Clone::clone)?;
-                calliope_sync::sync(config, |update| {
-                    UserDictionaryFile::sync_store(&file, update, Stability::default())
+                Self::synchronize(&file, || {
+                    calliope_sync::sync(config, |update| {
+                        UserDictionaryFile::sync_store(&file, update, Stability::default())
+                    })
                 })
-                .map(|_| ())
             },
             |message| eprintln!("{message}"),
         )
         .0
+    }
+
+    fn synchronize(
+        file: &Mutex<UserDictionaryFile>,
+        run: impl FnOnce() -> Result<calliope_sync::SyncReport, SyncError>,
+    ) -> Result<(), SyncError> {
+        let result = run();
+        file.lock().unwrap().discard_missing_base();
+        result.map(|_| ())
     }
 
     fn spawn(

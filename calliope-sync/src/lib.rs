@@ -47,6 +47,7 @@ pub enum SyncError {
     RemoteRewrite,
     Busy,
     PushRejected,
+    PushPermissionDenied,
     Timeout,
     PublicRepository,
     PrivacyUnknown,
@@ -65,17 +66,18 @@ impl fmt::Display for SyncError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::GitNotFound => "gitが見つかりません。ターミナルで「xcode-select --install」を実行してください。",
-            Self::InvalidRemote => "同期先のアドレスの書き方が正しくありません。",
+            Self::InvalidRemote => "同期先のアドレスの書き方が正しくありません。使える書き方は、READMEの「別のMacと合わせる」にあります。",
             Self::Authentication => "同期先に認証できません。ターミナルで「git ls-remote」が通るか確かめてください。",
             Self::Connection => "同期先につながりません。",
-            Self::RepositoryUnavailable => "リポジトリが見つからないか、見る権限がありません。",
-            Self::RemoteMismatch => "gitの設定で、取り込む先と送る先が違います。",
+            Self::RepositoryUnavailable => "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。",
+            Self::RemoteMismatch => "gitの設定（insteadOf、pushInsteadOf）で、取り込む先と送る先が違います。",
             Self::RemoteRewrite => "gitの設定（insteadOf）で書き換わった同期先を使えません。",
             Self::Busy => "前の同期がまだ終わっていません。",
             Self::PushRejected => "同期先に断られました。メールアドレスの公開設定か、ブランチの保護を確かめてください。",
+            Self::PushPermissionDenied => "同期先に書き込めません。書き込む権限があるか確かめてください。",
             Self::Timeout => "同期の処理が時間切れになりました。",
             Self::PublicRepository => {
-                "公開のリポジトリなので送信しませんでした。辞書の取り込みは済んでいます。"
+                "公開のリポジトリなので、送っていません。リポジトリを非公開にしてください。"
             }
             Self::PrivacyUnknown => {
                 "公開かどうか確かめられなかったので、送っていません。"
@@ -84,8 +86,8 @@ impl fmt::Display for SyncError {
                 "公開かどうか確かめられないので、送っていません。送ってよければ、設定UserDictionarySyncApprovedRemoteで認めてください。"
             }
             Self::IdentityMissing => "gitの名前とメールアドレス（user.name、user.email）を設定してください。",
-            Self::RemoteNotFile => "リモートの辞書がふつうのファイルではありません。",
-            Self::DefaultBranchUnknown => "リモートの既定のブランチがわかりません。",
+            Self::RemoteNotFile => "同期先の辞書がふつうのファイルではありません。",
+            Self::DefaultBranchUnknown => "同期先の既定のブランチがわかりません。",
             Self::DictionaryTooLarge => "同期する辞書が大きすぎます。",
             Self::Dictionary(message) => message,
             Self::State => "同期の控えを読み書きできません。",

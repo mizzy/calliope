@@ -5,15 +5,16 @@ import Testing
 struct UserDictionarySyncTests {
     @Test
     func argumentsIgnoreEmptySettingsAndPreserveAddresses() {
+        let state = ["--sync-state", "/Users/test/Library/Application Support/Calliope/sync"]
         for remote in [nil, ""] as [String?] {
-            #expect(userDictionarySyncArguments(remote: remote, approvedRemote: "/tmp/remote.git", homeDirectory: "/Users/test").isEmpty)
+            #expect(userDictionarySyncArguments(remote: remote, approvedRemote: "/tmp/remote.git", homeDirectory: "/Users/test") == state)
         }
-        let expected = ["--sync-remote", "/tmp/remote.git", "--sync-state", "/Users/test/Library/Application Support/Calliope/sync"]
+        let expected = state + ["--sync-remote", "/tmp/remote.git"]
         for approved in [nil, ""] as [String?] {
             #expect(userDictionarySyncArguments(remote: "/tmp/remote.git", approvedRemote: approved, homeDirectory: "/Users/test") == expected)
         }
         #expect(userDictionarySyncArguments(remote: " address ", approvedRemote: " address ", homeDirectory: "/Users/test")
-            == ["--sync-remote", " address ", "--sync-state", "/Users/test/Library/Application Support/Calliope/sync", "--sync-approved", " address "])
+            == state + ["--sync-remote", " address ", "--sync-approved", " address "])
     }
 
     @Test
@@ -55,7 +56,7 @@ struct UserDictionarySyncTests {
     }
 
     @Test
-    func refreshKeepsSelectionMessageFocusAndDoesNotAnnounce() {
+    func listSuccessKeepsSelectionMessageFocusAndDoesNotAnnounce() {
         let word = UserDictionaryEntry(reading: "あ", surface: "亜")
         var state = UserDictionaryWindowState()
         #expect(state.begin(.register) == true)
@@ -64,31 +65,33 @@ struct UserDictionarySyncTests {
         _ = state.takeFocus()
         _ = state.takeAnnouncement()
         let sync = UserDictionarySyncState(running: true, last: .init(at: 123, error: nil))
-        state.refresh(.success(.init(entries: [word], invalidLineCount: 2, sync: sync)))
+        state.complete(.success(.init(entries: [word], invalidLineCount: 2, sync: sync)), operation: .list)
         #expect(state.selection == word)
         #expect(state.message == message)
         #expect(state.focus == nil)
         #expect(state.sync == sync)
         #expect(state.invalidLineCount == 2)
         #expect(state.takeAnnouncement() == nil)
-        state.refresh(.failure(.timeout))
-        #expect(state.message == message)
+        state.complete(.failure(.timeout), operation: .list)
+        #expect(state.message?.isError == true)
         #expect(state.selection == word)
         #expect(state.sync == sync)
+        #expect(state.takeAnnouncement() == state.message?.text)
+        state.complete(.failure(.timeout), operation: .list)
         #expect(state.takeAnnouncement() == nil)
     }
 
     @Test(arguments: [ServerError.timeout, .remote(code: -32004, message: "読み込めませんでした。")])
-    func refreshClearsListFailureAfterSuccess(error: ServerError) {
+    func listSuccessClearsListFailure(error: ServerError) {
         var state = UserDictionaryWindowState()
         let word = UserDictionaryEntry(reading: "あ", surface: "亜")
         state.selection = word
         _ = state.takeFocus()
         state.complete(.failure(error), operation: .list)
         #expect(state.message?.isError == true)
-        state.refresh(.failure(error))
+        state.complete(.failure(error), operation: .list)
         #expect(state.message?.isError == true)
-        state.refresh(.success(.init(entries: [word], invalidLineCount: 0)))
+        state.complete(.success(.init(entries: [word], invalidLineCount: 0)), operation: .list)
         #expect(state.message == nil)
         #expect(state.takeAnnouncement() == nil)
         #expect(state.selection == word)
@@ -96,7 +99,7 @@ struct UserDictionarySyncTests {
     }
 
     @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
-    func refreshKeepsMutationMessagesAndPendingAnnouncement(operation: UserDictionaryWindowState.Operation) {
+    func listSuccessKeepsMutationMessagesAndPendingAnnouncement(operation: UserDictionaryWindowState.Operation) {
         let word = UserDictionaryEntry(reading: "あ", surface: "亜")
         let reply = UserDictionaryReply(entries: [word], invalidLineCount: 0)
         for result in [Result<UserDictionaryReply, ServerError>.success(reply), .failure(.timeout)] {
@@ -106,7 +109,7 @@ struct UserDictionarySyncTests {
             let message = state.message
             let focus = state.focus
             let selection = state.selection
-            state.refresh(.success(reply))
+            state.complete(.success(reply), operation: .list)
             #expect(state.message == message)
             #expect(state.focus == focus)
             #expect(state.selection == selection)

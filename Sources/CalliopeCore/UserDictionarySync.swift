@@ -1,9 +1,10 @@
 import Foundation
 
 public func userDictionarySyncArguments(remote: String?, approvedRemote: String?, homeDirectory: String) -> [String] {
-    guard let remote, !remote.isEmpty else { return [] }
     let parent = (homeDirectory as NSString).appendingPathComponent("Library/Application Support/Calliope/sync")
-    var arguments = ["--sync-remote", remote, "--sync-state", parent]
+    var arguments = ["--sync-state", parent]
+    guard let remote, !remote.isEmpty else { return arguments }
+    arguments += ["--sync-remote", remote]
     if let approvedRemote, !approvedRemote.isEmpty {
         arguments += ["--sync-approved", approvedRemote]
     }

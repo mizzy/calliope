@@ -129,20 +129,15 @@ public struct UserDictionaryWindowState: Sendable {
         announcement = nil
     }
 
-    public mutating func refresh(_ result: Result<UserDictionaryReply, ServerError>) {
-        guard case .success = result else { return }
-        complete(result, operation: .list)
-    }
-
     public mutating func takeAnnouncement() -> String? {
         defer { announcement = nil }
         return announcement
     }
 
     private mutating func showMessage(_ text: String, isError: Bool, operation: Operation) {
+        if operation != .list || message?.text != text { announcement = text }
         message = .init(text: text, isError: isError)
         messageOperation = operation
-        announcement = text
     }
 
     public mutating func takeFocus() -> Field? {

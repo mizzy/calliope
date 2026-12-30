@@ -176,7 +176,7 @@ fn missing_head_with_only_other_branches_stops_before_store() {
     );
     assert_eq!(
         result.unwrap_err().to_string(),
-        "リモートの既定のブランチがわかりません。"
+        "同期先の既定のブランチがわかりません。"
     );
     assert!(!called);
 }
@@ -317,7 +317,7 @@ fn rewrite_to_a_different_push_repository_stops_before_store() {
     );
     assert_eq!(
         result.unwrap_err().to_string(),
-        "gitの設定で、取り込む先と送る先が違います。"
+        "gitの設定（insteadOf、pushInsteadOf）で、取り込む先と送る先が違います。"
     );
     assert!(!called);
     assert!(other.output(&["for-each-ref"]).is_empty());
@@ -756,6 +756,26 @@ fn remote_policy_rejections_are_not_generic_git_errors() {
             fixture.run(&config).unwrap_err().to_string(),
             "同期先に断られました。メールアドレスの公開設定か、ブランチの保護を確かめてください。"
         );
+    }
+}
+
+#[test]
+fn push_access_denials_have_a_distinct_error() {
+    for reason in [
+        "Authentication failed for secret",
+        "Write access to repository not granted.",
+    ] {
+        let mut fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
+        intercept(
+            &mut fixture,
+            &format!(
+                "for arg do if [ \"$arg\" = push ]; then printf '%s\\n' {} >&2; exit 128; fi; done",
+                quote(reason),
+            ),
+        );
+        assert_eq!(fixture.run(&config), Err(SyncError::PushPermissionDenied));
     }
 }
 
