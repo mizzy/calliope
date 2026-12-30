@@ -6,8 +6,8 @@ import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
-    private lazy var composition = ClientComposition(onMarkedRangeMismatch: { offset in
-        inputLogger.notice("event=marked_range_mismatch offset=\(offset, privacy: .public)")
+    private lazy var composition = ClientComposition(onMarkedRangeMoved: { offset in
+        inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
     }) { [weak self] state, entry in
         guard let self else { return }
         inputLogger.notice("event=composition_lost state=\(state, privacy: .public) entry=\(entry, privacy: .public)")
@@ -179,10 +179,8 @@ private struct TextInputClient: CompositionClient {
     let input: IMKTextInput
 
     var markedTextState: MarkedTextState {
-        MarkedTextState(range: input.markedRange())
+        MarkedTextState(range: input.markedRange(), selectedLocation: input.selectedRange().location)
     }
-
-    var selectedRange: NSRange { input.selectedRange() }
 
     func insertText(_ text: String) {
         input.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))

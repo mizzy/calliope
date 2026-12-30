@@ -13,12 +13,15 @@ struct ClientCompositionTests {
         client.emptyRange = emptyRange
         _ = try prepare(state, composition: composition, client: client)
         client.commitMarkedText()
+        if emptyRange.location != NSNotFound { client.selectionOverride = NSRange(location: emptyRange.location, length: 0) }
         client.calls = []
 
         let result = composition.handle(.character("s"), client: client)
         #expect(result.update.commit == nil)
         #expect(composition.markedText == "s")
-        #expect(client.calls == [.markedRange, .setMarked("s", nil), .markedRange])
+        let queries: [FakeCompositionClient.Call] = emptyRange.location == NSNotFound
+            ? [.markedRange] : [.markedRange, .selectedRange]
+        #expect(client.calls == queries + [.setMarked("s", nil), .markedRange])
         type("ani", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
 
@@ -143,8 +146,8 @@ struct ClientCompositionTests {
 
         _ = composition.handle(key, client: client)
         let expected: [FakeCompositionClient.Call] = key == .enter
-            ? [.markedRange, .selectedRange, .insert("ま"), .setMarked("", nil)]
-            : [.markedRange, .selectedRange, .setMarked("", nil)]
+            ? [.markedRange, .insert("ま"), .setMarked("", nil)]
+            : [.markedRange, .setMarked("", nil)]
         #expect(client.calls == expected)
         client.calls = []
         _ = composition.handle(.enter, client: client)
@@ -198,7 +201,7 @@ struct ClientCompositionTests {
 
         _ = composition.handle(.character("s"), client: client)
 
-        #expect(client.calls == [.markedRange, .selectedRange, .insert("ま"), .setMarked("s", nil), .markedRange])
+        #expect(client.calls == [.markedRange, .insert("ま"), .setMarked("s", nil), .markedRange])
         #expect(client.text == "まs")
     }
 
@@ -242,6 +245,72 @@ struct ClientCompositionTests {
         composition.commitComposition(client: nil)
         #expect(composition.markedText.isEmpty)
         #expect(!composition.handle(.enter, client: client).handled)
+    }
+
+    @Test
+    func recreatedContentReportsMovedRangeOnce() {
+        var offsets: [Int] = []
+        var losses = 0
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
+        let client = FakeCompositionClient()
+        type("ma", into: composition, client: client)
+        client.commitMarkedText()
+        client.rangeOverride = NSRange(location: 0, length: 1)
+        client.onSetMarkedText = { client.rangeOverride = nil }
+        client.calls = []
+
+        _ = composition.handle(.character("s"), client: client)
+        #expect(client.text == "ままs")
+        #expect(offsets.isEmpty)
+        _ = composition.handle(.character("a"), client: client)
+        #expect(offsets == [1])
+        type("ni", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+
+        #expect(client.text == "ままさに")
+        #expect(offsets == [1])
+        #expect(losses == 0)
+        #expect(!client.calls.contains(.selectedRange))
+    }
+
+    @Test(arguments: ["composing", "converting", "selecting", "resizing"])
+    func delayedEmptyRangeKeepsComposition(state: String) throws {
+        var losses = 0
+        let composition = ClientComposition { _, _ in losses += 1 }
+        let client = FakeCompositionClient()
+        _ = try prepare(state, composition: composition, client: client)
+        client.rangeOverride = NSRange(location: 0, length: 0)
+        client.calls = []
+
+        type("sani", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+
+        #expect(client.text == "まさに")
+        #expect(losses == 0)
+        #expect(Array(client.calls.prefix(2)) == [.markedRange, .selectedRange])
+    }
+
+    @Test(arguments: [false, true])
+    func lostAlphabetSpacesPassThrough(shift: Bool) {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("Claude", into: composition, client: client)
+        client.commitMarkedText()
+        client.calls = []
+
+        let result = composition.handle(.space(shift: shift), client: client)
+
+        #expect(!result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(composition.markedText.isEmpty)
+        #expect(client.calls == [.markedRange])
+        if !result.handled { client.insertText(" ") }
+        #expect(client.text == "Claude ")
+        type("Code", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        #expect(client.text == "Claude Code")
     }
 
     @Test(arguments: ["composing", "converting", "selecting", "resizing"])
@@ -357,25 +426,37 @@ struct ClientCompositionTests {
     }
 
     @Test(arguments: [
-        (NSRange(location: NSNotFound, length: NSNotFound), MarkedTextState.unknown),
-        (NSRange(location: 0, length: NSNotFound), .unknown),
-        (NSRange(location: NSNotFound, length: 0), .absent),
-        (NSRange(location: NSNotFound, length: 1), .absent),
-        (NSRange(location: 0, length: 0), .absent),
-        (NSRange(location: 3, length: 2), .present(NSRange(location: 3, length: 2))),
+        (NSRange(location: NSNotFound, length: NSNotFound), 0, MarkedTextState.unknown),
+        (NSRange(location: 0, length: NSNotFound), 0, .unknown),
+        (NSRange(location: NSNotFound, length: 0), 0, .absent),
+        (NSRange(location: NSNotFound, length: 1), 5, .absent),
+        (NSRange(location: 0, length: 0), 0, .absent),
+        (NSRange(location: 0, length: 0), 1, .unknown),
+        (NSRange(location: 3, length: 0), 3, .absent),
+        (NSRange(location: 3, length: 0), 2, .unknown),
+        (NSRange(location: 3, length: 0), NSNotFound, .unknown),
+        (NSRange(location: 3, length: 2), 3, .present(NSRange(location: 3, length: 2))),
     ])
-    func markedRangesDistinguishUnknownFromAbsent(range: NSRange, expected: MarkedTextState) {
-        #expect(MarkedTextState(range: range) == expected)
+    func markedRangesDistinguishUnknownFromAbsent(range: NSRange, selectedLocation: Int, expected: MarkedTextState) {
+        let client = FakeCompositionClient()
+        client.rangeOverride = range
+        client.selectionOverride = NSRange(location: selectedLocation, length: 0)
+        #expect(client.markedTextState == expected)
+        let queries: [FakeCompositionClient.Call] = range.length == 0 && range.location != NSNotFound
+            ? [.markedRange, .selectedRange] : [.markedRange]
+        #expect(client.calls == queries)
     }
 
-    @Test(arguments: ["conversion", "candidate"])
-    func unknownMarkedRangeDoesNotDiscardResponseOrClick(entry: String) throws {
+    @Test(arguments: ["conversion", "candidate"], [
+        NSRange(location: NSNotFound, length: NSNotFound), NSRange(location: 0, length: 0),
+    ])
+    func unknownMarkedRangeDoesNotDiscardResponseOrClick(entry: String, range: NSRange) throws {
         var losses = 0
         let composition = ClientComposition { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         let state = entry == "conversion" ? "converting" : "selecting"
         let id = try #require(try prepare(state, composition: composition, client: client))
-        client.rangeOverride = NSRange(location: NSNotFound, length: NSNotFound)
+        client.rangeOverride = range
 
         if entry == "conversion" {
             #expect(composition.receiveConversion(id: id, result: conversion(), client: client) != nil)
@@ -387,48 +468,45 @@ struct ClientCompositionTests {
         #expect(losses == 0)
     }
 
-    @Test
-    func mismatchIsReportedAfterMatchingAndOnlyOnceWithoutChangingComposition() throws {
+    @Test(arguments: [3, -1])
+    func movementIsReportedOnlyOnceWithoutChangingComposition(offset: Int) throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         client.committedText = "😀"
-        client.selectionOverride = NSRange(location: 0, length: 0)
         _ = try prepare("converting", composition: composition, client: client)
         #expect(offsets.isEmpty)
 
-        client.selectionOverride = nil
-        _ = composition.handle(.down, client: client)
         let generation = composition.candidateGeneration
         client.calls = []
-        client.selectionOverride = NSRange(location: 6, length: 0)
+        client.rangeOverride = NSRange(location: 2 + offset, length: 1)
         _ = composition.handle(.down, client: client)
 
-        #expect(offsets == [3])
-        #expect(client.calls == [.markedRange, .selectedRange])
+        #expect(offsets == [offset])
+        #expect(client.calls == [.markedRange])
         #expect(client.text == "😀ま")
         #expect(composition.markedText == "ま")
         #expect(composition.stateKind == "converting")
         #expect(composition.candidateGeneration == generation)
-        client.selectionOverride = NSRange(location: 2, length: 0)
+        client.rangeOverride = NSRange(location: 0, length: 1)
         _ = composition.handle(.down, client: client)
-        client.selectionOverride = nil
+        client.rangeOverride = nil
         _ = composition.handle(.down, client: client)
-        client.selectionOverride = NSRange(location: 6, length: 0)
+        client.rangeOverride = NSRange(location: 5, length: 1)
         _ = composition.handle(.down, client: client)
-        #expect(offsets == [3])
+        #expect(offsets == [offset])
     }
 
     @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "commit_and_start"])
-    func mismatchTrackingResetsForNewComposition(reset: String) throws {
+    func movementTrackingResetsForNewComposition(reset: String) throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: client)
-        client.selectionOverride = NSRange(location: 0, length: 0)
+        client.rangeOverride = NSRange(location: 1, length: 1)
         _ = composition.handle(.down, client: client)
-        #expect(offsets == [-1])
-        client.selectionOverride = nil
+        #expect(offsets == [1])
+        client.rangeOverride = nil
 
         switch reset {
         case "enter": _ = composition.handle(.enter, client: client)
@@ -443,15 +521,15 @@ struct ClientCompositionTests {
         default: _ = composition.handle(.character("s"), client: client)
         }
         type("ma", into: composition, client: client)
-        client.selectionOverride = NSRange(location: client.text.utf16.count + 2, length: 0)
+        client.rangeOverride = NSRange(location: client.committedText.utf16.count + 2, length: composition.markedText.utf16.count)
         _ = composition.handle(.space(shift: false), client: client)
-        #expect(offsets == [-1, 2])
+        #expect(offsets == [1, 2])
     }
 
     @Test
-    func unknownAnswerDoesNotClearTrustOrSelectionHistory() throws {
+    func unknownAnswerDoesNotClearTrustOrLocationHistory() throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: client)
         client.rangeOverride = NSRange(location: NSNotFound, length: NSNotFound)
@@ -461,47 +539,36 @@ struct ClientCompositionTests {
         #expect(offsets.isEmpty)
         #expect(composition.markedText == "ま")
 
-        client.rangeOverride = nil
-        client.selectionOverride = NSRange(location: 0, length: 0)
+        client.rangeOverride = NSRange(location: 2, length: 1)
         _ = composition.handle(.down, client: client)
-        #expect(offsets == [-1])
+        #expect(offsets == [2])
     }
 
     @Test
-    func unavailableSelectionDoesNotReportMismatch() throws {
+    func responsesAndClicksDoNotTrackMarkedRangeMovement() throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
-        let client = FakeCompositionClient()
-        _ = try prepare("converting", composition: composition, client: client)
-        client.selectionOverride = NSRange(location: NSNotFound, length: NSNotFound)
-        _ = composition.handle(.down, client: client)
-        #expect(offsets.isEmpty)
-        client.selectionOverride = NSRange(location: 0, length: 0)
-        _ = composition.handle(.down, client: client)
-        #expect(offsets == [-1])
-    }
-
-    @Test
-    func responsesAndClicksDoNotCheckSelectionAlignment() throws {
-        var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         let id = try #require(try prepare("converting", composition: composition, client: client))
-        client.selectionOverride = NSRange(location: 0, length: 0)
+        client.rangeOverride = NSRange(location: 2, length: 1)
         client.calls = []
         #expect(composition.receiveConversion(id: id, result: conversion(), client: client) != nil)
         #expect(composition.selectCandidate(at: 1, generation: composition.candidateGeneration, client: client) != nil)
         #expect(!client.calls.contains(.selectedRange))
         #expect(offsets.isEmpty)
+        _ = composition.handle(.down, client: client)
+        #expect(offsets == [2])
     }
 
     @Test
-    func interruptedSelectionQueryCannotRecordMismatchForNewComposition() throws {
+    func interruptedEmptyRangeSelectionQueryCannotDiscardNewComposition() throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMismatch: { offsets.append($0) })
+        var losses = 0
+        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
         let oldClient = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: oldClient)
-        oldClient.selectionOverride = NSRange(location: 3, length: 0)
+        oldClient.rangeOverride = NSRange(location: 0, length: 0)
+        oldClient.selectionOverride = NSRange(location: 0, length: 0)
         let client = FakeCompositionClient()
         oldClient.onSelectedRangeQuery = {
             composition.commitComposition(client: nil)
@@ -510,9 +577,10 @@ struct ClientCompositionTests {
         _ = composition.handle(.space(shift: false), client: oldClient)
         #expect(offsets.isEmpty)
         #expect(composition.markedText == "ま")
-        client.selectionOverride = NSRange(location: 0, length: 0)
+        #expect(losses == 0)
+        client.rangeOverride = NSRange(location: 1, length: 1)
         _ = composition.handle(.down, client: client)
-        #expect(offsets == [-1])
+        #expect(offsets == [1])
     }
 
     @Test(arguments: [false, true])
@@ -580,6 +648,7 @@ private final class FakeCompositionClient: CompositionClient {
     var onMarkedRangeQuery: (() -> Void)?
     var selectionOverride: NSRange?
     var onSelectedRangeQuery: (() -> Void)?
+    var onSetMarkedText: (() -> Void)?
     var calls: [Call] = []
 
     var text: String { committedText + markedText }
@@ -589,7 +658,8 @@ private final class FakeCompositionClient: CompositionClient {
         let range = rangeOverride ?? (reportsMarkedRange && !markedText.isEmpty
             ? NSRange(location: committedText.utf16.count, length: markedText.utf16.count)
             : emptyRange)
-        let answer = markedAnswers.isEmpty ? MarkedTextState(range: range) : markedAnswers.removeFirst()
+        let answer = markedAnswers.isEmpty
+            ? MarkedTextState(range: range, selectedLocation: selectedRange.location) : markedAnswers.removeFirst()
         let onQuery = onMarkedRangeQuery
         onMarkedRangeQuery = nil
         onQuery?()
@@ -614,6 +684,9 @@ private final class FakeCompositionClient: CompositionClient {
     func setMarkedText(_ text: String, focusedSegmentRange: NSRange?) {
         calls.append(.setMarked(text, focusedSegmentRange))
         markedText = text
+        let onSet = onSetMarkedText
+        onSetMarkedText = nil
+        onSet?()
     }
 
     func commitMarkedText() {

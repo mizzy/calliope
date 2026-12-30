@@ -247,6 +247,11 @@ struct InputSession {
         }
     }
 
+    var keepsAlphabet: Bool {
+        if case .composing(let converter) = state { return converter.keepsAlphabet }
+        return false
+    }
+
     var candidateSelection: CandidateSelection? {
         segmentSelection?.candidateSelection
     }

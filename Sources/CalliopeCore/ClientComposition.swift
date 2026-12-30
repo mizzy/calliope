@@ -5,11 +5,13 @@ public enum MarkedTextState: Equatable, Sendable {
     case absent
     case unknown
 
-    public init(range: NSRange) {
+    public init(range: NSRange, selectedLocation: @autoclosure () -> Int) {
         if range.length == NSNotFound {
             self = .unknown
-        } else if range.location == NSNotFound || range.length == 0 {
+        } else if range.location == NSNotFound {
             self = .absent
+        } else if range.length == 0 {
+            self = range.location == selectedLocation() ? .absent : .unknown
         } else {
             self = .present(range)
         }
@@ -18,7 +20,6 @@ public enum MarkedTextState: Equatable, Sendable {
 
 public protocol CompositionClient {
     var markedTextState: MarkedTextState { get }
-    var selectedRange: NSRange { get }
     func insertText(_ text: String)
     func setMarkedText(_ text: String, focusedSegmentRange: NSRange?)
 }
@@ -26,16 +27,16 @@ public protocol CompositionClient {
 public final class ClientComposition {
     private var session = InputSession()
     private var trustsMarkedRange = false
-    private var selectionHasMatched = false
-    private var reportedMismatch = false
-    private let onMarkedRangeMismatch: (Int) -> Void
+    private var previousMarkedLocation: Int?
+    private var reportedMovement = false
+    private let onMarkedRangeMoved: (Int) -> Void
     private let onCompositionLost: (String, String) -> Void
 
     public init(
-        onMarkedRangeMismatch: @escaping (Int) -> Void = { _ in },
+        onMarkedRangeMoved: @escaping (Int) -> Void = { _ in },
         onCompositionLost: @escaping (String, String) -> Void = { _, _ in }
     ) {
-        self.onMarkedRangeMismatch = onMarkedRangeMismatch
+        self.onMarkedRangeMoved = onMarkedRangeMoved
         self.onCompositionLost = onCompositionLost
     }
 
@@ -49,6 +50,11 @@ public final class ClientComposition {
         var before = session
         if reconcile(client: client, entry: "key") {
             switch key {
+            case .space where before.keepsAlphabet:
+                return KeyResult(
+                    handled: false, effect: nil,
+                    update: InputUpdate(commit: nil, refreshMarkedText: false)
+                )
             case .character, .space(shift: true): break
             default:
                 return KeyResult(
@@ -101,14 +107,11 @@ public final class ClientComposition {
             onCompositionLost(state, entry)
             return true
         case .present(let range) where entry == "key":
-            let location = client.selectedRange.location
-            guard generation == session.candidateGeneration, location != NSNotFound else { return false }
-            let offset = location - (range.location + range.length)
-            if offset == 0 {
-                selectionHasMatched = true
-            } else if selectionHasMatched && !reportedMismatch {
-                reportedMismatch = true
-                onMarkedRangeMismatch(offset)
+            let previous = previousMarkedLocation
+            previousMarkedLocation = range.location
+            if let previous, previous != range.location, !reportedMovement {
+                reportedMovement = true
+                onMarkedRangeMoved(range.location - previous)
             }
         default: break
         }
@@ -117,8 +120,8 @@ public final class ClientComposition {
 
     private func resetTracking() {
         trustsMarkedRange = false
-        selectionHasMatched = false
-        reportedMismatch = false
+        previousMarkedLocation = nil
+        reportedMovement = false
     }
 
     private func apply(_ update: InputUpdate, client: CompositionClient) {
