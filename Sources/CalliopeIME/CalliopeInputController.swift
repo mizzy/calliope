@@ -6,7 +6,9 @@ import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
-    private lazy var composition = ClientComposition { [weak self] state, entry in
+    private lazy var composition = ClientComposition(onMarkedRangeMismatch: { offset in
+        inputLogger.notice("event=marked_range_mismatch offset=\(offset, privacy: .public)")
+    }) { [weak self] state, entry in
         guard let self else { return }
         inputLogger.notice("event=composition_lost state=\(state, privacy: .public) entry=\(entry, privacy: .public)")
         candidateWindow.hide(ifOwnedBy: self)
@@ -63,13 +65,18 @@ class CalliopeInputController: IMKInputController {
     }
 
     private func commitComposition(_ sender: Any?, fromDeactivation: Bool) {
+        candidateWindow.hide(ifOwnedBy: self)
         let textInput = (sender as? IMKTextInput) ?? client()
         let client = textInput.map { TextInputClient(input: $0) }
         if !composition.markedText.isEmpty {
-            let hasMarkedText = client?.hasMarkedText ?? false
+            let hasMarkedText: String
+            switch client?.markedTextState ?? .unknown {
+            case .present: hasMarkedText = "true"
+            case .absent: hasMarkedText = "false"
+            case .unknown: hasMarkedText = "unknown"
+            }
             inputLogger.notice("event=commit_requested has_marked_text=\(hasMarkedText, privacy: .public) from_deactivate=\(fromDeactivation, privacy: .public)")
         }
-        candidateWindow.hide(ifOwnedBy: self)
         composition.commitComposition(client: client)
     }
 
@@ -171,10 +178,11 @@ class CalliopeInputController: IMKInputController {
 private struct TextInputClient: CompositionClient {
     let input: IMKTextInput
 
-    var hasMarkedText: Bool {
-        let range = input.markedRange()
-        return range.location != NSNotFound && range.length > 0
+    var markedTextState: MarkedTextState {
+        MarkedTextState(range: input.markedRange())
     }
+
+    var selectedRange: NSRange { input.selectedRange() }
 
     func insertText(_ text: String) {
         input.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))

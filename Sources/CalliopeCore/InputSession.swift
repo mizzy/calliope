@@ -209,8 +209,8 @@ private struct SegmentSelection: Equatable {
     }
 }
 
-public struct InputSession {
-    public static let fullWidthSpace = "\u{3000}"
+struct InputSession {
+    static let fullWidthSpace = "\u{3000}"
     private enum State {
         case composing(RomajiConverter)
         case converting(reading: TypedReading, requestID: Int)
@@ -227,10 +227,10 @@ public struct InputSession {
     private var nextRequestID = 0
 
     /// 遅れて届く候補クリックの対象。移動や伸縮後に同じ表示へ戻っても再利用しない。
-    public private(set) var candidateGeneration = UUID()
+    private(set) var candidateGeneration = UUID()
 
     /// 診断用の状態名。入力内容や候補は含めない。
-    public var stateKind: String {
+    var stateKind: String {
         switch state {
         case .composing: return "composing"
         case .converting: return "converting"
@@ -239,7 +239,7 @@ public struct InputSession {
         }
     }
 
-    public var markedText: String {
+    var markedText: String {
         switch state {
         case .composing(let converter): return converter.markedText
         case .converting(let reading, _): return reading.text
@@ -247,12 +247,12 @@ public struct InputSession {
         }
     }
 
-    public var candidateSelection: CandidateSelection? {
+    var candidateSelection: CandidateSelection? {
         segmentSelection?.candidateSelection
     }
 
     /// 未確定文字列の中の注目文節の範囲。AppKitへ渡すUTF-16単位。
-    public var focusedSegmentRange: NSRange? {
+    var focusedSegmentRange: NSRange? {
         segmentSelection?.focusedRange
     }
 
@@ -263,9 +263,9 @@ public struct InputSession {
         }
     }
 
-    public init() {}
+    init() {}
 
-    public mutating func handle(_ key: Key) -> KeyResult {
+    mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
         let rangeBefore = focusedSegmentRange
         var handled = true
@@ -354,7 +354,7 @@ public struct InputSession {
         )
     }
 
-    public mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> InputUpdate? {
+    mutating func receiveConversion(id: Int, result: Result<ConversionResult, ServerError>) -> InputUpdate? {
         // 待機中だけが要求IDを持つ。取り消しや確定のあとには照合先がない。
         let before = markedText
         let rangeBefore = focusedSegmentRange
@@ -379,7 +379,7 @@ public struct InputSession {
         return update(before: before, rangeBefore: rangeBefore)
     }
 
-    public mutating func selectCandidate(at index: Int, generation: UUID) -> InputUpdate? {
+    mutating func selectCandidate(at index: Int, generation: UUID) -> InputUpdate? {
         let before = markedText
         let rangeBefore = focusedSegmentRange
         guard generation == candidateGeneration,
@@ -390,11 +390,11 @@ public struct InputSession {
         return update(before: before, rangeBefore: rangeBefore)
     }
 
-    public mutating func commitComposition() -> InputUpdate {
+    mutating func commitComposition() -> InputUpdate {
         handle(.other).update
     }
 
-    public mutating func discardComposition() {
+    mutating func discardComposition() {
         state = .composing(RomajiConverter())
     }
 

@@ -1,7 +1,24 @@
 import Foundation
 
+public enum MarkedTextState: Equatable, Sendable {
+    case present(NSRange)
+    case absent
+    case unknown
+
+    public init(range: NSRange) {
+        if range.length == NSNotFound {
+            self = .unknown
+        } else if range.location == NSNotFound || range.length == 0 {
+            self = .absent
+        } else {
+            self = .present(range)
+        }
+    }
+}
+
 public protocol CompositionClient {
-    var hasMarkedText: Bool { get }
+    var markedTextState: MarkedTextState { get }
+    var selectedRange: NSRange { get }
     func insertText(_ text: String)
     func setMarkedText(_ text: String, focusedSegmentRange: NSRange?)
 }
@@ -9,9 +26,16 @@ public protocol CompositionClient {
 public final class ClientComposition {
     private var session = InputSession()
     private var trustsMarkedRange = false
+    private var selectionHasMatched = false
+    private var reportedMismatch = false
+    private let onMarkedRangeMismatch: (Int) -> Void
     private let onCompositionLost: (String, String) -> Void
 
-    public init(onCompositionLost: @escaping (String, String) -> Void = { _, _ in }) {
+    public init(
+        onMarkedRangeMismatch: @escaping (Int) -> Void = { _ in },
+        onCompositionLost: @escaping (String, String) -> Void = { _, _ in }
+    ) {
+        self.onMarkedRangeMismatch = onMarkedRangeMismatch
         self.onCompositionLost = onCompositionLost
     }
 
@@ -22,7 +46,17 @@ public final class ClientComposition {
     public var focusedSegmentRange: NSRange? { session.focusedSegmentRange }
 
     public func handle(_ key: Key, client: CompositionClient) -> KeyResult {
-        _ = reconcile(client: client, entry: "key")
+        var before = session
+        if reconcile(client: client, entry: "key") {
+            switch key {
+            case .character, .space(shift: true): break
+            default:
+                return KeyResult(
+                    handled: before.handle(key).handled, effect: nil,
+                    update: InputUpdate(commit: nil, refreshMarkedText: false)
+                )
+            }
+        }
         let result = session.handle(key)
         apply(result.update, client: client)
         return result
@@ -31,6 +65,8 @@ public final class ClientComposition {
     public func receiveConversion(
         id: Int, result: Result<ConversionResult, ServerError>, client: CompositionClient
     ) -> InputUpdate? {
+        var probe = session
+        guard probe.receiveConversion(id: id, result: result) != nil else { return nil }
         guard !reconcile(client: client, entry: "conversion") else { return nil }
         guard let update = session.receiveConversion(id: id, result: result) else { return nil }
         apply(update, client: client)
@@ -48,24 +84,57 @@ public final class ClientComposition {
         // フォーカス移動時は範囲を答えられないことがある。
         // 打った文字を失わないよう、照合せず確定する。
         let update = session.commitComposition()
-        trustsMarkedRange = false
+        resetTracking()
         if let client { apply(update, client: client) }
     }
 
     private func reconcile(client: CompositionClient, entry: String) -> Bool {
-        guard !session.markedText.isEmpty, trustsMarkedRange, !client.hasMarkedText else { return false }
-        let state = session.stateKind
-        session.discardComposition()
+        guard !session.markedText.isEmpty, trustsMarkedRange else { return false }
+        let generation = session.candidateGeneration
+        let marked = client.markedTextState
+        guard generation == session.candidateGeneration else { return false }
+        switch marked {
+        case .absent:
+            let state = session.stateKind
+            session.discardComposition()
+            resetTracking()
+            onCompositionLost(state, entry)
+            return true
+        case .present(let range) where entry == "key":
+            let location = client.selectedRange.location
+            guard generation == session.candidateGeneration, location != NSNotFound else { return false }
+            let offset = location - (range.location + range.length)
+            if offset == 0 {
+                selectionHasMatched = true
+            } else if selectionHasMatched && !reportedMismatch {
+                reportedMismatch = true
+                onMarkedRangeMismatch(offset)
+            }
+        default: break
+        }
+        return false
+    }
+
+    private func resetTracking() {
         trustsMarkedRange = false
-        onCompositionLost(state, entry)
-        return true
+        selectionHasMatched = false
+        reportedMismatch = false
     }
 
     private func apply(_ update: InputUpdate, client: CompositionClient) {
+        if update.commit != nil || session.markedText.isEmpty { resetTracking() }
         if let commit = update.commit { client.insertText(commit) }
         if update.refreshMarkedText {
+            let generation = session.candidateGeneration
             client.setMarkedText(session.markedText, focusedSegmentRange: session.focusedSegmentRange)
-            trustsMarkedRange = !session.markedText.isEmpty && client.hasMarkedText
+            guard generation == session.candidateGeneration, !session.markedText.isEmpty else { return }
+            let marked = client.markedTextState
+            guard generation == session.candidateGeneration else { return }
+            if case .present = marked {
+                trustsMarkedRange = true
+            } else {
+                trustsMarkedRange = false
+            }
         }
     }
 }
