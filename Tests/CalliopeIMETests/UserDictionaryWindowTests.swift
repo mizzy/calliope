@@ -95,16 +95,18 @@ struct UserDictionaryWindowTests {
             window.key = true
             reading.stringValue = "よみ"
             surface.stringValue = "表記"
-            register.performClick(nil)
+            // performClickはメインループを止めてテストを途中終了させるため、actionを直接呼ぶ。
+            _ = register.target?.perform(register.action, with: nil)
             try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("register-started").path) }
             window.key = false
             try Data().write(to: root.appendingPathComponent("release-register"))
             try await waitUntil { fields.contains { $0.stringValue.contains("を登録しました。") } }
             window.makeFirstResponder(surface)
             try #require(surface.currentEditor() != nil)
+            controller.reload()
+            try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("list-started").path) }
             window.key = true
             controller.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
-            try await waitUntil { FileManager.default.fileExists(atPath: root.appendingPathComponent("list-started").path) }
             #expect(reading.currentEditor() != nil)
             #expect(surface.currentEditor() == nil)
         }
@@ -135,7 +137,7 @@ struct UserDictionaryWindowTests {
         content.layoutSubtreeIfNeeded()
         reading.stringValue = "よみ"
         surface.stringValue = "表記"
-        register.performClick(nil)
+        _ = register.target?.perform(register.action, with: nil)
         for _ in 0..<100 {
             if fields.contains(where: { $0.stringValue.contains("応答がありませんでした") }) { break }
             try await Task.sleep(for: .milliseconds(10))

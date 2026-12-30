@@ -112,11 +112,11 @@ public struct UserDictionaryWindowState: Sendable {
                 let text: String
                 switch operation {
                 case .list:
-                    text = "ユーザー辞書を読み込めませんでした。もう一度、窓を開いてください。"
+                    text = "ユーザー辞書を読み込めませんでした。自動でやり直します。"
                 case .register:
-                    text = "Calliopeから応答がありませんでした。登録できたかどうかは、窓を開き直して確かめてください。"
+                    text = "Calliopeから応答がありませんでした。登録できたかどうかは、一覧で確かめてください。"
                 case .delete:
-                    text = "Calliopeから応答がありませんでした。削除できたかどうかは、窓を開き直して確かめてください。"
+                    text = "Calliopeから応答がありませんでした。削除できたかどうかは、一覧で確かめてください。"
                 }
                 showMessage(text, isError: true, operation: operation)
             }

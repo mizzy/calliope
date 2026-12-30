@@ -311,8 +311,6 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         }
         syncLabel.textColor = sync?.isError == true ? .systemRed : .secondaryLabelColor
         updatingTable = true
-        let scroll = table.enclosingScrollView
-        let position = scroll?.contentView.bounds.origin
         let entriesChanged = renderedEntries != state.entries
         if entriesChanged {
             table.reloadData()
@@ -322,10 +320,6 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             if table.selectedRow != index { table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false) }
         } else if table.selectedRow != -1 {
             table.deselectAll(nil)
-        }
-        if entriesChanged, let scroll, let position {
-            scroll.contentView.scroll(to: position)
-            scroll.reflectScrolledClipView(scroll.contentView)
         }
         updatingTable = false
         if window?.isVisible == true, let announcement = state.takeAnnouncement() {
