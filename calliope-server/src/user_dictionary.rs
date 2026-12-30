@@ -1,3 +1,4 @@
+use crate::server_event::ServerEvent;
 use calliope_dict::user_dict::{
     UserDictionary, UserEntry, ValidationError, append_entry, remove_entry,
 };
@@ -185,7 +186,7 @@ impl UserDictionaryFile {
             Err(error) => {
                 let reason = error.to_string();
                 if self.last_error.as_ref() != Some(&reason) {
-                    eprintln!("ユーザー辞書を読み込めません: {reason}");
+                    ServerEvent::UserDictionaryLoadFailed(error.kind()).write();
                     self.last_error = Some(reason);
                 }
             }

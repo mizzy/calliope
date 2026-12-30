@@ -519,6 +519,16 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn command_name_ignores_private_arguments_and_unknown_names() {
+        let secret = "/Users/private/秘密の登録語 https://secret.example/repo.git\n\r\x1b";
+        for name in ["push", "fetch", "rev-parse", "check-ref-format"] {
+            assert_eq!(command_name(&[name, secret]), name);
+        }
+        assert_eq!(command_name(&[secret, "push"]), "git");
+        assert_eq!(command_name::<&str>(&[]), "git");
+    }
+
+    #[test]
     fn push_permission_errors_explain_write_access() {
         for stderr in [
             "Authentication failed for 'secret'",

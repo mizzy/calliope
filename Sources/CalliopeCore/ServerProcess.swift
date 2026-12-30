@@ -9,7 +9,7 @@ public final class ServerProcess {
     private let executableURL: URL
     private let arguments: [String]
     private let completionQueue: DispatchQueue
-    private let log: (String) -> Void
+    private let log: (ServerEvent) -> Void
     private var process: Process?
     private var input: FileHandle?
     private var pending = PendingRequests()
@@ -22,7 +22,7 @@ public final class ServerProcess {
     /// - Parameter log:複数のスレッドから呼び出されるため、スレッド安全なクロージャーを渡す。
     public init(
         executableURL: URL, arguments: [String] = [], completionQueue: DispatchQueue = .main,
-        firstRestartDelay: TimeInterval = 1, log: @escaping (String) -> Void
+        firstRestartDelay: TimeInterval = 1, log: @escaping (ServerEvent) -> Void
     ) {
         self.executableURL = executableURL
         self.arguments = arguments
@@ -34,7 +34,7 @@ public final class ServerProcess {
     public func start(onStart: @escaping () -> Void) {
         queue.async {
             guard !self.stopped else {
-                self.log("calliope-server: start rejected after stop")
+                self.log(.startAfterStop)
                 return
             }
             guard !self.started else { return }
@@ -115,7 +115,7 @@ public final class ServerProcess {
         guard FileManager.default.isExecutableFile(atPath: executableURL.path) else {
             if !missingExecutableLogged {
                 missingExecutableLogged = true
-                log("calliope-server: executable not found")
+                log(.executableMissing)
             }
             scheduleRestart(afterUptime: 0, logRestart: false)
             return
@@ -145,7 +145,7 @@ public final class ServerProcess {
                 try? pipe.fileHandleForWriting.close()
             }
             stdoutDone.leave()
-            log("calliope-server: launch failed: \(error)")
+            log(.launchFailed(error as NSError))
             scheduleRestart(afterUptime: 0)
             return
         }
@@ -164,12 +164,18 @@ public final class ServerProcess {
                     let response = try JSONRPCCodec.decodeResponse(line)
                     self.pending.complete(id: response.id, result: response.result)
                 } catch {
-                    self.log("calliope-server: invalid response: \(error)")
+                    self.log(.invalidResponse)
                 }
             }
         }
+        var stderrHidden = false
         readLines(from: stderr.fileHandleForReading) { [log] line in
-            log("calliope-server: \(String(decoding: line, as: UTF8.self))")
+            if let line = ServerEvent.StderrLine(line) {
+                log(.stderr(line))
+            } else if !stderrHidden {
+                stderrHidden = true
+                log(.stderrHidden)
+            }
         }
         if let onStart { completionQueue.async(execute: onStart) }
     }
@@ -180,14 +186,18 @@ public final class ServerProcess {
         if let input { writeQueue.async { try? input.close() } }
         input = nil
         pending.failAll()
-        log("calliope-server: exited (\(child.terminationStatus))")
+        if child.terminationReason == .uncaughtSignal {
+            log(.signaled(signal: child.terminationStatus))
+        } else {
+            log(.exited(code: child.terminationStatus))
+        }
         scheduleRestart(afterUptime: uptime)
     }
 
     private func scheduleRestart(afterUptime uptime: TimeInterval, logRestart: Bool = true) {
         guard !stopped else { return }
         let delay = backoff.nextDelay(afterUptime: uptime)
-        if logRestart { log("calliope-server: restarting in \(delay) seconds") }
+        if logRestart { log(.restarting(seconds: delay)) }
         queue.asyncAfter(deadline: .now() + delay) { self.launch() }
     }
 
@@ -208,7 +218,7 @@ public final class ServerProcess {
                 if count < 0 {
                     let readError = errno
                     if readError == EINTR { continue }
-                    self.log("calliope-server: read failed (errno \(readError))")
+                    self.log(.readFailed(errno: readError))
                     break
                 }
                 for line in splitter.append(Data(buffer.prefix(count))) where !line.isEmpty {

@@ -1,3 +1,4 @@
+use crate::server_event::ServerEvent;
 use crate::user_dictionary::{Stability, UserDictionaryFile};
 use calliope_sync::{RemoteUrl, SyncConfig, SyncError};
 use serde_json::{Value, json};
@@ -124,7 +125,7 @@ impl SyncWorker {
                 })
                 .map(|_| ())
             },
-            |message| eprintln!("{message}"),
+            ServerEvent::write,
         )
         .0
     }
@@ -132,7 +133,7 @@ impl SyncWorker {
     fn spawn(
         timing: Timing,
         mut sync: impl FnMut() -> Result<(), SyncError> + Send + 'static,
-        mut log: impl FnMut(&str) + Send + 'static,
+        mut log: impl FnMut(ServerEvent) + Send + 'static,
     ) -> (Self, JoinHandle<()>) {
         let (changes, receiver) = mpsc::channel::<Instant>();
         let status = Arc::new(Mutex::new(Status::default()));
@@ -140,7 +141,8 @@ impl SyncWorker {
         let thread = thread::spawn(move || {
             loop {
                 shared.lock().unwrap().running = true;
-                let error = sync().err().map(|error| error.to_string());
+                let failure = sync().err();
+                let error = failure.as_ref().map(ToString::to_string);
                 let changed = {
                     let status = shared.lock().unwrap();
                     error.is_some()
@@ -148,7 +150,7 @@ impl SyncWorker {
                             != error.as_ref()
                 };
                 if changed {
-                    log(error.as_deref().unwrap());
+                    log(ServerEvent::SyncFailed(failure.unwrap()));
                 }
                 {
                     let mut status = shared.lock().unwrap();

@@ -54,26 +54,24 @@ fn missing_dictionary_argument_logs_reason_and_keeps_serving() {
     assert_eq!(replies.len(), 2);
     assert_eq!(replies[0]["error"]["code"], -32000);
     assert_eq!(replies[1], json!({"jsonrpc": "2.0", "id": 2, "result": {}}));
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("Dictionary path was not provided")
-    );
+    assert_eq!(output.stderr, b"event=dictionary_missing\n");
 }
 
 #[test]
-fn missing_dictionary_file_logs_path_and_exits() {
-    let path = std::env::temp_dir().join(format!("calliope-missing-{}.dict", std::process::id()));
+fn missing_dictionary_file_hides_path_and_exits() {
+    let path = std::env::temp_dir().join(format!(
+        "calliope-missing-秘密の登録語-{}\n\x1b.dict",
+        std::process::id()
+    ));
     let output = Command::new(env!("CARGO_BIN_EXE_calliope-server"))
         .arg(&path)
         .output()
         .unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains(path.to_str().unwrap())
+    assert_eq!(
+        output.stderr,
+        b"event=dictionary_load_failed reason=NotFound\n"
     );
 }
 
@@ -88,10 +86,9 @@ fn corrupt_dictionary_logs_reason_and_exits() {
     std::fs::remove_file(path).unwrap();
     assert!(!output.status.success());
     assert!(output.stdout.is_empty());
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("Invalid dictionary magic")
+    assert_eq!(
+        output.stderr,
+        b"event=dictionary_load_failed reason=InvalidData\n"
     );
 }
 

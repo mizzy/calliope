@@ -5,11 +5,14 @@ import os
 
 signal(SIGPIPE, SIG_IGN)
 
+let serverLogger = Logger(subsystem: Bundle.main.bundleIdentifier ?? "com.github.mizzy.inputmethod.Calliope", category: "server")
+let logServerEvent: (ServerEvent) -> Void = { serverLogger.notice("\($0.line, privacy: .public)") }
+
 guard let connectionName = Bundle.main.object(forInfoDictionaryKey: "InputMethodConnectionName") as? String,
       let bundleIdentifier = Bundle.main.bundleIdentifier,
       let executableURL = Bundle.main.executableURL,
       let resourceURL = Bundle.main.resourceURL else {
-    NSLog("Calliope: missing input method bundle metadata.")
+    serverLogger.notice("event=bundle_metadata_missing")
     exit(1)
 }
 
@@ -17,7 +20,7 @@ let inputLogger = Logger(subsystem: bundleIdentifier, category: "input")
 
 // IMKServerをプロセスの終了まで保持する。
 guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdentifier) else {
-    NSLog("Calliope: failed to create the input method server.")
+    serverLogger.notice("event=input_method_server_failed")
     exit(1)
 }
 
@@ -40,15 +43,15 @@ let conversionServer = ServerProcess(
         approvedRemote: UserDefaults.standard.string(forKey: "UserDictionarySyncApprovedRemote"),
         homeDirectory: NSHomeDirectory()
     ),
-    log: { NSLog("%@", $0) }
+    log: logServerEvent
 )
 conversionServer.start {
     conversionServer.send(method: "ping", params: EmptyParams(), timeout: 5) { (result: Result<EmptyResult, ServerError>) in
         switch result {
         case .success:
-            NSLog("calliope-server: ready")
+            logServerEvent(.ready)
         case .failure(let error):
-            NSLog("calliope-server: ping failed: %@", String(describing: error))
+            logServerEvent(.pingFailed(.init(error)))
         }
     }
 }

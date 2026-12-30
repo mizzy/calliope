@@ -15,7 +15,7 @@ struct ServerProcessTests {
             let after = await fixture.numberOfStarts()
             let logs = await fixture.collectedLogs()
             #expect(after == before)
-            #expect(logs == ["calliope-server: start rejected after stop"])
+            #expect(logs == [.startAfterStop])
         }
     }
 
@@ -72,7 +72,12 @@ struct ServerProcessTests {
             let starts = await fixture.numberOfStarts()
             let logs = await fixture.collectedLogs()
             #expect(starts == 1)
-            #expect(!logs.contains { $0.contains("exited") || $0.contains("restarting") })
+            #expect(!logs.contains {
+                switch $0 {
+                case .exited, .signaled, .restarting: return true
+                default: return false
+                }
+            })
         }
     }
 
@@ -268,10 +273,104 @@ struct ServerProcessTests {
     func immediateExitFailsRequestsAsDisconnected() async throws {
         try await withServer(arguments: ["-c", "exit 3"], firstDelay: 5) { fixture in
             try await fixture.waitForStart()
-            _ = try await next(fixture.logs) { $0.contains("exited") }
+            let event = try await next(fixture.logs)
+            #expect(event == .exited(code: 3))
             fixture.send()
             let reply = try await fixture.waitForReply()
             #expect(reply == .failure(.disconnected))
+        }
+    }
+
+    @Test
+    func launchFailureHidesExecutablePath() async throws {
+        let executable = FileManager.default.temporaryDirectory.appendingPathComponent("秘密の登録語-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: executable) }
+        try "#!/Users/private/秘密の登録語\n".write(to: executable, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+        try await withServer(executableURL: executable, arguments: [], firstDelay: 5) { fixture in
+            let event = try await next(fixture.logs)
+            guard case .launchFailed = event else {
+                Issue.record("起動失敗の通知が必要")
+                return
+            }
+            #expect(!event.line.contains("秘密の登録語"))
+            #expect(!event.line.contains(executable.path))
+            #expect(!event.line.contains("/Users/"))
+        }
+    }
+
+    @Test
+    func unreadableResponseHidesContents() async throws {
+        let script = #"printf '%s\n' '/Users/private/秘密の登録語'; "# + roundTripScript
+        try await withServer(arguments: ["-c", script]) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event == .invalidResponse)
+            #expect(event.line == "event=invalid_response")
+        }
+    }
+
+    @Test
+    func stderrHidesUnstructuredLinesOncePerChild() async throws {
+        let drained = AsyncStream<Void>.makeStream()
+        let script = #"printf '%s\n' '/Users/private/秘密の登録語' 'https://secret.example/repo.git' 'event=drained' '別の秘密の語' >&2; IFS= read -r line; exit 3"#
+        try await withServer(arguments: ["-c", script], onLog: { event in
+            if event.line == "event=drained" { drained.continuation.yield(()) }
+        }) { fixture in
+            try await fixture.waitForStart()
+            _ = try await next(drained.stream)
+            fixture.send()
+            try await fixture.waitForStart()
+            _ = try await next(drained.stream)
+            await fixture.server.stop()
+            let logs = await fixture.collectedLogs()
+            #expect(logs.filter { $0 == .stderrHidden }.count == 2)
+            #expect(logs.filter { $0.line == "event=drained" }.count == 2)
+            #expect(!logs.contains { $0.line.contains("秘密") || $0.line.contains("/Users/") || $0.line.contains("secret.example") })
+        }
+    }
+
+    @Test
+    func emptyStderrLinesAreIgnored() async throws {
+        let drained = try #require(ServerEvent.StderrLine(Data("event=drained".utf8)))
+        let script = #"printf '\n\nevent=drained\n' >&2; "# + roundTripScript
+        try await withServer(arguments: ["-c", script]) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event == .stderr(drained))
+        }
+    }
+
+    @Test
+    func stderrEventAt200CharactersIsForwarded() async throws {
+        let line = "event=" + String(repeating: "a", count: 194)
+        let script = "printf '%s\\n' '\(line)' >&2; " + roundTripScript
+        try await withServer(arguments: ["-c", script]) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event.line == line)
+            #expect(event.line.count == 200)
+        }
+    }
+
+    @Test(arguments: [
+        "event=" + String(repeating: "あ", count: 210),
+        "event=" + String(repeating: "a", count: 195),
+        "event=panic location=/Users/private/main.rs:42",
+        "event=sync_failed reason=user@example.com",
+        "event=sync_failed reason=secret%20word",
+        "event=ready\u{1B}",
+    ])
+    func invalidStderrEventsAreHidden(line: String) async throws {
+        let script = "printf '%s\\n' '\(line)' >&2; " + roundTripScript
+        try await withServer(arguments: ["-c", script]) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event == .stderrHidden)
+        }
+    }
+
+    @Test
+    func signalIsDistinguishedFromExitCode() async throws {
+        try await withServer(arguments: ["-c", "kill -KILL $$"], firstDelay: 5) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event == .signaled(signal: SIGKILL))
         }
     }
 
@@ -289,7 +388,7 @@ struct ServerProcessTests {
             "-c", #"exec 0<&-; printf 'stdin closed\n' >&2; exec /bin/sleep 100"#,
         ]) { fixture in
             try await fixture.waitForStart()
-            _ = try await next(fixture.logs) { $0.contains("stdin closed") }
+            _ = try await next(fixture.logs) { $0 == .stderrHidden }
             fixture.send()
             let reply = try await fixture.waitForReply()
             #expect(reply == .failure(.disconnected))
@@ -308,7 +407,7 @@ struct ServerProcessTests {
         let gate = DispatchSemaphore(value: 0)
         defer { gate.signal() }
         try await withServer(executableURL: executable, arguments: [], onLog: { message in
-            if message == missingExecutableMessage {
+            if message == .executableMissing {
                 missing.continuation.yield(())
                 _ = gate.wait(timeout: .now() + 15)
             }
@@ -338,14 +437,14 @@ struct ServerProcessTests {
         // execでSIGTERMの無視を引き継ぎ、孫プロセスを残さずに検証する。
         try await expectTimeoutAndRestart(
             arguments: ["-c", #"trap "" TERM; printf 'ignoring TERM\n' >&2; exec /bin/sleep 100"#],
-            readyLog: "ignoring TERM"
+            waitForStderr: true
         )
     }
 
     @Test
     func stoppedChildIsKilledAndRestarted() async throws {
         try await expectTimeoutAndRestart(
-            arguments: ["-c", #"printf 'stopping\n' >&2; kill -STOP $$"#], readyLog: "stopping"
+            arguments: ["-c", #"printf 'stopping\n' >&2; kill -STOP $$"#], waitForStderr: true
         )
     }
 
@@ -373,11 +472,11 @@ struct ServerProcessTests {
         let ready = AsyncStream<Void>.makeStream()
         var created = false
         try await withServer(executableURL: executable, arguments: [], onLog: { message in
-            if message == "calliope-server: script loaded" {
+            if message == .stderrHidden {
                 ready.continuation.yield(())
                 return
             }
-            guard message == missingExecutableMessage else { return }
+            guard message == .executableMissing else { return }
             do {
                 if !created {
                     created = true
@@ -404,8 +503,8 @@ struct ServerProcessTests {
             try missingAgain.get()
             await fixture.server.stop()
             let logs = await fixture.collectedLogs()
-            #expect(logs.filter { $0 == missingExecutableMessage }.count == 2)
-            #expect(logs.filter { $0.contains("restarting") }.count == 1)
+            #expect(logs.filter { $0 == .executableMissing }.count == 2)
+            #expect(logs.filter { if case .restarting = $0 { return true }; return false }.count == 1)
         }
     }
 
@@ -415,13 +514,13 @@ struct ServerProcessTests {
             .appendingPathComponent(UUID().uuidString).appendingPathComponent("missing-server")
         let missing = AsyncStream<Void>.makeStream()
         try await withServer(executableURL: executable, arguments: [], onLog: { message in
-            if message == missingExecutableMessage { missing.continuation.yield(()) }
+            if message == .executableMissing { missing.continuation.yield(()) }
         }) { fixture in
             _ = try await next(missing.stream)
             try await Task.sleep(for: .seconds(1))
             await fixture.server.stop()
             let logs = await fixture.collectedLogs()
-            #expect(logs == [missingExecutableMessage])
+            #expect(logs == [.executableMissing])
         }
     }
 
@@ -429,7 +528,7 @@ struct ServerProcessTests {
     func stopPreventsScheduledRelaunch() async throws {
         try await withServer(arguments: ["-c", "exit 3"], firstDelay: 1) { fixture in
             try await fixture.waitForStart()
-            _ = try await next(fixture.logs) { $0.contains("restarting") }
+            _ = try await next(fixture.logs) { if case .restarting = $0 { return true }; return false }
             await fixture.server.stop()
             let before = await fixture.numberOfStarts()
             try await Task.sleep(for: .milliseconds(1500))
@@ -441,7 +540,6 @@ struct ServerProcessTests {
 
 private let roundTripScript = #"while IFS= read -r line; do printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'; done"#
 private let responseAndExitScript = #"IFS= read -r line; printf '%s\n' '{"jsonrpc":"2.0","id":1,"result":{}}'"#
-private let missingExecutableMessage = "calliope-server: executable not found"
 private let responseDecodingQueueKey = DispatchSpecificKey<Bool>()
 
 private enum Reply: Equatable, Sendable {
@@ -476,21 +574,21 @@ private final class ServerFixture {
     let server: ServerProcess
     let starts: AsyncStream<Bool>
     private let responses: AsyncStream<(Reply, Bool)>
-    let logs: AsyncStream<String>
+    let logs: AsyncStream<ServerEvent>
     private let startSink: AsyncStream<Bool>.Continuation
     private let responseSink: AsyncStream<(Reply, Bool)>.Continuation
-    private let logSink: AsyncStream<String>.Continuation
+    private let logSink: AsyncStream<ServerEvent>.Continuation
     private let completionQueue: DispatchQueue
     private let queueKey = DispatchSpecificKey<Bool>()
     // 開始回数はcompletionQueueだけで読み書きする。
     private var startsDelivered = 0
 
-    init(executableURL: URL, arguments: [String], firstDelay: TimeInterval, onLog: @escaping (String) -> Void) {
+    init(executableURL: URL, arguments: [String], firstDelay: TimeInterval, onLog: @escaping (ServerEvent) -> Void) {
         // テストでもIMEと同じくSIGPIPEを無視する。
         signal(SIGPIPE, SIG_IGN)
         let startStream = AsyncStream<Bool>.makeStream()
         let responseStream = AsyncStream<(Reply, Bool)>.makeStream()
-        let logStream = AsyncStream<String>.makeStream()
+        let logStream = AsyncStream<ServerEvent>.makeStream()
         starts = startStream.stream
         startSink = startStream.continuation
         responses = responseStream.stream
@@ -538,9 +636,9 @@ private final class ServerFixture {
         completionQueue.setSpecific(key: responseDecodingQueueKey, value: true)
     }
 
-    func collectedLogs() async -> [String] {
+    func collectedLogs() async -> [ServerEvent] {
         logSink.finish()
-        var messages: [String] = []
+        var messages: [ServerEvent] = []
         for await message in logs { messages.append(message) }
         return messages
     }
@@ -563,7 +661,7 @@ private final class ServerFixture {
 
 private func withServer(
     executableURL: URL = URL(fileURLWithPath: "/bin/sh"), arguments: [String], firstDelay: TimeInterval = 0.05,
-    onLog: @escaping (String) -> Void = { _ in },
+    onLog: @escaping (ServerEvent) -> Void = { _ in },
     body: (ServerFixture) async throws -> Void
 ) async throws {
     let fixture = ServerFixture(executableURL: executableURL, arguments: arguments, firstDelay: firstDelay, onLog: onLog)
@@ -578,11 +676,11 @@ private func withServer(
 }
 
 private func expectTimeoutAndRestart(
-    executableURL: URL = URL(fileURLWithPath: "/bin/sh"), arguments: [String], readyLog: String? = nil
+    executableURL: URL = URL(fileURLWithPath: "/bin/sh"), arguments: [String], waitForStderr: Bool = false
 ) async throws {
     try await withServer(executableURL: executableURL, arguments: arguments) { fixture in
         try await fixture.waitForStart()
-        if let readyLog { _ = try await next(fixture.logs) { $0.contains(readyLog) } }
+        if waitForStderr { _ = try await next(fixture.logs) { $0 == .stderrHidden } }
         fixture.send(timeout: 0.2)
         let reply = try await fixture.waitForReply()
         #expect(reply == .failure(.timeout))

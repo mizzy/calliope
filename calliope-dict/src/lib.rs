@@ -40,7 +40,13 @@ const MAGIC: &[u8; 8] = b"CLPEDICT";
 const VERSION: u32 = 3;
 
 #[derive(Debug)]
-pub struct DictError(String);
+pub struct DictError(String, io::ErrorKind);
+
+impl DictError {
+    pub fn kind(&self) -> io::ErrorKind {
+        self.1
+    }
+}
 
 impl fmt::Display for DictError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -52,12 +58,12 @@ impl std::error::Error for DictError {}
 
 impl From<io::Error> for DictError {
     fn from(error: io::Error) -> Self {
-        Self(error.to_string())
+        Self(error.to_string(), error.kind())
     }
 }
 
 fn invalid(message: &str) -> DictError {
-    DictError(message.to_owned())
+    DictError(message.to_owned(), io::ErrorKind::InvalidData)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +153,8 @@ pub struct Dictionary {
 impl Dictionary {
     pub fn load(path: impl AsRef<Path>) -> Result<Self, DictError> {
         let path = path.as_ref();
-        let bytes =
-            fs::read(path).map_err(|error| DictError(format!("{}: {error}", path.display())))?;
+        let bytes = fs::read(path)
+            .map_err(|error| DictError(format!("{}: {error}", path.display()), error.kind()))?;
         let mut reader = Reader(&bytes);
         if reader.take(8)? != MAGIC {
             return Err(invalid("Invalid dictionary magic"));
@@ -767,7 +773,8 @@ pub fn build(source_dir: impl AsRef<Path>, output_file: impl AsRef<Path>) -> Res
         output.flush()?;
         Ok(())
     };
-    write().map_err(|error| DictError(format!("{}: {error}", output_file.display())))?;
+    write()
+        .map_err(|error| DictError(format!("{}: {error}", output_file.display()), error.kind()))?;
     eprintln!(
         "Wrote {} entries; skipped {skipped} SPELLING_CORRECTION entries; {} emoji readings, {} emojis",
         dict.entries.len(),
@@ -784,7 +791,10 @@ fn u32_size(value: usize) -> Result<u32, DictError> {
 }
 
 fn source_error(path: &Path, line: usize, message: impl fmt::Display) -> DictError {
-    DictError(format!("{}:{line}: {message}", path.display()))
+    DictError(
+        format!("{}:{line}: {message}", path.display()),
+        io::ErrorKind::InvalidData,
+    )
 }
 
 fn parse_field<T: std::str::FromStr>(
@@ -801,8 +811,8 @@ fn for_each_line(
     path: &Path,
     mut visit: impl FnMut(usize, &str) -> Result<(), DictError>,
 ) -> Result<(), DictError> {
-    let file =
-        File::open(path).map_err(|error| DictError(format!("{}: {error}", path.display())))?;
+    let file = File::open(path)
+        .map_err(|error| DictError(format!("{}: {error}", path.display()), error.kind()))?;
     for (index, line) in BufReader::new(file).lines().enumerate() {
         let line = line.map_err(|error| source_error(path, index + 1, error))?;
         visit(index + 1, &line)?;

@@ -197,6 +197,33 @@ defaults write com.github.mizzy.inputmethod.Calliope UserDictionaryPath '~/dicti
 - 合わせるための控えを、`~/Library/Application Support/Calliope/sync/`に置きます。消してもかまいませんが、消したあとの最初の同期では、片方にしかない語を両方に残します（まだ伝わっていない削除は、なかったことになります）。
 - 辞書のファイルは、iCloud DriveやDropboxなど、別の仕組みでも同期される場所や、ネットワーク上のフォルダーには置かないでください。
 
+## ログを見る
+
+うまく動かないときは、ターミナルで次を実行すると、Calliopeの記録が1日分出ます。
+
+```sh
+/usr/bin/log show --last 1d --predicate 'subsystem == "com.github.mizzy.inputmethod.Calliope"'
+```
+
+打った文字、登録した語、同期先のアドレス、ファイルのパスは、記録に入れません。出るのは、決まった名前（`event=…`）、種類、番号だけです。おもなものは、次のとおりです。
+
+|記録|意味|
+|---|---|
+|`event=ready`|変換などをするサーバーが起動し、応答した|
+|`event=executable_missing`、`event=launch_failed domain=… code=…`|サーバーの実行ファイルがないか、起動できなかった|
+|`event=ping_failed kind=…`|サーバーは起動したが、応答しなかった|
+|`event=exited code=…`、`event=signaled signal=…`|サーバーが終わった。`signal=9`は、応答が遅すぎて、Calliopeが自分で止めたときにも出る|
+|`event=restarting seconds=…`|その秒数のあと、サーバーを起動し直す|
+|`event=panic location=…`|サーバーの処理が異常終了した。場所は、ソースのファイル名と行番号|
+|`event=conversion kind=failure …`|変換に失敗した|
+|`event=dictionary_load_failed reason=…`、`event=user_dictionary_load_failed reason=…`|辞書か、ユーザー辞書を読めなかった|
+|`event=sync_failed reason=…`|別のMacと合わせられなかった。登録の窓の下に、詳しい理由が出る|
+|`event=stderr_hidden`|サーバーが、決まった形でない文を出した。文字が含まれるかもしれないので、中身は出さない|
+|`event=composition_lost`、`event=marked_range_moved`|アプリが、未確定の文字を先に確定させたか、動かした|
+|`event=commit_requested`|フォーカスの移動などで、確定を求められた|
+
+同期とユーザー辞書の失敗は、同じ理由が続く間、最初の1回だけ記録します（サーバーを起動し直すと、もう一度記録します）。見つからないときは、`1d`を`7d`のように延ばしてください。
+
 ## リリースの出し方
 
 `Info.plist`の版を上げてマージし、それと同じ版のタグ`vX.Y.Z`をpushします。Releaseワークフローがビルドとad-hoc署名を行い、`Calliope.zip`とそのSHA-256を公開します。リリースを公開するのは、このワークフローだけです。
