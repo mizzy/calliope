@@ -44,7 +44,7 @@ impl fmt::Display for ValidationError {
 impl std::error::Error for ValidationError {}
 
 /// 空でなく、ひらがなと長音だけからなる読み。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Reading(String);
 
 impl Reading {
@@ -64,7 +64,7 @@ impl Reading {
 }
 
 /// 空でない表記。前後を含め、空白を一切削らない。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Surface(String);
 
 impl Surface {
@@ -89,7 +89,7 @@ impl Surface {
 ///     surface: Surface::new("表記").unwrap(),
 /// };
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct UserEntry {
     reading: Reading,
     surface: Surface,
@@ -197,22 +197,38 @@ impl UserDictionary {
 }
 
 pub fn append_entry(bytes: &[u8], entry: &UserEntry) -> Vec<u8> {
+    append_entries(bytes, std::iter::once(entry))
+}
+
+pub(crate) fn append_entries<'a>(
+    bytes: &[u8],
+    entries: impl IntoIterator<Item = &'a UserEntry>,
+) -> Vec<u8> {
     let (bom, _) = dictionary_lines(bytes);
     let mut appended = Vec::new();
-    if bytes.len() > bom.len() && !bytes.ends_with(b"\n") {
+    for entry in entries {
+        if appended.is_empty() && bytes.len() > bom.len() && !bytes.ends_with(b"\n") {
+            appended.push(b'\n');
+        }
+        appended.extend_from_slice(entry.to_line().as_bytes());
         appended.push(b'\n');
     }
-    appended.extend_from_slice(entry.to_line().as_bytes());
-    appended.push(b'\n');
     appended
 }
 
 pub fn remove_entry(bytes: &[u8], entry: &UserEntry) -> Option<Vec<u8>> {
+    retain_entries(bytes, |parsed| parsed != entry)
+}
+
+pub(crate) fn retain_entries(
+    bytes: &[u8],
+    mut retain: impl FnMut(&UserEntry) -> bool,
+) -> Option<Vec<u8>> {
     let (bom, lines) = dictionary_lines(bytes);
     let mut remaining = bom.to_vec();
     let mut removed = false;
     for (line, parsed) in lines {
-        if parsed.as_ref() == Some(entry) {
+        if parsed.as_ref().is_some_and(|entry| !retain(entry)) {
             removed = true;
         } else {
             remaining.extend_from_slice(line);
@@ -221,7 +237,9 @@ pub fn remove_entry(bytes: &[u8], entry: &UserEntry) -> Option<Vec<u8>> {
     removed.then_some(remaining)
 }
 
-fn dictionary_lines(bytes: &[u8]) -> (&[u8], impl Iterator<Item = (&[u8], Option<UserEntry>)>) {
+pub(crate) fn dictionary_lines(
+    bytes: &[u8],
+) -> (&[u8], impl Iterator<Item = (&[u8], Option<UserEntry>)>) {
     let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let bom = &bytes[..bytes.len() - body.len()];
     let lines = body.split_inclusive(|&byte| byte == b'\n').map(|line| {

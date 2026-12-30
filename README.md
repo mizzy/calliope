@@ -50,7 +50,7 @@ xattr -dr com.apple.quarantine ~/Library/Input\ Methods/Calliope.app
 
 ## ソースから入れる
 
-Swift 6のツールチェーンとRust 1.85以降（cargo）が要ります。Rustはedition 2024を使います。SwiftはCommand Line Toolsだけで足り、Xcodeは要りません。
+Swift 6のツールチェーンとRust 1.89以降（cargo）が要ります。Rustはedition 2024を使います。SwiftはCommand Line Toolsだけで足り、Xcodeは要りません。
 
 ```sh
 make test       # テスト

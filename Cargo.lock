@@ -23,6 +23,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "calliope-sync"
+version = "0.1.0"
+dependencies = [
+ "calliope-dict",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
