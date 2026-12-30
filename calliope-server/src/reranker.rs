@@ -1,4 +1,7 @@
 use crate::server_event::ServerEvent;
+use pyxis::model::Model;
+use std::io;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -13,14 +16,46 @@ pub(super) trait Scorer {
     ) -> Result<Vec<f64>, ScoreError>;
 }
 
+pub(super) struct ZenzScorer {
+    model: Arc<Model>,
+}
+
+impl ZenzScorer {
+    pub(super) fn load(path: &Path) -> Result<Self, LoadError> {
+        // zenzではMetalにまだ対応していないため、CPUで読み込む。
+        let model =
+            Model::load(path, None, false).map_err(|error| LoadError::Failed(error.kind()))?;
+        Ok(Self {
+            model: Arc::new(model),
+        })
+    }
+}
+
+impl Scorer for ZenzScorer {
+    fn score(
+        &mut self,
+        prompt: &ZenzPrompt,
+        candidates: &[ZenzCandidate],
+    ) -> Result<Vec<f64>, ScoreError> {
+        let candidates: Vec<_> = candidates.iter().map(ZenzCandidate::as_str).collect();
+        let mut prompt = self
+            .model
+            .prompt(prompt.as_str())
+            .map_err(|error| ScoreError::Failed(error.kind()))?;
+        prompt
+            .score(&candidates)
+            .map_err(|error| ScoreError::Failed(error.kind()))
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LoadError {
-    Failed,
+    Failed(io::ErrorKind),
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum ScoreError {
-    Failed,
+    Failed(io::ErrorKind),
     CountMismatch,
     NonFinite,
     WorkerStopped,
@@ -121,6 +156,10 @@ impl Reranker {
         std::thread::spawn(move || {
             let mut scorer = match load() {
                 Ok(scorer) => scorer,
+                Err(LoadError::Failed(io::ErrorKind::NotFound)) => {
+                    worker_record(ServerEvent::RerankerModelMissing);
+                    return;
+                }
                 Err(reason) => {
                     worker_record(ServerEvent::RerankerLoadFailed(reason));
                     return;
@@ -325,7 +364,7 @@ mod tests {
             Ok(vec![0.0, f64::NAN, 1.0]),
             Ok(vec![0.0, f64::INFINITY, 1.0]),
             Ok(vec![f64::NEG_INFINITY, 0.0, 1.0]),
-            Err(ScoreError::Failed),
+            Err(ScoreError::Failed(io::ErrorKind::Other)),
         ]);
         let (reranker, _) = ready(move |_, _| replies.pop_front().unwrap());
         for expected in [Some(1), Some(0), None, None, None, None, None] {
@@ -364,7 +403,7 @@ mod tests {
                 entered.send(()).unwrap();
                 gate.recv().unwrap();
                 Err::<Stub<fn(&ZenzPrompt, &[ZenzCandidate]) -> Result<Vec<f64>, ScoreError>>, _>(
-                    LoadError::Failed,
+                    LoadError::Failed(io::ErrorKind::Other),
                 )
             },
             WAIT * 2,
@@ -383,7 +422,7 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(
             events.recv_timeout(WAIT).unwrap(),
-            ServerEvent::RerankerLoadFailed(LoadError::Failed)
+            ServerEvent::RerankerLoadFailed(LoadError::Failed(io::ErrorKind::Other))
         );
         assert_eq!(reranker.choose("秘密", "あ", &["亜", "阿"]), None);
     }
@@ -522,11 +561,11 @@ mod tests {
     #[test]
     fn score_failures_are_deduplicated_until_success() {
         let mut replies = VecDeque::from([
-            Err(ScoreError::Failed),
-            Err(ScoreError::Failed),
+            Err(ScoreError::Failed(io::ErrorKind::Other)),
+            Err(ScoreError::Failed(io::ErrorKind::Other)),
             Ok(vec![0.0]),
             Ok(vec![1.0, 0.0]),
-            Err(ScoreError::Failed),
+            Err(ScoreError::Failed(io::ErrorKind::Other)),
         ]);
         let (reranker, events) = ready(move |_, _| replies.pop_front().unwrap());
         for expected in [None, None, None, Some(0), None] {
@@ -538,8 +577,8 @@ mod tests {
         assert_eq!(
             events.try_iter().collect::<Vec<_>>(),
             [
-                ServerEvent::RerankerScoreFailed(ScoreError::Failed),
-                ServerEvent::RerankerScoreFailed(ScoreError::Failed)
+                ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other)),
+                ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other))
             ]
         );
     }
@@ -584,17 +623,19 @@ mod tests {
             assert_eq!(reply["result"]["candidates"][0], "試作乙");
             assert_eq!(reply["result"]["segments"][0]["candidates"][0], "試作乙");
             assert_eq!(reply["id"], 1);
-            let (failed, _) = ready(|_, _| Err(ScoreError::Failed));
-            assert_eq!(
-                crate::handle_line(
-                    request.as_bytes(),
-                    Some(&dictionary),
-                    &user,
-                    None,
-                    Some(&failed)
-                ),
-                crate::handle_line(request.as_bytes(), Some(&dictionary), &user, None, None)
-            );
+            for reason in [io::ErrorKind::InvalidInput, io::ErrorKind::Other] {
+                let (failed, _) = ready(move |_, _| Err(ScoreError::Failed(reason)));
+                assert_eq!(
+                    crate::handle_line(
+                        request.as_bytes(),
+                        Some(&dictionary),
+                        &user,
+                        None,
+                        Some(&failed)
+                    ),
+                    crate::handle_line(request.as_bytes(), Some(&dictionary), &user, None, None)
+                );
+            }
         }
         let (empty_context, _) = ready(|prompt, candidates| {
             assert_eq!(prompt.as_str(), "\u{ee00}アイ\u{ee01}");
@@ -750,8 +791,9 @@ mod tests {
     fn all_reranker_events_have_only_fixed_reasons() {
         for event in [
             ServerEvent::RerankerLoaded,
-            ServerEvent::RerankerLoadFailed(LoadError::Failed),
-            ServerEvent::RerankerScoreFailed(ScoreError::Failed),
+            ServerEvent::RerankerModelMissing,
+            ServerEvent::RerankerLoadFailed(LoadError::Failed(io::ErrorKind::Other)),
+            ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other)),
             ServerEvent::RerankerScoreFailed(ScoreError::CountMismatch),
             ServerEvent::RerankerScoreFailed(ScoreError::NonFinite),
             ServerEvent::RerankerScoreFailed(ScoreError::WorkerStopped),

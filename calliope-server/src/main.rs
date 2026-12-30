@@ -1,18 +1,15 @@
 use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert_with};
 use calliope_dict::Dictionary;
-use reranker::Reranker;
+use reranker::{Reranker, ZenzScorer};
 use serde_json::{Value, json};
 use server_event::ServerEvent;
+use std::ffi::OsString;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use sync_worker::SyncWorker;
 use user_dictionary::UserDictionaryFile;
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "本物の採点器をつなぐ次の段階で外す")
-)]
 mod reranker;
 mod server_event;
 mod sync_worker;
@@ -38,18 +35,39 @@ fn main() -> std::process::ExitCode {
         }
     };
     let user_path = std::env::args_os().nth(2).map(PathBuf::from);
-    let arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+    let mut arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
+    let model_path = take_zenz_model(&mut arguments);
     let sync_state = sync_worker::cache_parent(&arguments);
     let config = sync_worker::configuration(arguments, user_path.clone());
     let user_dictionary = Arc::new(Mutex::new(UserDictionaryFile::new(user_path, sync_state)));
     let sync = config.map(|config| SyncWorker::start(config, user_dictionary.clone()));
-    match serve(dictionary.as_ref(), &user_dictionary, sync.as_ref(), None) {
+    let reranker = model_path.map(|path| Reranker::start(move || ZenzScorer::load(&path)));
+    match serve(
+        dictionary.as_ref(),
+        &user_dictionary,
+        sync.as_ref(),
+        reranker.as_ref(),
+    ) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             ServerEvent::IoFailed(error.kind()).write();
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn take_zenz_model(arguments: &mut Vec<OsString>) -> Option<PathBuf> {
+    let index = arguments
+        .iter()
+        .step_by(2)
+        .position(|flag| flag == "--zenz-model")?
+        * 2;
+    let end = (index + 2).min(arguments.len());
+    arguments
+        .drain(index..end)
+        .nth(1)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)
 }
 
 fn serve(
@@ -274,6 +292,68 @@ fn error_response(id: Value, code: i32, message: &str) -> String {
 mod tests {
     use super::{Dictionary, UserDictionaryFile};
     use serde_json::{Value, json};
+    use std::ffi::OsString;
+
+    #[test]
+    fn model_argument_is_removed_at_any_position_among_sync_options() {
+        let sync_arguments = [
+            "--sync-remote",
+            "/tmp/remote.git",
+            "--sync-state",
+            "/tmp/state",
+            "--sync-approved",
+            "/tmp/remote.git",
+        ]
+        .map(OsString::from)
+        .to_vec();
+        for position in (0..=sync_arguments.len()).step_by(2) {
+            let mut arguments = sync_arguments.clone();
+            arguments.splice(
+                position..position,
+                ["--zenz-model".into(), "秘密.gguf".into()],
+            );
+            assert_eq!(
+                super::take_zenz_model(&mut arguments),
+                Some("秘密.gguf".into())
+            );
+            assert_eq!(arguments, sync_arguments);
+            assert_eq!(
+                super::sync_worker::cache_parent(&arguments),
+                Some("/tmp/state".into())
+            );
+            assert!(
+                super::sync_worker::configuration(arguments, Some("user.tsv".into()))
+                    .unwrap()
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn absent_or_incomplete_model_argument_does_not_provide_a_path() {
+        for (arguments, remaining) in [
+            (vec![], vec![]),
+            (vec!["--zenz-model"], vec![]),
+            (vec!["--zenz-model", ""], vec![]),
+            (
+                vec!["--sync-state", "state", "--zenz-model"],
+                vec!["--sync-state", "state"],
+            ),
+            (
+                vec!["--zenz-model", "", "--sync-state", "state"],
+                vec!["--sync-state", "state"],
+            ),
+            (
+                vec!["--sync-state", "--zenz-model"],
+                vec!["--sync-state", "--zenz-model"],
+            ),
+        ] {
+            let mut arguments: Vec<_> = arguments.into_iter().map(OsString::from).collect();
+            let remaining: Vec<_> = remaining.into_iter().map(OsString::from).collect();
+            assert_eq!(super::take_zenz_model(&mut arguments), None);
+            assert_eq!(arguments, remaining);
+        }
+    }
 
     fn handle_line(line: &[u8], dictionary: Option<&Dictionary>) -> Option<String> {
         super::handle_line(
