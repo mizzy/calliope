@@ -373,6 +373,7 @@ mod tests {
         for error in [
             SyncError::InvalidRemote,
             SyncError::Authentication,
+            SyncError::PushPermissionDenied,
             SyncError::PublicRepository,
             SyncError::PrivacyUnknown,
         ] {

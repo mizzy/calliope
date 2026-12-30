@@ -8,6 +8,7 @@ let package = Package(
         .target(name: "CalliopeCore"),
         .executableTarget(name: "CalliopeIME", dependencies: ["CalliopeCore"]),
         .testTarget(name: "CalliopeCoreTests", dependencies: ["CalliopeCore"]),
+        .testTarget(name: "CalliopeIMETests", dependencies: ["CalliopeIME"]),
     ],
     swiftLanguageModes: [.v5]
 )

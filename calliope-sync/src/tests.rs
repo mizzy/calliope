@@ -10,6 +10,96 @@ use std::path::Path;
 #[path = "git_sync_tests.rs"]
 mod git_sync;
 
+#[test]
+fn messages_explain_remote_failures_without_disclosing_addresses() {
+    for (error, message) in [
+        (
+            SyncError::PublicRepository,
+            "公開のリポジトリなので、送っていません。リポジトリを非公開にしてください。",
+        ),
+        (
+            SyncError::RepositoryUnavailable,
+            "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。",
+        ),
+        (
+            SyncError::InvalidRemote,
+            "同期先のアドレスの書き方が正しくありません。使える書き方は、READMEの「別のMacと合わせる」にあります。",
+        ),
+        (
+            SyncError::RemoteMismatch,
+            "gitの設定（insteadOf、pushInsteadOf）で、取り込む先と送る先が違います。",
+        ),
+        (
+            SyncError::RemoteNotFile,
+            "同期先の辞書がふつうのファイルではありません。",
+        ),
+        (
+            SyncError::DefaultBranchUnknown,
+            "同期先の既定のブランチがわかりません。",
+        ),
+    ] {
+        assert_eq!(error.to_string(), message);
+    }
+}
+
+#[test]
+fn discard_bases_removes_only_immediate_directory_bases_without_following_links() {
+    use std::os::unix::fs::symlink;
+    let directory = TestDirectory::new();
+    let parent = directory.0.join("cache");
+    for name in ["a", "b"] {
+        let cache = parent.join(name);
+        fs::create_dir_all(cache.join("repo.git")).unwrap();
+        fs::write(cache.join("base.tsv"), "あ\t亜\n").unwrap();
+        fs::write(cache.join("keep"), "keep").unwrap();
+        fs::write(cache.join("repo.git/base.tsv"), "keep").unwrap();
+    }
+    let outside = directory.0.join("outside");
+    fs::create_dir_all(outside.join("nested")).unwrap();
+    fs::write(outside.join("base.tsv"), "keep").unwrap();
+    fs::write(outside.join("nested/base.tsv"), "keep").unwrap();
+    symlink(&outside, parent.join("directory-link")).unwrap();
+    fs::create_dir(parent.join("file-link")).unwrap();
+    symlink(outside.join("base.tsv"), parent.join("file-link/base.tsv")).unwrap();
+    fs::write(parent.join("base.tsv"), "keep").unwrap();
+    discard_bases(&parent);
+    for name in ["a", "b"] {
+        assert!(!parent.join(name).join("base.tsv").exists());
+        assert_eq!(fs::read(parent.join(name).join("keep")).unwrap(), b"keep");
+        assert!(parent.join(name).join("repo.git/base.tsv").exists());
+    }
+    assert!(fs::symlink_metadata(parent.join("file-link/base.tsv")).is_err());
+    assert_eq!(fs::read(outside.join("base.tsv")).unwrap(), b"keep");
+    assert_eq!(fs::read(parent.join("base.tsv")).unwrap(), b"keep");
+    let linked_parent = directory.0.join("linked-parent");
+    symlink(&outside, &linked_parent).unwrap();
+    discard_bases(&linked_parent);
+    assert!(!outside.join("nested/base.tsv").exists());
+}
+
+#[test]
+fn discard_bases_ignores_missing_paths_and_continues_after_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = TestDirectory::new();
+    let missing = directory.0.join("missing");
+    discard_bases(&missing);
+    assert!(!missing.exists());
+    let parent = directory.0.join("cache");
+    let denied = parent.join("denied");
+    let other = parent.join("other");
+    for cache in [&denied, &other] {
+        fs::create_dir_all(cache).unwrap();
+        fs::write(cache.join("base.tsv"), "あ\t亜\n").unwrap();
+    }
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o500)).unwrap();
+    discard_bases(&parent);
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(denied.join("base.tsv").exists());
+    assert!(!other.join("base.tsv").exists());
+    discard_bases(&denied.join("base.tsv"));
+    assert!(denied.join("base.tsv").exists());
+}
+
 fn retry_busy<T>(mut run: impl FnMut() -> Result<T, SyncError>) -> Result<T, SyncError> {
     // 並行テストのforkが一時的に継承したロックの解放だけを待つ。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -82,7 +172,7 @@ impl Fixture {
         retry_busy(|| {
             sync_with(
                 config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &self.git,
                 &mut |_| Ok(()),
             )
@@ -205,7 +295,11 @@ impl Fixture {
     }
 }
 
-fn store(path: &Path, update: &mut DictionaryUpdate<'_>) -> Result<(), String> {
+fn store(
+    path: &Path,
+    update: &mut DictionaryUpdate<'_>,
+    commit: &mut DictionaryCommit<'_>,
+) -> Result<(), String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -218,7 +312,7 @@ fn store(path: &Path, update: &mut DictionaryUpdate<'_>) -> Result<(), String> {
     ) {
         fs::write(path, updated).map_err(|_| "書けません。".to_owned())?;
     }
-    Ok(())
+    commit()
 }
 
 fn words(bytes: &[u8]) -> BTreeSet<(String, String)> {
@@ -336,7 +430,10 @@ fn unknown_remotes_require_an_exact_approval_after_importing() {
     fs::write(&config.dictionary_path, "い\t伊\n".as_bytes()).unwrap();
     for approval in [None, Some("different".to_owned())] {
         config.approved_remote = approval;
-        assert_eq!(fixture.run(&config), Err(SyncError::PrivacyUnknown));
+        assert_eq!(
+            fixture.run(&config),
+            Err(SyncError::PrivacyUnknownApprovable)
+        );
         assert_eq!(
             words(&fs::read(&config.dictionary_path).unwrap()),
             words("あ\t亜\nい\t伊\n".as_bytes())
@@ -345,6 +442,51 @@ fn unknown_remotes_require_an_exact_approval_after_importing() {
     }
     config.approved_remote = Some(config.remote.as_str().to_owned());
     assert!(fixture.run(&config).unwrap().sent);
+}
+
+#[test]
+fn recreated_dictionary_keeps_new_words_and_restores_words_from_the_base() {
+    let fixture = Fixture::new("main");
+    let config = fixture.config("a");
+    fs::write(&config.dictionary_path, "あ\t亜\nい\t伊\n").unwrap();
+    fixture.run(&config).unwrap();
+    fs::write(&config.dictionary_path, "う\t宇\n").unwrap();
+    let mut recreated = true;
+    sync_with(
+        &config,
+        &mut |update, commit| {
+            let bytes = fs::read(&config.dictionary_path).unwrap();
+            let local = if recreated {
+                LocalDictionary::Recreated(&bytes)
+            } else {
+                LocalDictionary::Present(&bytes)
+            };
+            if let Some(bytes) = update(local) {
+                fs::write(&config.dictionary_path, bytes).unwrap();
+            }
+            recreated = false;
+            commit()
+        },
+        &fixture.git,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(
+        words(&fixture.remote_dictionary()),
+        words("あ\t亜\nい\t伊\nう\t宇\n".as_bytes())
+    );
+}
+
+#[test]
+fn privacy_messages_explain_only_applicable_approval() {
+    assert_eq!(
+        SyncError::PrivacyUnknownApprovable.to_string(),
+        "公開かどうか確かめられないので、送っていません。送ってよければ、設定UserDictionarySyncApprovedRemoteで認めてください。"
+    );
+    assert_eq!(
+        SyncError::PrivacyUnknown.to_string(),
+        "公開かどうか確かめられなかったので、送っていません。"
+    );
 }
 
 #[test]
@@ -428,7 +570,10 @@ fn the_public_entry_point_uses_the_child_process_environment() {
             git.ssh,
             std::env::var_os("GIT_SSH_COMMAND").unwrap_or_else(|| "custom-ssh -v".into())
         );
-        sync(&config, |update| store(&config.dictionary_path, update)).unwrap();
+        sync(&config, |update, commit| {
+            store(&config.dictionary_path, update, commit)
+        })
+        .unwrap();
         return;
     }
     let fixture = Fixture::new("main");
@@ -484,9 +629,9 @@ fn retries_a_push_race_started_inside_store() {
     let mut calls = 0;
     let report = sync_with(
         &a,
-        &mut |update| {
+        &mut |update, commit| {
             calls += 1;
-            store(&a.dictionary_path, update)?;
+            store(&a.dictionary_path, update, commit)?;
             if calls == 1 {
                 fs::write(&b.dictionary_path, "あ\t亜\nう\t宇\n").unwrap();
                 fixture.run(&b).unwrap();
@@ -528,9 +673,9 @@ fn stops_after_three_push_races() {
     let mut calls = 0;
     let result = sync_with(
         &a,
-        &mut |update| {
+        &mut |update, commit| {
             calls += 1;
-            store(&a.dictionary_path, update)?;
+            store(&a.dictionary_path, update, commit)?;
             let mut bytes = fs::read(&b.dictionary_path).unwrap();
             bytes.extend_from_slice(format!("う\t宇{calls}\n").as_bytes());
             fs::write(&b.dictionary_path, bytes).unwrap();
@@ -552,9 +697,9 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
     let mut first = true;
     let report = sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             if !first {
-                return store(&config.dictionary_path, update);
+                return store(&config.dictionary_path, update, commit);
             }
             first = false;
             assert!(update(LocalDictionary::Present("い\t捨てた結果\n".as_bytes())).is_some());
@@ -564,7 +709,7 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
                 update(LocalDictionary::Present(bytes)).unwrap_or_else(|| bytes.to_vec()),
             )
             .unwrap();
-            Ok(())
+            commit()
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -591,7 +736,7 @@ fn deletion_after_an_interrupted_send_does_not_resurrect_imported_words() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &fixture.git,
                 &mut |phase| {
                     if phase == stop {
@@ -628,7 +773,7 @@ fn interrupted_syncs_converge_without_an_intervening_edit() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &fixture.git,
                 &mut |phase| if phase == stop {
                     Err(SyncError::Git("git"))
@@ -707,7 +852,7 @@ fn symlinks_directories_and_oversized_dictionaries_are_rejected_before_store() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |_| panic!("storeを呼ばない"),
+                &mut |_, _| panic!("storeを呼ばない"),
                 &fixture.git,
                 &mut |_| Ok(())
             ),
@@ -788,12 +933,66 @@ fn dictionary_errors_preserve_the_callers_message() {
     let config = fixture.config("a");
     let error = sync_with(
         &config,
-        &mut |_| Err("辞書を保存できません。".to_owned()),
+        &mut |_, _| Err("辞書を保存できません。".to_owned()),
         &fixture.git,
         &mut |_| Ok(()),
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "辞書を保存できません。");
+}
+
+#[test]
+fn store_requires_update_and_one_commit() {
+    for mode in ["no update", "no commit", "twice", "before update"] {
+        let fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        let result = sync_with(
+            &config,
+            &mut |update, commit| {
+                if mode == "before update" {
+                    return commit();
+                }
+                if mode != "no update" {
+                    update(LocalDictionary::Missing);
+                }
+                if mode == "twice" {
+                    commit()?;
+                    let _ = commit();
+                }
+                Ok(())
+            },
+            &fixture.git,
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(result, Err(SyncError::Dictionary(_))), "{mode}");
+        if mode != "twice" {
+            assert!(open_state(&config).base().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn base_write_errors_are_not_hidden_even_if_store_ignores_them() {
+    for ignore in [false, true] {
+        let fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        let base = config
+            .cache_parent
+            .join(state::directory_name(&config, &config.remote))
+            .join("base.tsv");
+        let result = sync_with(
+            &config,
+            &mut |update, commit| {
+                update(LocalDictionary::Missing);
+                fs::create_dir(&base).unwrap();
+                let result = commit();
+                if ignore { Ok(()) } else { result }
+            },
+            &fixture.git,
+            &mut |_| Ok(()),
+        );
+        assert_eq!(result, Err(SyncError::State));
+    }
 }
 
 fn rejects_missing_identity(settings: &str) {
@@ -839,7 +1038,9 @@ fn explicit_author_and_committer_environment_overrides_are_respected() {
             cache_parent: root.join("a"),
             dictionary_path: root.join("a.tsv"),
         };
-        let result = sync(&config, |update| store(&config.dictionary_path, update));
+        let result = sync(&config, |update, commit| {
+            store(&config.dictionary_path, update, commit)
+        });
         if std::env::var("CALLIOPE_SYNC_EXPECT_SEND").unwrap() == "1" {
             assert!(result.unwrap().sent);
         } else {
@@ -999,7 +1200,7 @@ fn classified_access_failures_preserve_the_repository() {
     for (stderr, expected) in [
         (
             "Repository not found.",
-            "リポジトリが見つからないか、見る権限がありません。",
+            "同期先のリポジトリが見つからないか、見る権限がありません。アドレスと権限を確かめてください。",
         ),
         (
             "Host key verification failed.",

@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 struct TestDirectory(PathBuf);
 
@@ -52,6 +52,93 @@ struct Server {
     child: Child,
     input: Option<ChildStdin>,
     output: BufReader<ChildStdout>,
+}
+
+#[test]
+fn sync_arguments_start_sync_without_using_user_git_configuration() {
+    let directory = TestDirectory::new();
+    let dictionary = directory.dictionary();
+    let user = directory.0.join("user.tsv");
+    fs::write(&user, "あい\t同期する語\n").unwrap();
+    let home = directory.0.join("home");
+    fs::create_dir(&home).unwrap();
+    let config = home.join("config");
+    fs::write(
+        &config,
+        "[user]\nname = Test\nemail = test@example.invalid\n",
+    )
+    .unwrap();
+    let isolated = |program: &Path| {
+        let mut command = Command::new(program);
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", "/usr/bin:/bin")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .env("GIT_ALLOW_PROTOCOL", "file")
+            .current_dir("/");
+        command
+    };
+    let remote = directory.0.join("remote.git");
+    let git = [
+        "/opt/homebrew/bin/git",
+        "/usr/local/bin/git",
+        "/usr/bin/git",
+    ]
+    .into_iter()
+    .map(Path::new)
+    .find(|path| path.is_file())
+    .unwrap();
+    assert!(
+        isolated(git)
+            .args(["init", "--bare", "--template=", "--initial-branch=main"])
+            .arg(&remote)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    let state = directory.0.join("state");
+    let mut child = isolated(Path::new(env!("CARGO_BIN_EXE_calliope-server")))
+        .arg(dictionary)
+        .arg(&user)
+        .arg("--sync-remote")
+        .arg(&remote)
+        .arg("--sync-state")
+        .arg(&state)
+        .arg("--sync-approved")
+        .arg(&remote)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut server = Server {
+        input: child.stdin.take(),
+        output: BufReader::new(child.stdout.take().unwrap()),
+        child,
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let result = server.request("list_user_words");
+        if result["sync"]["running"] == false && result["sync"]["last"].is_object() {
+            assert_eq!(result["sync"]["last"]["error"], Value::Null);
+            break;
+        }
+        assert!(Instant::now() < deadline, "起動時に同期しません");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = isolated(git)
+        .arg("--git-dir")
+        .arg(remote)
+        .args(["show", "HEAD:user-dictionary.tsv"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, "あい\t同期する語\n".as_bytes());
+    assert!(state.is_dir());
+    assert!(server.finish().is_empty());
 }
 
 impl Server {
@@ -311,7 +398,7 @@ fn word_rpcs_read_current_bytes_keep_order_and_remove_all_duplicates() {
     let listed = server.rpc("list_user_words", json!({}));
     assert_eq!(
         listed["result"],
-        json!({"entries": [{"reading":"さとう","surface":"左藤"},{"reading":"あい","surface":"愛"}], "invalid_line_count":2})
+        json!({"entries": [{"reading":"さとう","surface":"左藤"},{"reading":"あい","surface":"愛"}], "invalid_line_count":2,"sync":null})
     );
     let duplicate = server.rpc(
         "register_user_word",
@@ -339,7 +426,7 @@ fn word_rpcs_read_current_bytes_keep_order_and_remove_all_duplicates() {
     );
     assert_eq!(
         deleted["result"],
-        json!({"entries":[{"reading":"あい","surface":"愛"},{"reading":"みっじー","surface":"mizzy"}],"invalid_line_count":2})
+        json!({"entries":[{"reading":"あい","surface":"愛"},{"reading":"みっじー","surface":"mizzy"}],"invalid_line_count":2,"sync":null})
     );
     let expected = [
         b"\xef\xbb\xbf".as_slice(),

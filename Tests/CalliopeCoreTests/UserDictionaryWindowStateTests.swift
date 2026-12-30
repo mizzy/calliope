@@ -68,12 +68,12 @@ struct UserDictionaryWindowStateTests {
             let text: String
             switch operation {
             case .list:
-                text = "ユーザー辞書を読み込めませんでした。もう一度、窓を開いてください。"
+                text = "ユーザー辞書を読み込めませんでした。自動でやり直します。"
             case .register:
-                text = "Calliopeから応答がありませんでした。登録できたかどうかは、窓を開き直して確かめてください。"
+                text = "Calliopeから応答がありませんでした。登録できたかどうかは、一覧で確かめてください。"
                 #expect(state.focus == .reading)
             case .delete:
-                text = "Calliopeから応答がありませんでした。削除できたかどうかは、窓を開き直して確かめてください。"
+                text = "Calliopeから応答がありませんでした。削除できたかどうかは、一覧で確かめてください。"
             }
             #expect(state.message == .init(text: text, isError: true))
             #expect(!state.isSaving)
@@ -354,7 +354,21 @@ struct UserDictionaryWindowStateTests {
     }
 
     @Test
-    func newMessagesAreAnnouncedOnceIncludingAnIdenticalLaterResult() {
+    func duplicateRegistrationIsAnnouncedOnEveryAttempt() {
+        var state = UserDictionaryWindowState()
+        let expected = "「みっじー」→「mizzy」は、もう登録されています。"
+        for _ in 0..<2 {
+            #expect(state.begin(.register) == true)
+            state.complete(.failure(.remote(code: -32003, message: "もう登録されています。")), operation: .register, word: word)
+            let announcement = state.takeAnnouncement()
+            #expect(announcement == expected)
+            let repeated = state.takeAnnouncement()
+            #expect(repeated == nil)
+        }
+    }
+
+    @Test
+    func mutationResultsAreAnnouncedOnceAndListSuccessIsSilent() {
         var state = UserDictionaryWindowState()
         let initial = state.takeAnnouncement()
         #expect(initial == nil)
@@ -390,7 +404,7 @@ struct UserDictionaryWindowStateTests {
             #expect(state.begin(.list) == true)
             state.complete(.failure(error), operation: .list)
             let expected = error == .timeout
-                ? "ユーザー辞書を読み込めませんでした。もう一度、窓を開いてください。"
+                ? "ユーザー辞書を読み込めませんでした。自動でやり直します。"
                 : "ユーザー辞書を読み込めませんでした。（権限がありません）"
             #expect(state.message == .init(text: expected, isError: true))
             let announcement = state.takeAnnouncement()

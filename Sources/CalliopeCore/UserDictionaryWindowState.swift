@@ -16,14 +16,17 @@ public struct UserDictionaryEntry: Codable, Equatable, Sendable {
 public struct UserDictionaryReply: Decodable, Sendable {
     public let entries: [UserDictionaryEntry]
     public let invalidLineCount: Int
+    public let sync: UserDictionarySyncState?
 
-    public init(entries: [UserDictionaryEntry], invalidLineCount: Int) {
+    public init(entries: [UserDictionaryEntry], invalidLineCount: Int, sync: UserDictionarySyncState? = nil) {
         self.entries = entries
         self.invalidLineCount = invalidLineCount
+        self.sync = sync
     }
 
     private enum CodingKeys: String, CodingKey {
         case entries
+        case sync
         case invalidLineCount = "invalid_line_count"
     }
 }
@@ -46,6 +49,7 @@ public struct UserDictionaryWindowState: Sendable {
     public var selection: UserDictionaryEntry?
     public private(set) var invalidLineCount = 0
     public private(set) var hasLoadedEntries = false
+    public private(set) var sync: UserDictionarySyncState?
     public private(set) var message: Message?
     public private(set) var focus: Field? = .reading
     private var messageOperation: Operation?
@@ -75,6 +79,7 @@ public struct UserDictionaryWindowState: Sendable {
             hasLoadedEntries = true
             entries = reply.entries
             invalidLineCount = reply.invalidLineCount
+            sync = reply.sync
             if let selection, !entries.contains(selection) { self.selection = nil }
             switch operation {
             case .list:
@@ -107,11 +112,11 @@ public struct UserDictionaryWindowState: Sendable {
                 let text: String
                 switch operation {
                 case .list:
-                    text = "ユーザー辞書を読み込めませんでした。もう一度、窓を開いてください。"
+                    text = "ユーザー辞書を読み込めませんでした。自動でやり直します。"
                 case .register:
-                    text = "Calliopeから応答がありませんでした。登録できたかどうかは、窓を開き直して確かめてください。"
+                    text = "Calliopeから応答がありませんでした。登録できたかどうかは、一覧で確かめてください。"
                 case .delete:
-                    text = "Calliopeから応答がありませんでした。削除できたかどうかは、窓を開き直して確かめてください。"
+                    text = "Calliopeから応答がありませんでした。削除できたかどうかは、一覧で確かめてください。"
                 }
                 showMessage(text, isError: true, operation: operation)
             }
@@ -130,9 +135,9 @@ public struct UserDictionaryWindowState: Sendable {
     }
 
     private mutating func showMessage(_ text: String, isError: Bool, operation: Operation) {
+        if operation != .list || message?.text != text { announcement = text }
         message = .init(text: text, isError: isError)
         messageOperation = operation
-        announcement = text
     }
 
     public mutating func takeFocus() -> Field? {
