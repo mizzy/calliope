@@ -8,14 +8,19 @@ pub(super) enum ServerEvent {
     DictionaryMissing,
     DictionaryLoadFailed(io::ErrorKind),
     UserDictionaryLoadFailed(io::ErrorKind),
-    SyncFailed(SyncFailure),
+    SyncFailed(SyncError),
     IoFailed(io::ErrorKind),
     Panic(PanicLocation),
 }
 
 impl ServerEvent {
     pub(super) fn write(self) {
-        let _ = writeln!(io::stderr().lock(), "{self}");
+        let _ = self.write_to(&mut io::stderr().lock());
+    }
+
+    fn write_to(self, output: &mut impl Write) -> io::Result<()> {
+        let line = format!("{self}\n");
+        output.write_all(line.as_bytes())
     }
 }
 
@@ -29,10 +34,13 @@ impl fmt::Display for ServerEvent {
             Self::UserDictionaryLoadFailed(reason) => {
                 write!(f, "event=user_dictionary_load_failed reason={reason:?}")
             }
-            Self::SyncFailed(SyncFailure::Git(command)) => {
-                write!(f, "event=sync_failed reason=Git command={}", command.0)
+            Self::SyncFailed(error) => {
+                write!(f, "event=sync_failed reason={}", sync_reason(error))?;
+                if let SyncError::Git(command) = error {
+                    write!(f, " command={command}")?;
+                }
+                Ok(())
             }
-            Self::SyncFailed(reason) => write!(f, "event=sync_failed reason={reason:?}"),
             Self::IoFailed(reason) => write!(f, "event=io_failed reason={reason:?}"),
             Self::Panic(location) => {
                 write!(
@@ -45,72 +53,30 @@ impl fmt::Display for ServerEvent {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum SyncFailure {
-    GitNotFound,
-    InvalidRemote,
-    Authentication,
-    Connection,
-    RepositoryUnavailable,
-    RemoteMismatch,
-    RemoteRewrite,
-    Busy,
-    PushRejected,
-    PushPermissionDenied,
-    Timeout,
-    PublicRepository,
-    PrivacyUnknown,
-    PrivacyUnknownApprovable,
-    IdentityMissing,
-    RemoteNotFile,
-    DefaultBranchUnknown,
-    DictionaryTooLarge,
-    Dictionary,
-    State,
-    ConcurrentUpdates,
-    Git(GitCommand),
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct GitCommand(&'static str);
-
-impl GitCommand {
-    fn new(command: &'static str) -> Self {
-        match command {
-            "config" | "init" | "remote" | "ls-remote" | "fetch" | "rev-parse" | "ls-tree"
-            | "cat-file" | "hash-object" | "read-tree" | "update-index" | "write-tree"
-            | "commit-tree" | "push" | "check-ref-format" => Self(command),
-            _ => Self("git"),
-        }
-    }
-}
-
-impl From<&SyncError> for SyncFailure {
-    fn from(error: &SyncError) -> Self {
-        match error {
-            SyncError::GitNotFound => Self::GitNotFound,
-            SyncError::InvalidRemote => Self::InvalidRemote,
-            SyncError::Authentication => Self::Authentication,
-            SyncError::Connection => Self::Connection,
-            SyncError::RepositoryUnavailable => Self::RepositoryUnavailable,
-            SyncError::RemoteMismatch => Self::RemoteMismatch,
-            SyncError::RemoteRewrite => Self::RemoteRewrite,
-            SyncError::Busy => Self::Busy,
-            SyncError::PushRejected => Self::PushRejected,
-            SyncError::PushPermissionDenied => Self::PushPermissionDenied,
-            SyncError::Timeout => Self::Timeout,
-            SyncError::PublicRepository => Self::PublicRepository,
-            SyncError::PrivacyUnknown => Self::PrivacyUnknown,
-            SyncError::PrivacyUnknownApprovable => Self::PrivacyUnknownApprovable,
-            SyncError::IdentityMissing => Self::IdentityMissing,
-            SyncError::RemoteNotFile => Self::RemoteNotFile,
-            SyncError::DefaultBranchUnknown => Self::DefaultBranchUnknown,
-            SyncError::DictionaryTooLarge => Self::DictionaryTooLarge,
-            SyncError::Dictionary(_) => Self::Dictionary,
-            SyncError::State => Self::State,
-            SyncError::ConcurrentUpdates => Self::ConcurrentUpdates,
-            SyncError::Git(command) => Self::Git(GitCommand::new(command)),
-        }
+fn sync_reason(error: &SyncError) -> &'static str {
+    match error {
+        SyncError::GitNotFound => "GitNotFound",
+        SyncError::InvalidRemote => "InvalidRemote",
+        SyncError::Authentication => "Authentication",
+        SyncError::Connection => "Connection",
+        SyncError::RepositoryUnavailable => "RepositoryUnavailable",
+        SyncError::RemoteMismatch => "RemoteMismatch",
+        SyncError::RemoteRewrite => "RemoteRewrite",
+        SyncError::Busy => "Busy",
+        SyncError::PushRejected => "PushRejected",
+        SyncError::PushPermissionDenied => "PushPermissionDenied",
+        SyncError::Timeout => "Timeout",
+        SyncError::PublicRepository => "PublicRepository",
+        SyncError::PrivacyUnknown => "PrivacyUnknown",
+        SyncError::PrivacyUnknownApprovable => "PrivacyUnknownApprovable",
+        SyncError::IdentityMissing => "IdentityMissing",
+        SyncError::RemoteNotFile => "RemoteNotFile",
+        SyncError::DefaultBranchUnknown => "DefaultBranchUnknown",
+        SyncError::DictionaryTooLarge => "DictionaryTooLarge",
+        SyncError::Dictionary(_) => "Dictionary",
+        SyncError::State => "State",
+        SyncError::ConcurrentUpdates => "ConcurrentUpdates",
+        SyncError::Git(_) => "Git",
     }
 }
 
@@ -126,8 +92,15 @@ impl PanicLocation {
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("unknown")
-            .escape_debug()
-            .to_string();
+            .chars()
+            .map(|character| {
+                if character.is_ascii_alphanumeric() || "_.:-".contains(character) {
+                    character
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         Self { file, line }
     }
 }
@@ -157,11 +130,11 @@ mod tests {
         let Ok(mode) = std::env::var("CALLIOPE_TEST_PANIC") else {
             return;
         };
-        super::install_panic_hook();
         if mode == "thread" {
+            super::install_panic_hook();
             assert!(std::thread::spawn(panic_with_private_text).join().is_err());
         } else {
-            panic_with_private_text();
+            crate::main();
         }
     }
 
@@ -175,30 +148,36 @@ mod tests {
                 .output()
                 .unwrap();
             assert_eq!(output.status.success(), mode == "thread");
-            assert_eq!(
-                String::from_utf8(output.stderr).unwrap(),
-                format!("event=panic location=server_event.rs:{PANIC_LINE}\n")
-            );
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            if mode == "thread" {
+                assert_eq!(
+                    stderr,
+                    format!("event=panic location=server_event.rs:{PANIC_LINE}\n")
+                );
+            } else {
+                let line = stderr
+                    .strip_prefix("event=panic location=main.rs:")
+                    .and_then(|line| line.strip_suffix('\n'))
+                    .expect("mainのpanicは場所だけを出す");
+                assert!(line.parse::<u32>().unwrap() > 0);
+            }
         }
     }
 
     #[test]
-    fn git_failures_keep_only_fixed_command_names() {
-        for command in ["git", "push", "fetch", "rev-parse", "check-ref-format"] {
-            let event = ServerEvent::SyncFailed((&SyncError::Git(command)).into());
+    fn git_failures_preserve_command_names() {
+        for command in [
+            "git",
+            "push",
+            "fetch",
+            "rev-parse",
+            "check-ref-format",
+            "status",
+        ] {
+            let event = ServerEvent::SyncFailed(SyncError::Git(command));
             assert_eq!(
                 event.to_string(),
                 format!("event=sync_failed reason=Git command={command}")
-            );
-        }
-        for command in [
-            "push /Users/private/秘密の登録語",
-            "https://secret.example/repo.git\n\r\x1b",
-        ] {
-            let event = ServerEvent::SyncFailed((&SyncError::Git(command)).into());
-            assert_eq!(
-                event.to_string(),
-                "event=sync_failed reason=Git command=git"
             );
         }
     }
@@ -212,8 +191,7 @@ mod tests {
             ServerEvent::DictionaryLoadFailed(error.kind()),
             ServerEvent::UserDictionaryLoadFailed(error.kind()),
             ServerEvent::IoFailed(error.kind()),
-            ServerEvent::SyncFailed((&SyncError::Dictionary(message.to_owned())).into()),
-            ServerEvent::SyncFailed((&SyncError::Git(message)).into()),
+            ServerEvent::SyncFailed(SyncError::Dictionary(message.to_owned())),
         ] {
             let line = event.to_string();
             assert!(line.starts_with("event="));
@@ -225,14 +203,46 @@ mod tests {
     }
 
     #[test]
-    fn panic_location_discards_parent_paths_and_escapes_controls() {
-        let event = ServerEvent::Panic(PanicLocation::new(
-            "/Users/private/.cargo/registry/dependency/src/lib\n\r\x1b.rs",
-            42,
-        ));
+    fn panic_location_discards_parent_paths_and_replaces_disallowed_characters() {
+        for (file, expected) in [
+            ("lib\n\r\x1b.rs", "lib___.rs"),
+            ("日本語@%.rs", "_____.rs"),
+            ("A_z-0.1:2.rs", "A_z-0.1:2.rs"),
+        ] {
+            let event = ServerEvent::Panic(PanicLocation::new(
+                &format!("/Users/private/.cargo/registry/dependency/src/{file}"),
+                42,
+            ));
+            assert_eq!(
+                event.to_string(),
+                format!("event=panic location={expected}:42")
+            );
+        }
+    }
+
+    #[test]
+    fn write_sends_the_complete_line_in_one_write() {
+        #[derive(Default)]
+        struct Recorder(Vec<Vec<u8>>);
+
+        impl Write for Recorder {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.0.push(bytes.to_vec());
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut output = Recorder::default();
+        ServerEvent::SyncFailed(SyncError::Git("push"))
+            .write_to(&mut output)
+            .unwrap();
         assert_eq!(
-            event.to_string(),
-            "event=panic location=lib\\n\\r\\u{1b}.rs:42"
+            output.0,
+            [b"event=sync_failed reason=Git command=push\n".to_vec()]
         );
     }
 }

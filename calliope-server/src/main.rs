@@ -14,6 +14,10 @@ mod user_dictionary;
 
 fn main() -> std::process::ExitCode {
     server_event::install_panic_hook();
+    #[cfg(test)]
+    if std::env::var("CALLIOPE_TEST_PANIC").as_deref() == Ok("main") {
+        panic!("秘密の登録語 /Users/private/user.tsv https://secret.example/repo.git");
+    }
     let dictionary = match std::env::args_os().nth(1) {
         Some(path) => match Dictionary::load(&path) {
             Ok(dictionary) => Some(dictionary),

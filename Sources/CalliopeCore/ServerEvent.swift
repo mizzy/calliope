@@ -45,9 +45,10 @@ public enum ServerEvent: Equatable, Sendable {
 
         // 子プロセスの構造化ログだけを受け取る。
         init?(_ data: Data) {
-            let text = String(decoding: data, as: UTF8.self)
-            guard text.hasPrefix("event=") else { return nil }
-            self.text = String(text.prefix(200))
+            guard data.count <= 200,
+                  let text = String(data: data, encoding: .utf8),
+                  text.range(of: #"\Aevent=[a-z_]+( [a-z_]+=[A-Za-z0-9_.:-]+)*\z"#, options: .regularExpression) != nil else { return nil }
+            self.text = text
         }
     }
 

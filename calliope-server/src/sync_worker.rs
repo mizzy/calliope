@@ -150,7 +150,7 @@ impl SyncWorker {
                             != error.as_ref()
                 };
                 if changed {
-                    log(ServerEvent::SyncFailed(failure.as_ref().unwrap().into()));
+                    log(ServerEvent::SyncFailed(failure.unwrap()));
                 }
                 {
                     let mut status = shared.lock().unwrap();

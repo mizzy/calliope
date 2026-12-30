@@ -210,15 +210,19 @@ defaults write com.github.mizzy.inputmethod.Calliope UserDictionaryPath '~/dicti
 |記録|意味|
 |---|---|
 |`event=ready`|変換などをするサーバーが起動し、応答した|
-|`event=exited code=…`、`event=signaled signal=…`|サーバーが終わった。シグナルなら、その番号|
+|`event=executable_missing`、`event=launch_failed domain=… code=…`|サーバーの実行ファイルがないか、起動できなかった|
+|`event=ping_failed kind=…`|サーバーは起動したが、応答しなかった|
+|`event=exited code=…`、`event=signaled signal=…`|サーバーが終わった。`signal=9`は、応答が遅すぎて、Calliopeが自分で止めたときにも出る|
 |`event=restarting seconds=…`|その秒数のあと、サーバーを起動し直す|
-|`event=launch_failed domain=… code=…`|サーバーを起動できなかった|
-|`event=panic location=…`|サーバーが異常終了した。場所は、ソースのファイル名と行番号|
+|`event=panic location=…`|サーバーの処理が異常終了した。場所は、ソースのファイル名と行番号|
+|`event=conversion kind=failure …`|変換に失敗した|
 |`event=dictionary_load_failed reason=…`、`event=user_dictionary_load_failed reason=…`|辞書か、ユーザー辞書を読めなかった|
-|`event=sync_failed reason=…`|別のMacと合わせられなかった。理由は、登録の窓の下にも出る|
+|`event=sync_failed reason=…`|別のMacと合わせられなかった。登録の窓の下に、詳しい理由が出る|
 |`event=stderr_hidden`|サーバーが、決まった形でない文を出した。文字が含まれるかもしれないので、中身は出さない|
 |`event=composition_lost`、`event=marked_range_moved`|アプリが、未確定の文字を先に確定させたか、動かした|
 |`event=commit_requested`|フォーカスの移動などで、確定を求められた|
+
+同じ理由で失敗し続けているときは、最初の1回だけ記録します。見つからないときは、`1d`を`7d`のように延ばしてください。
 
 ## リリースの出し方
 

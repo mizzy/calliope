@@ -340,13 +340,29 @@ struct ServerProcessTests {
     }
 
     @Test
-    func stderrEventIsForwardedUpTo200Characters() async throws {
-        let line = "event=" + String(repeating: "あ", count: 210)
+    func stderrEventAt200CharactersIsForwarded() async throws {
+        let line = "event=" + String(repeating: "a", count: 194)
         let script = "printf '%s\\n' '\(line)' >&2; " + roundTripScript
         try await withServer(arguments: ["-c", script]) { fixture in
             let event = try await next(fixture.logs)
-            #expect(event.line == String(line.prefix(200)))
+            #expect(event.line == line)
             #expect(event.line.count == 200)
+        }
+    }
+
+    @Test(arguments: [
+        "event=" + String(repeating: "あ", count: 210),
+        "event=" + String(repeating: "a", count: 195),
+        "event=panic location=/Users/private/main.rs:42",
+        "event=sync_failed reason=user@example.com",
+        "event=sync_failed reason=secret%20word",
+        "event=ready\u{1B}",
+    ])
+    func invalidStderrEventsAreHidden(line: String) async throws {
+        let script = "printf '%s\\n' '\(line)' >&2; " + roundTripScript
+        try await withServer(arguments: ["-c", script]) { fixture in
+            let event = try await next(fixture.logs)
+            #expect(event == .stderrHidden)
         }
     }
 

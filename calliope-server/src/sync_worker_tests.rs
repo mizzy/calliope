@@ -94,9 +94,7 @@ fn running_preserves_last_result_and_identical_failures_are_logged_once() {
     wait_for(|| worker.status()["running"] == false);
     assert_eq!(
         *logs.lock().unwrap(),
-        [ServerEvent::SyncFailed(
-            crate::server_event::SyncFailure::Connection
-        )]
+        [ServerEvent::SyncFailed(SyncError::Connection)]
     );
     worker.changed();
     attempts.recv_timeout(Duration::from_secs(1)).unwrap();
@@ -136,7 +134,7 @@ fn dictionary_failures_hide_private_text_and_log_only_message_changes() {
         let logs = logs.lock().unwrap();
         assert_eq!(logs.len(), expected_count);
         assert!(logs.iter().all(|event| {
-            *event == ServerEvent::SyncFailed(crate::server_event::SyncFailure::Dictionary)
+            matches!(event, ServerEvent::SyncFailed(SyncError::Dictionary(_)))
                 && event.to_string() == "event=sync_failed reason=Dictionary"
         }));
         worker.changed();
