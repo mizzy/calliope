@@ -406,7 +406,7 @@ struct InputSessionTests {
         _ = session.handle(.backspace)
         let result = session.handle(.space(shift: false))
         #expect(session.stateKind == "converting")
-        #expect(result.effect == .requestConversion(id: 1, reading: "あ", segmentation: .automatic))
+        #expect(result.effect == .requestConversion(id: 1, reading: "あ", segmentation: .automatic, context: ""))
     }
 
     @Test(arguments: [Key.enter, .escape])
@@ -446,7 +446,7 @@ struct InputSessionTests {
         type("chok", into: &session)
         #expect(session.markedText == "ちょk")
         let conversion = session.handle(.space(shift: false))
-        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk", segmentation: .automatic))
+        #expect(conversion.effect == .requestConversion(id: 1, reading: "ちょk", segmentation: .automatic, context: ""))
         #expect(conversion.update.commit == nil)
         if let segments {
             _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: segments)))

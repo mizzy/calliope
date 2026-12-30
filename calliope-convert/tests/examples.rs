@@ -6,6 +6,28 @@ use calliope_dict::Dictionary;
 use calliope_dict::user_dict::{UserDictionary, UserEntry};
 use common::{assertions::assert_whole_path, real_dictionary};
 
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn real_dictionary_can_choose_chopsticks_instead_of_bridge() {
+    let dictionary = real_dictionary();
+    let user = UserDictionary::default();
+    let request = ConversionRequest::new("はしをわすれました", Automatic, DEFAULT_LIMIT).unwrap();
+    assert_eq!(
+        convert(&dictionary, &user, &request).candidates[0],
+        "橋を忘れました"
+    );
+    let result = calliope_convert::convert_with(&dictionary, &user, &request, |candidates| {
+        Some(
+            candidates
+                .iter()
+                .position(|&s| s == "箸を忘れました")
+                .unwrap(),
+        )
+    });
+    assert_eq!(result.candidates[0], "箸を忘れました");
+    assert_whole_path(&result);
+}
+
 fn run(dictionary: &Dictionary, reading: &str) -> Conversion {
     convert(
         dictionary,

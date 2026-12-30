@@ -351,7 +351,7 @@ struct ConversionSessionTests {
     private func conversionRequest(_ result: KeyResult) throws -> (id: Int, reading: String) {
         let effect = try #require(result.effect)
         switch effect {
-        case .requestConversion(let id, let reading, _): return (id, reading)
+        case .requestConversion(let id, let reading, _, _): return (id, reading)
         }
     }
 

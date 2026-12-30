@@ -102,17 +102,18 @@ struct ConversionResultTests {
     @Test
     func conversionRequestSendsReadingAndLimit() throws {
         let data = try JSONRPCCodec.encodeRequest(id: 1, method: "convert", params: ConversionParams(
-            reading: "かな", limit: 10, segmentation: .automatic
+            reading: "かな", limit: 10, segmentation: .automatic, context: ""
         ))
         let request = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         let params = try #require(request["params"] as? [String: Any])
         #expect(request["method"] as? String == "convert")
-        #expect(Set(params.keys) == ["reading", "limit"])
+        #expect(Set(params.keys) == ["reading", "limit", "context"])
         #expect(params["reading"] as? String == "かな")
         #expect(params["limit"] as? Int == 10)
+        #expect(params["context"] as? String == "")
         #expect(params["boundaries"] == nil)
         #expect(params["resegment_tail"] == nil)
-        #expect(ConversionParams(reading: "かな", limit: 10, segmentation: .automatic).segmentation == .automatic)
+        #expect(ConversionParams(reading: "かな", limit: 10, segmentation: .automatic, context: "").segmentation == .automatic)
     }
 
     @Test(arguments: [
@@ -123,10 +124,10 @@ struct ConversionResultTests {
     ])
     func conversionRequestEncodesSegmentation(segmentation: Segmentation, boundaries: [Int], resegmentTail: Bool) throws {
         let data = try JSONEncoder().encode(ConversionParams(
-            reading: "かないえそら", limit: 10, segmentation: segmentation
+            reading: "かないえそら", limit: 10, segmentation: segmentation, context: ""
         ))
         let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(Set(params.keys) == ["reading", "limit", "boundaries", "resegment_tail"])
+        #expect(Set(params.keys) == ["reading", "limit", "context", "boundaries", "resegment_tail"])
         #expect(params["boundaries"] as? [Int] == boundaries)
         #expect(params["resegment_tail"] as? Bool == resegmentTail)
     }

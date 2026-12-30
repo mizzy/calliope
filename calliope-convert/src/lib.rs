@@ -5,6 +5,9 @@
 //! 文中の文節ではラティスの1位を保ち、一致するユーザー語を行順で続ける。
 //! limitが2以上なら登録表記をすべて返し、文節と登録語に一致する全文では読み自体も含める。
 //! 読み自体も通常候補の上限に数える。limitが1なら登録表記を含めて全体で1件。
+//! convert_withは半角の別形を足す前の全文候補を辞書順で選ぶ関数へ渡し、選ばれた経路を1位にする。
+//! 読み全体が登録語なら選ばず、辞書1位の登録語ノードをすべて含む候補だけを渡す。Noneならconvertと同じ結果を返す。
+//! ラティスに登録語ノードがあれば、選んだ経路の文節表記1件を、登録語の追加分とは別に通常候補の上限外に残せる。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
@@ -670,10 +673,51 @@ fn select_candidates(
     candidates
 }
 
+fn choose_path_index(
+    lattice: &Lattice<'_>,
+    paths: &[Path],
+    choose: impl FnOnce(&[&str]) -> Option<usize>,
+) -> usize {
+    if paths.len() < 2 {
+        return 0;
+    }
+    let required: Vec<_> = paths[0]
+        .nodes
+        .iter()
+        .copied()
+        .filter(|&index| lattice.nodes[index].is_user)
+        .collect();
+    let indices: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| required.iter().all(|index| path.nodes.contains(index)))
+        .map(|(index, _)| index)
+        .collect();
+    if indices.len() < 2 {
+        return 0;
+    }
+    let surfaces: Vec<_> = indices
+        .iter()
+        .map(|&index| paths[index].surface.as_str())
+        .collect();
+    choose(&surfaces)
+        .and_then(|index| indices.get(index).copied())
+        .unwrap_or(0)
+}
+
 pub fn convert(
     dictionary: &Dictionary,
     user: &UserDictionary,
     request: &ConversionRequest<'_>,
+) -> Conversion {
+    convert_with(dictionary, user, request, |_| None)
+}
+
+pub fn convert_with(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    request: &ConversionRequest<'_>,
+    choose: impl FnOnce(&[&str]) -> Option<usize>,
 ) -> Conversion {
     if request.reading.is_empty() {
         return Conversion {
@@ -687,7 +731,12 @@ pub fn convert(
     let whole_user_reading =
         request.forced_cuts.len() == 2 && user.lookup(request.reading).next().is_some();
     let paths = lattice.nbest(request.limit);
-    let best = &paths[0];
+    let selected = if whole_user_reading {
+        0
+    } else {
+        choose_path_index(&lattice, &paths, choose)
+    };
+    let best = &paths[selected];
     let mut cuts = request.forced_cuts.clone();
     // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
     if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {

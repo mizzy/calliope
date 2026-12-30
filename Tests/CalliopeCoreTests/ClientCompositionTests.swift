@@ -3,6 +3,60 @@ import Testing
 @testable import CalliopeCore
 
 struct ClientCompositionTests {
+    @Test
+    func contextsBelongToIndividualClients() throws {
+        let first = ClientComposition()
+        let second = ClientComposition()
+        let firstClient = FakeCompositionClient()
+        let secondClient = FakeCompositionClient()
+        type("mae", into: first, client: firstClient)
+        _ = first.handle(.enter, client: firstClient)
+        type("ato", into: second, client: secondClient)
+        _ = second.handle(.enter, client: secondClient)
+        for (composition, client, expected) in [(first, firstClient, "まえ"), (second, secondClient, "あと")] {
+            type("ma", into: composition, client: client)
+            let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            #expect(context == expected)
+        }
+    }
+
+    @Test(arguments: [Key.enter, .space(shift: false), .other, .character("s")])
+    func lostCompositionClearsContextEvenWhenSessionHandleIsSkipped(key: Key) throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        type("ma", into: composition, client: client)
+        client.commitMarkedText()
+        _ = composition.handle(key, client: client)
+        type("a", into: composition, client: client)
+        let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+        guard case .requestConversion(_, _, _, let context) = effect else { return }
+        #expect(context.isEmpty)
+    }
+
+    @Test
+    func lostAlphabetSpaceAndFocusCommitClearContext() throws {
+        for focus in [false, true] {
+            let composition = ClientComposition()
+            let client = FakeCompositionClient()
+            type("mae", into: composition, client: client)
+            _ = composition.handle(.enter, client: client)
+            type("Claude", into: composition, client: client)
+            if focus {
+                composition.commitComposition(client: client)
+            } else {
+                client.commitMarkedText()
+                #expect(!composition.handle(.space(shift: false), client: client).handled)
+            }
+            type("a", into: composition, client: client)
+            let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            #expect(context.isEmpty)
+        }
+    }
+
     @Test(arguments: ["composing", "converting", "selecting", "resizing"], [
         NSRange(location: NSNotFound, length: 0), NSRange(location: 0, length: 0),
     ])
@@ -620,7 +674,7 @@ struct ClientCompositionTests {
 
     private func requestID(_ result: KeyResult) throws -> Int {
         let effect = try #require(result.effect)
-        guard case .requestConversion(let id, _, _) = effect else {
+        guard case .requestConversion(let id, _, _, _) = effect else {
             throw ServerError.invalidRequest
         }
         return id

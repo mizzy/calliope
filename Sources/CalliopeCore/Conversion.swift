@@ -8,15 +8,17 @@ public struct ConversionParams: Encodable, Sendable {
     public let reading: String
     public let limit: Int
     public let segmentation: Segmentation
+    public let context: String
 
-    public init(reading: String, limit: Int, segmentation: Segmentation) {
+    public init(reading: String, limit: Int, segmentation: Segmentation, context: String) {
         self.reading = reading
         self.limit = limit
         self.segmentation = segmentation
+        self.context = context
     }
 
     private enum CodingKeys: String, CodingKey {
-        case reading, limit, boundaries
+        case reading, limit, boundaries, context
         case resegmentTail = "resegment_tail"
     }
 
@@ -24,6 +26,7 @@ public struct ConversionParams: Encodable, Sendable {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(reading, forKey: .reading)
         try container.encode(limit, forKey: .limit)
+        try container.encode(context, forKey: .context)
         switch segmentation {
         case .automatic:
             break

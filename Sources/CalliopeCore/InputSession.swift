@@ -53,7 +53,7 @@ public enum Key: Equatable, Sendable {
 }
 
 public enum InputEffect: Equatable, Sendable {
-    case requestConversion(id: Int, reading: String, segmentation: Segmentation)
+    case requestConversion(id: Int, reading: String, segmentation: Segmentation, context: String)
 }
 
 public struct InputUpdate: Sendable {
@@ -225,6 +225,7 @@ struct InputSession {
         }
     }
     private var nextRequestID = 0
+    private(set) var context = ""
 
     /// 遅れて届く候補クリックの対象。移動や伸縮後に同じ表示へ戻っても再利用しない。
     private(set) var candidateGeneration = UUID()
@@ -290,7 +291,7 @@ struct InputSession {
                 let reading = converter.flush()
                 nextRequestID += 1
                 state = .converting(reading: reading, requestID: nextRequestID)
-                effect = .requestConversion(id: nextRequestID, reading: reading.text, segmentation: .automatic)
+                effect = .requestConversion(id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context)
             }
         case (.composing(var converter), .transform(let transform)):
             if before.isEmpty {
@@ -326,7 +327,7 @@ struct InputSession {
                     previous: selection, requestID: nextRequestID, focusedLength: resized.focusedLength
                 )
                 effect = .requestConversion(
-                    id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation
+                    id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation, context: context
                 )
             }
         case (_, .space(shift: true)):
@@ -353,6 +354,9 @@ struct InputSession {
             commit = takeDisplayedText()
             handled = key == .enter && commit != nil
         }
+        // 確定を先に反映し、キーをアプリへ渡すときは文脈を捨てる。
+        if let commit { context = String((context + commit).suffix(40)) }
+        if !handled { context = "" }
         return KeyResult(
             handled: handled, effect: effect,
             update: update(commit: commit, before: before, rangeBefore: rangeBefore)
@@ -401,6 +405,7 @@ struct InputSession {
 
     mutating func discardComposition() {
         state = .composing(RomajiConverter())
+        context = ""
     }
 
     private mutating func takeDisplayedText() -> String? {

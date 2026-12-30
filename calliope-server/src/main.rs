@@ -1,5 +1,6 @@
-use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert};
+use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert_with};
 use calliope_dict::Dictionary;
+use reranker::Reranker;
 use serde_json::{Value, json};
 use server_event::ServerEvent;
 use std::io::{self, BufRead, Write};
@@ -8,6 +9,11 @@ use std::sync::{Arc, Mutex};
 use sync_worker::SyncWorker;
 use user_dictionary::UserDictionaryFile;
 
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "本物の採点器をつなぐ次の段階で外す")
+)]
+mod reranker;
 mod server_event;
 mod sync_worker;
 mod user_dictionary;
@@ -37,7 +43,7 @@ fn main() -> std::process::ExitCode {
     let config = sync_worker::configuration(arguments, user_path.clone());
     let user_dictionary = Arc::new(Mutex::new(UserDictionaryFile::new(user_path, sync_state)));
     let sync = config.map(|config| SyncWorker::start(config, user_dictionary.clone()));
-    match serve(dictionary.as_ref(), &user_dictionary, sync.as_ref()) {
+    match serve(dictionary.as_ref(), &user_dictionary, sync.as_ref(), None) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             ServerEvent::IoFailed(error.kind()).write();
@@ -50,6 +56,7 @@ fn serve(
     dictionary: Option<&Dictionary>,
     user_dictionary: &Mutex<UserDictionaryFile>,
     sync: Option<&SyncWorker>,
+    reranker: Option<&Reranker>,
 ) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -59,7 +66,7 @@ fn serve(
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some(response) = handle_line(&line, dictionary, user_dictionary, sync) {
+        if let Some(response) = handle_line(&line, dictionary, user_dictionary, sync, reranker) {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
@@ -72,6 +79,7 @@ fn handle_line(
     dictionary: Option<&Dictionary>,
     user_dictionary: &Mutex<UserDictionaryFile>,
     sync: Option<&SyncWorker>,
+    reranker: Option<&Reranker>,
 ) -> Option<String> {
     let Ok(line) = std::str::from_utf8(line) else {
         return Some(error_response(Value::Null, -32700, "Parse error"));
@@ -173,11 +181,12 @@ fn handle_line(
         })).collect();
         json!({"jsonrpc": "2.0", "id": id, "result": {"entries": entries}}).to_string()
     } else if method == "convert" {
-        let Ok(conversion_request) = conversion_request(request.get("params")) else {
+        let Ok((conversion_request, reading, context)) = conversion_request(request.get("params"))
+        else {
             return Some(error_response(
                 id.clone(),
                 -32602,
-                "Invalid params: reading, boundaries, resegment_tail or limit",
+                "Invalid params: reading, context, boundaries, resegment_tail or limit",
             ));
         };
         let Some(dictionary) = dictionary else {
@@ -188,7 +197,14 @@ fn handle_line(
             ));
         };
         let local_dictionary = user_dictionary.lock().unwrap().dictionary();
-        let result = convert(dictionary, &local_dictionary, &conversion_request);
+        let result = convert_with(
+            dictionary,
+            &local_dictionary,
+            &conversion_request,
+            |candidates| {
+                reranker.and_then(|reranker| reranker.choose(context, reading, candidates))
+            },
+        );
         let segments: Vec<_> = result
             .segments
             .into_iter()
@@ -205,9 +221,14 @@ fn handle_line(
     })
 }
 
-fn conversion_request(params: Option<&Value>) -> Result<ConversionRequest<'_>, ()> {
+fn conversion_request(params: Option<&Value>) -> Result<(ConversionRequest<'_>, &str, &str), ()> {
     let params = params.and_then(Value::as_object).ok_or(())?;
     let reading = params.get("reading").and_then(Value::as_str).ok_or(())?;
+    let context = params
+        .get("context")
+        .map(|value| value.as_str().ok_or(()))
+        .transpose()?
+        .unwrap_or("");
     let integer = |value: &Value| {
         value
             .as_u64()
@@ -241,7 +262,8 @@ fn conversion_request(params: Option<&Value>) -> Result<ConversionRequest<'_>, (
         (Some(boundaries), true) => Segmentation::ResegmentTail(boundaries),
         (None, true) => return Err(()),
     };
-    ConversionRequest::new(reading, segmentation, limit).map_err(|_| ())
+    let request = ConversionRequest::new(reading, segmentation, limit).map_err(|_| ())?;
+    Ok((request, reading, context))
 }
 
 fn error_response(id: Value, code: i32, message: &str) -> String {
@@ -259,6 +281,7 @@ mod tests {
             dictionary,
             &std::sync::Mutex::new(UserDictionaryFile::new(None, None)),
             None,
+            None,
         )
     }
 
@@ -266,7 +289,7 @@ mod tests {
         serde_json::from_str(&handle_line(line.as_ref(), None).expect("応答が必要")).unwrap()
     }
 
-    fn dictionary() -> Dictionary {
+    pub(super) fn dictionary() -> Dictionary {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
         let path = std::env::temp_dir().join(format!(
@@ -391,6 +414,9 @@ mod tests {
         ] {
             bad_params.push(json!({"reading": "あいう", "limit": limit}));
         }
+        for context in [json!(null), json!(1), json!(true), json!([]), json!({})] {
+            bad_params.push(json!({"reading": "あいう", "context": context}));
+        }
         for boundaries in [
             json!([0]),
             json!([3]),
@@ -420,6 +446,10 @@ mod tests {
                 assert_eq!(
                     reply["error"]["code"], -32602,
                     "params={params}, reply={reply}"
+                );
+                assert_eq!(
+                    reply["error"]["message"],
+                    "Invalid params: reading, context, boundaries, resegment_tail or limit"
                 );
             }
             let reply: Value = serde_json::from_str(
