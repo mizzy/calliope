@@ -53,6 +53,9 @@ impl fmt::Display for ServerEvent {
             Self::RerankerLoadFailed(LoadError::Failed(reason)) => {
                 write!(f, "event=reranker_load_failed reason={reason:?}")
             }
+            Self::RerankerLoadFailed(LoadError::MetalUnavailable) => {
+                f.write_str("event=reranker_load_failed reason=MetalUnavailable")
+            }
             Self::RerankerScoreFailed(ScoreError::Failed(reason)) => {
                 write!(f, "event=reranker_score_failed reason={reason:?}")
             }
@@ -223,7 +226,7 @@ mod tests {
     }
 
     #[test]
-    fn reranker_failures_display_only_error_kinds() {
+    fn reranker_failures_display_only_fixed_reasons() {
         for reason in [
             io::ErrorKind::InvalidInput,
             io::ErrorKind::InvalidData,
@@ -242,6 +245,10 @@ mod tests {
         assert_eq!(
             ServerEvent::RerankerModelMissing.to_string(),
             "event=reranker_model_missing"
+        );
+        assert_eq!(
+            ServerEvent::RerankerLoadFailed(LoadError::MetalUnavailable).to_string(),
+            "event=reranker_load_failed reason=MetalUnavailable"
         );
     }
 

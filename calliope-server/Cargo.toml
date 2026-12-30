@@ -7,7 +7,7 @@ edition = "2024"
 calliope-convert = { path = "../calliope-convert" }
 calliope-dict = { path = "../calliope-dict" }
 calliope-sync = { path = "../calliope-sync" }
-pyxis = { git = "https://github.com/mizzy/pyxis", rev = "8add3aee12471db20ee86ba1f64010ff5fdf3de8" }
+pyxis = { git = "https://github.com/mizzy/pyxis", rev = "013266fba54e608f736985e200009f80cce9436b" }
 serde_json = "1"
 
 [dev-dependencies]

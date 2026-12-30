@@ -22,9 +22,12 @@ pub(super) struct ZenzScorer {
 
 impl ZenzScorer {
     pub(super) fn load(path: &Path) -> Result<Self, LoadError> {
-        // zenzではMetalにまだ対応していないため、CPUで読み込む。
         let model =
-            Model::load(path, None, false).map_err(|error| LoadError::Failed(error.kind()))?;
+            Model::load(path, None, true).map_err(|error| LoadError::Failed(error.kind()))?;
+        // CPUでは1回に約0.8秒かかり、毎回時間切れになって計算が無駄になるため、採点しない。
+        if !model.uses_metal() {
+            return Err(LoadError::MetalUnavailable);
+        }
         Ok(Self {
             model: Arc::new(model),
         })
@@ -51,6 +54,7 @@ impl Scorer for ZenzScorer {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum LoadError {
     Failed(io::ErrorKind),
+    MetalUnavailable,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -428,6 +432,28 @@ mod tests {
     }
 
     #[test]
+    fn metal_unavailable_logs_once_and_keeps_dictionary_results() {
+        let (reranker, events) =
+            fixture(|| Err::<ZenzScorer, _>(LoadError::MetalUnavailable), WAIT);
+        assert_eq!(
+            events.recv_timeout(WAIT).unwrap(),
+            ServerEvent::RerankerLoadFailed(LoadError::MetalUnavailable)
+        );
+        let dictionary = crate::tests::dictionary();
+        let user = Mutex::new(crate::UserDictionaryFile::new(None, None));
+        let request =
+            br#"{"jsonrpc":"2.0","id":1,"method":"convert","params":{"reading":"\u3042\u3044"}}"#;
+        let expected = crate::handle_line(request, Some(&dictionary), &user, None, None);
+        for _ in 0..2 {
+            assert_eq!(
+                crate::handle_line(request, Some(&dictionary), &user, None, Some(&reranker)),
+                expected
+            );
+        }
+        assert!(events.try_recv().is_err());
+    }
+
+    #[test]
     fn late_scores_cannot_be_used_by_the_next_request() {
         let (entered, began) = mpsc::channel();
         let (release, gate) = mpsc::channel();
@@ -793,6 +819,7 @@ mod tests {
             ServerEvent::RerankerLoaded,
             ServerEvent::RerankerModelMissing,
             ServerEvent::RerankerLoadFailed(LoadError::Failed(io::ErrorKind::Other)),
+            ServerEvent::RerankerLoadFailed(LoadError::MetalUnavailable),
             ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other)),
             ServerEvent::RerankerScoreFailed(ScoreError::CountMismatch),
             ServerEvent::RerankerScoreFailed(ScoreError::NonFinite),
