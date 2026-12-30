@@ -222,7 +222,7 @@ defaults write com.github.mizzy.inputmethod.Calliope UserDictionaryPath '~/dicti
 |`event=composition_lost`、`event=marked_range_moved`|アプリが、未確定の文字を先に確定させたか、動かした|
 |`event=commit_requested`|フォーカスの移動などで、確定を求められた|
 
-同じ理由で失敗し続けているときは、最初の1回だけ記録します。見つからないときは、`1d`を`7d`のように延ばしてください。
+同期とユーザー辞書の失敗は、同じ理由が続く間、最初の1回だけ記録します（サーバーを起動し直すと、もう一度記録します）。見つからないときは、`1d`を`7d`のように延ばしてください。
 
 ## リリースの出し方
 
