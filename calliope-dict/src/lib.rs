@@ -30,6 +30,7 @@ use std::io::{self, BufRead, BufReader, BufWriter, Write};
 use std::path::Path;
 
 pub mod user_dict;
+pub mod user_dict_merge;
 
 const HEADER_SIZE: usize = 52;
 const READING_SIZE: usize = 16;
