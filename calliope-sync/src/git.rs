@@ -1,0 +1,555 @@
+use crate::SyncError;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::time::Duration;
+
+pub(crate) struct Git {
+    pub(crate) executable: PathBuf,
+    pub(crate) home: Option<PathBuf>,
+    pub(crate) anonymous: bool,
+    pub(crate) ssh: OsString,
+}
+
+impl Git {
+    pub(crate) fn user() -> Result<Self, SyncError> {
+        let mut git = Self {
+            executable: find_git()?,
+            home: None,
+            anonymous: false,
+            ssh: "ssh".into(),
+        };
+        if let Some(command) = std::env::var_os("GIT_SSH_COMMAND") {
+            git.ssh = command;
+        } else {
+            let output = git.run(
+                None,
+                &["config", "--get", "core.sshCommand"],
+                None,
+                None,
+                false,
+            )?;
+            if output.status.success() {
+                use std::os::unix::ffi::OsStringExt;
+                git.ssh = OsString::from_vec(
+                    output
+                        .stdout
+                        .strip_suffix(b"\n")
+                        .unwrap_or(&output.stdout)
+                        .to_vec(),
+                );
+            } else if output.status.code() != Some(1) {
+                return Err(classify_failure(&output.stderr));
+            }
+        }
+        Ok(git)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn isolated(home: PathBuf) -> Result<Self, SyncError> {
+        Ok(Self {
+            executable: find_git()?,
+            home: Some(home),
+            anonymous: false,
+            ssh: "ssh".into(),
+        })
+    }
+
+    pub(crate) fn anonymous(&self, home: PathBuf) -> Self {
+        Self {
+            executable: self.executable.clone(),
+            home: Some(home),
+            anonymous: true,
+            ssh: "ssh".into(),
+        }
+    }
+
+    pub(crate) fn command(&self, repo: Option<&Path>, index: Option<&Path>) -> Command {
+        let mut command = Command::new(&self.executable);
+        command.current_dir("/");
+        if let Some(home) = &self.home {
+            command
+                .env_clear()
+                .env("HOME", home)
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env(
+                    "GIT_CONFIG_GLOBAL",
+                    if self.anonymous {
+                        PathBuf::from("/dev/null")
+                    } else {
+                        home.join("config")
+                    },
+                );
+        }
+        for key in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_COMMON_DIR",
+            "GIT_CONFIG",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_QUARANTINE_PATH",
+            "GIT_SHALLOW_FILE",
+            "GIT_NAMESPACE",
+            "GIT_PREFIX",
+            "GIT_CEILING_DIRECTORIES",
+            "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+        ] {
+            command.env_remove(key);
+        }
+        let mut path = if self.home.is_none() {
+            std::env::var_os("PATH").unwrap_or_else(|| "/usr/bin:/bin".into())
+        } else {
+            OsString::from("/usr/bin:/bin")
+        };
+        path.push(":/opt/homebrew/bin:/usr/local/bin");
+        let mut ssh = self.ssh.clone();
+        ssh.push(" -oBatchMode=yes -oConnectTimeout=15");
+        command
+            .env("PATH", path)
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_ASKPASS", "/usr/bin/false")
+            .env("SSH_ASKPASS_REQUIRE", "never")
+            .env("GCM_INTERACTIVE", "never")
+            .env("LC_ALL", "C")
+            .env("GIT_SSH_COMMAND", ssh)
+            .env(
+                "GIT_ALLOW_PROTOCOL",
+                if self.home.is_some() && !self.anonymous {
+                    "file"
+                } else {
+                    "https:ssh:file"
+                },
+            )
+            .args([
+                "-c",
+                "core.hooksPath=/dev/null",
+                "-c",
+                "gc.auto=0",
+                "-c",
+                "maintenance.auto=false",
+                "-c",
+                "commit.gpgSign=false",
+                "-c",
+                "user.useConfigOnly=true",
+            ]);
+        if self.anonymous {
+            command.args(["-c", "credential.helper="]);
+        }
+        if let Some(repo) = repo {
+            command.arg("--git-dir").arg(repo);
+        }
+        if let Some(index) = index {
+            command.env("GIT_INDEX_FILE", index);
+        }
+        command
+    }
+
+    pub(crate) fn run<S: AsRef<std::ffi::OsStr>>(
+        &self,
+        repo: Option<&Path>,
+        args: &[S],
+        input: Option<&[u8]>,
+        index: Option<&Path>,
+        network: bool,
+    ) -> Result<Output, SyncError> {
+        let mut command = self.command(repo, index);
+        command.args(args);
+        run_process(
+            command,
+            input,
+            Duration::from_secs(if network { 60 } else { 20 }),
+        )
+    }
+
+    pub(crate) fn checked<S: AsRef<std::ffi::OsStr>>(
+        &self,
+        repo: Option<&Path>,
+        args: &[S],
+        input: Option<&[u8]>,
+        index: Option<&Path>,
+        network: bool,
+    ) -> Result<Vec<u8>, SyncError> {
+        let output = self.run(repo, args, input, index, network)?;
+        if output.status.success() {
+            Ok(output.stdout)
+        } else {
+            Err(classify_failure(&output.stderr))
+        }
+    }
+}
+
+fn find_git() -> Result<PathBuf, SyncError> {
+    for candidate in ["/opt/homebrew/bin/git", "/usr/local/bin/git"] {
+        if Path::new(candidate).is_file() {
+            return Ok(candidate.into());
+        }
+    }
+    let mut command = Command::new("/usr/bin/xcode-select");
+    command.arg("-p");
+    if Path::new("/usr/bin/git").is_file()
+        && run_process(command, None, Duration::from_secs(20))
+            .is_ok_and(|output| output.status.success())
+    {
+        return Ok("/usr/bin/git".into());
+    }
+    Err(SyncError::GitNotFound)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Visibility {
+    Public,
+    Private,
+    Unknown,
+}
+
+pub(crate) fn classify_visibility(success: bool, stderr: &[u8]) -> Visibility {
+    if success {
+        Visibility::Public
+    } else if String::from_utf8_lossy(stderr).contains("could not read Username")
+        || String::from_utf8_lossy(stderr).contains("Authentication failed")
+    {
+        Visibility::Private
+    } else {
+        Visibility::Unknown
+    }
+}
+
+pub(crate) fn classify_failure(stderr: &[u8]) -> SyncError {
+    let text = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if text.contains("non-fast-forward") || text.contains("(fetch first)") {
+        SyncError::ConcurrentUpdates
+    } else if [
+        "repository not found",
+        "does not appear to be a git repository",
+        "returned error: 404",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+    {
+        SyncError::RepositoryUnavailable
+    } else if [
+        "authentication failed",
+        "could not read username",
+        "permission denied (publickey",
+        "permission denied, please try again",
+        "host key verification failed",
+        "returned error: 401",
+        "returned error: 403",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+        || (text.contains("permission to ") && text.contains(" denied"))
+    {
+        SyncError::Authentication
+    } else if [
+        "could not resolve host",
+        "could not resolve hostname",
+        "failed to connect",
+        "connection refused",
+        "connection timed out",
+        "network is unreachable",
+        "operation timed out",
+        "connection reset",
+        "connection closed by",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+    {
+        SyncError::Connection
+    } else if [
+        "identity unknown",
+        "unable to auto-detect email address",
+        "no email was given",
+        "no name was given",
+        "empty ident name",
+    ]
+    .iter()
+    .any(|pattern| text.contains(pattern))
+    {
+        SyncError::IdentityMissing
+    } else {
+        SyncError::Git
+    }
+}
+
+pub(crate) fn rejected(stderr: &[u8]) -> bool {
+    classify_failure(stderr) == SyncError::ConcurrentUpdates
+}
+
+fn read_pipe(mut pipe: impl std::io::Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0; 8192];
+    let mut overflow = false;
+    loop {
+        let read = pipe.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        let remaining = limit.saturating_sub(bytes.len());
+        bytes.extend_from_slice(&buffer[..read.min(remaining)]);
+        overflow |= read > remaining;
+    }
+    if overflow {
+        Err(std::io::Error::other("出力が大きすぎます。"))
+    } else {
+        Ok(bytes)
+    }
+}
+
+fn stop_group(child: &mut std::process::Child) {
+    unsafe extern "C" {
+        fn kill(pid: i32, signal: i32) -> i32;
+    }
+    // 親が終了していても、出力を開いたままの子孫を止める。
+    unsafe {
+        kill(-(child.id() as i32), 9);
+    }
+    let _ = child.kill();
+}
+
+fn run_process(
+    mut command: Command,
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<Output, SyncError> {
+    use std::io::Write;
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    use std::thread;
+    use std::time::Instant;
+    command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    command.process_group(0);
+    let started = Instant::now();
+    let mut child = command.spawn().map_err(|_| SyncError::GitNotFound)?;
+    let stdout = child.stdout.take().unwrap();
+    let stderr = child.stderr.take().unwrap();
+    let stdout = thread::spawn(move || read_pipe(stdout, 17 * 1024 * 1024));
+    let stderr = thread::spawn(move || read_pipe(stderr, 1024 * 1024));
+    let writer = input.map(|input| {
+        let input = input.to_vec();
+        let mut stdin = child.stdin.take().unwrap();
+        thread::spawn(move || stdin.write_all(&input))
+    });
+    let mut timed_out = false;
+    let mut wait_failed = false;
+    loop {
+        let exited = match child.try_wait() {
+            Ok(status) => status.is_some(),
+            Err(_) => {
+                wait_failed = true;
+                stop_group(&mut child);
+                break;
+            }
+        };
+        if exited
+            && stdout.is_finished()
+            && stderr.is_finished()
+            && writer.as_ref().is_none_or(|writer| writer.is_finished())
+        {
+            break;
+        }
+        if started.elapsed() >= timeout {
+            timed_out = true;
+            stop_group(&mut child);
+            break;
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    let status = child.wait();
+    let stdout = stdout.join();
+    let stderr = stderr.join();
+    let written = writer.map(|writer| writer.join());
+    if timed_out {
+        return Err(SyncError::Timeout);
+    }
+    if wait_failed {
+        return Err(SyncError::Git);
+    }
+    let output = Output {
+        status: status.map_err(|_| SyncError::Git)?,
+        stdout: stdout
+            .map_err(|_| SyncError::Git)?
+            .map_err(|_| SyncError::Git)?,
+        stderr: stderr
+            .map_err(|_| SyncError::Git)?
+            .map_err(|_| SyncError::Git)?,
+    };
+    if output.status.success() && written.is_some_and(|result| !matches!(result, Ok(Ok(())))) {
+        return Err(SyncError::Git);
+    }
+    Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::TestDirectory;
+    use std::fs;
+    use std::time::Instant;
+
+    #[test]
+    fn classifies_failures_without_exposing_raw_stderr() {
+        for (stderr, expected) in [
+            (
+                "fatal: Authentication failed for 'secret'",
+                SyncError::Authentication,
+            ),
+            (
+                "git@secret: Permission denied (publickey).",
+                SyncError::Authentication,
+            ),
+            (
+                "fatal: could not read Username for 'secret'",
+                SyncError::Authentication,
+            ),
+            ("Host key verification failed.", SyncError::Authentication),
+            (
+                "The requested URL returned error: 401",
+                SyncError::Authentication,
+            ),
+            (
+                "The requested URL returned error: 403",
+                SyncError::Authentication,
+            ),
+            (
+                "Permission to secret/repo denied to user.",
+                SyncError::Authentication,
+            ),
+            (
+                "fatal: unable to access 'secret': Could not resolve host: secret",
+                SyncError::Connection,
+            ),
+            (
+                "ssh: connect to host secret: Connection refused",
+                SyncError::Connection,
+            ),
+            ("Operation timed out", SyncError::Connection),
+            ("Connection reset by peer", SyncError::Connection),
+            ("Connection closed by secret port 22", SyncError::Connection),
+            ("Author identity unknown", SyncError::IdentityMissing),
+            (
+                "fatal: unable to auto-detect email address",
+                SyncError::IdentityMissing,
+            ),
+            ("arbitrary secret dictionary word", SyncError::Git),
+        ] {
+            let error = classify_failure(stderr.as_bytes());
+            assert_eq!(error, expected);
+            assert!(!error.to_string().contains("secret"));
+        }
+        assert!(rejected(b"! [rejected] main -> main (fetch first)"));
+        assert!(rejected(b"! [rejected] main -> main (non-fast-forward)"));
+        assert!(!rejected(b"remote rejected: permission denied"));
+    }
+
+    #[test]
+    fn classifies_missing_or_inaccessible_repositories() {
+        for stderr in [
+            "Repository not found.",
+            "secret does not appear to be a git repository",
+            "The requested URL returned error: 404",
+        ] {
+            assert_eq!(
+                classify_failure(stderr.as_bytes()).to_string(),
+                "リポジトリが見つからないか、見る権限がありません。"
+            );
+        }
+    }
+
+    #[test]
+    fn commands_disable_prompts_hooks_and_repository_redirection() {
+        let directory = TestDirectory::new();
+        let git = directory.git();
+        let command = git.command(None, None);
+        let values: std::collections::BTreeMap<_, _> = command.get_envs().collect();
+        assert_eq!(
+            values[std::ffi::OsStr::new("GIT_TERMINAL_PROMPT")],
+            Some(std::ffi::OsStr::new("0"))
+        );
+        assert_eq!(
+            values
+                .get(std::ffi::OsStr::new("GIT_DIR"))
+                .copied()
+                .flatten(),
+            None
+        );
+        assert_eq!(
+            values
+                .get(std::ffi::OsStr::new("GIT_INDEX_FILE"))
+                .copied()
+                .flatten(),
+            None
+        );
+        assert_eq!(
+            values[std::ffi::OsStr::new("HOME")],
+            Some(directory.0.join("home").as_os_str())
+        );
+        let ssh = values[std::ffi::OsStr::new("GIT_SSH_COMMAND")]
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(ssh.ends_with(" -oBatchMode=yes -oConnectTimeout=15"));
+        let args: Vec<_> = command.get_args().collect();
+        assert!(args.contains(&std::ffi::OsStr::new("core.hooksPath=/dev/null")));
+        assert!(args.contains(&std::ffi::OsStr::new("user.useConfigOnly=true")));
+        let anonymous = git.anonymous(directory.0.clone()).command(None, None);
+        let values: std::collections::BTreeMap<_, _> = anonymous.get_envs().collect();
+        assert_eq!(
+            values[std::ffi::OsStr::new("GIT_CONFIG_GLOBAL")],
+            Some(std::ffi::OsStr::new("/dev/null"))
+        );
+        assert!(anonymous.get_args().any(|arg| arg == "credential.helper="));
+    }
+
+    #[test]
+    fn timeout_kills_descendants_even_after_the_parent_exits() {
+        let directory = TestDirectory::new();
+        let pid_file = directory.0.join("child.pid");
+        let script = directory.script("background", "sleep 30 &\necho $! > \"$1\"\nexit 0");
+        let mut command = Command::new(script);
+        command.arg(&pid_file);
+        let started = Instant::now();
+        assert_eq!(
+            run_process(command, None, Duration::from_millis(150)).unwrap_err(),
+            SyncError::Timeout
+        );
+        assert!(started.elapsed() < Duration::from_secs(3));
+        let pid: i32 = fs::read_to_string(pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        unsafe extern "C" {
+            fn kill(pid: i32, signal: i32) -> i32;
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while unsafe { kill(pid, 0) } == 0 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_ne!(unsafe { kill(pid, 0) }, 0);
+    }
+
+    #[test]
+    fn drains_stdout_stderr_and_stdin_concurrently() {
+        let directory = TestDirectory::new();
+        let script = directory.script("pipes", "dd if=/dev/zero bs=65536 count=4 2>/dev/null\ndd if=/dev/zero bs=65536 count=4 1>&2 2>/dev/null\ncat >/dev/null");
+        let output = run_process(
+            Command::new(script),
+            Some(&vec![1; 512 * 1024]),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout.len(), 256 * 1024);
+        assert_eq!(output.stderr.len(), 256 * 1024);
+    }
+}

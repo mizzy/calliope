@@ -299,6 +299,7 @@ mod tests {
             }
             self.shuffle(&mut entries);
             let mut bytes = Vec::new();
+            // 途中のBOMが先頭へ移る場合は集合則の例外なので、BOMは先頭だけに置く。
             if self.index(2) == 0 {
                 bytes.extend_from_slice(b"\xef\xbb\xbf");
             }
