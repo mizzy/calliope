@@ -87,14 +87,20 @@ impl RemoteUrl {
     pub(crate) fn same_repository(&self, other: &Self) -> bool {
         match (&self.target, &other.target) {
             (Target::Local(a), Target::Local(b)) => a == b,
-            _ => match (self.network(), other.network()) {
-                (Some(a), Some(b)) => {
-                    a.host == b.host
-                        && a.port == b.port
-                        && repository_path(&a.path) == repository_path(&b.path)
-                }
-                _ => false,
-            },
+            (Target::Https(a) | Target::Ssh(a), Target::Https(b) | Target::Ssh(b))
+                if a.host.known() =>
+            {
+                a.host == b.host
+                    && repository_path(a.path.trim_start_matches('/'))
+                        == repository_path(b.path.trim_start_matches('/'))
+            }
+            (Target::Https(a), Target::Https(b)) | (Target::Ssh(a), Target::Ssh(b)) => {
+                a.username == b.username
+                    && a.host == b.host
+                    && a.port == b.port
+                    && repository_path(&a.path) == repository_path(&b.path)
+            }
+            _ => false,
         }
     }
 
@@ -117,7 +123,6 @@ impl RemoteUrl {
 }
 
 fn repository_path(path: &str) -> &str {
-    let path = path.strip_prefix('/').unwrap_or(path);
     let path = path.strip_suffix('/').unwrap_or(path);
     path.strip_suffix(".git").unwrap_or(path)
 }
@@ -377,19 +382,20 @@ mod tests {
     }
 
     #[test]
-    fn repository_identity_ignores_transport_user_and_trailing_git_or_slash() {
+    fn known_repository_identity_ignores_transport_user_port_and_leading_slash() {
         let original = RemoteUrl::new("https://github.com/owner/repo.git/").unwrap();
         for text in [
             "https://github.com/owner/repo",
             "ssh://git@github.com/owner/repo.git",
             "git@github.com:owner/repo/",
+            "https://github.com:8443/owner/repo",
+            "ssh://other@ssh.github.com:443/owner/repo",
         ] {
             assert!(original.same_repository(&RemoteUrl::new(text).unwrap()));
         }
         for text in [
             "https://github.com/another/repo",
             "https://gitlab.com/owner/repo",
-            "https://github.com:8443/owner/repo",
             "/owner/repo",
         ] {
             assert!(!original.same_repository(&RemoteUrl::new(text).unwrap()));
@@ -400,6 +406,10 @@ mod tests {
                 .same_repository(&RemoteUrl::new("/same/repo").unwrap())
         );
         for host in ["github.com", "gitlab.com", "bitbucket.org"] {
+            let https = RemoteUrl::new(format!("https://{host}/owner/repo.git/")).unwrap();
+            let ssh = RemoteUrl::new(format!("ssh://other@{host}:443/owner/repo")).unwrap();
+            assert!(https.same_repository(&ssh));
+            assert!(ssh.same_repository(&https));
             assert!(
                 RemoteUrl::new(format!("https://{host}/owner/repo"))
                     .unwrap()
@@ -416,5 +426,76 @@ mod tests {
                 .unwrap()
                 .known_host()
         );
+    }
+
+    #[test]
+    fn other_repository_identity_requires_the_same_transport_user_port_and_leading_slash() {
+        for (left, right, expected) in [
+            (
+                "https://example.com/owner/repo.git/",
+                "https://example.com/owner/repo",
+                true,
+            ),
+            (
+                "ssh://git@example.com:2222/owner/repo.git/",
+                "ssh://git@example.com:2222/owner/repo",
+                true,
+            ),
+            (
+                "git@example.com:owner/repo.git/",
+                "git@example.com:owner/repo",
+                true,
+            ),
+            (
+                "git@example.com:/owner/repo",
+                "ssh://git@example.com/owner/repo",
+                true,
+            ),
+            (
+                "https://example.com/owner/repo",
+                "ssh://example.com/owner/repo",
+                false,
+            ),
+            (
+                "ssh://git@example.com/owner/repo",
+                "ssh://other@example.com/owner/repo",
+                false,
+            ),
+            (
+                "git@example.com:owner/repo",
+                "other@example.com:owner/repo",
+                false,
+            ),
+            (
+                "git@example.com:owner/repo",
+                "ssh://git@example.com/owner/repo",
+                false,
+            ),
+            (
+                "ssh://git@example.com:22/owner/repo",
+                "ssh://git@example.com/owner/repo",
+                false,
+            ),
+            (
+                "https://example.com:443/owner/repo",
+                "https://example.com/owner/repo",
+                false,
+            ),
+            (
+                "https://example.com/owner/repo",
+                "https://other.example/owner/repo",
+                false,
+            ),
+            (
+                "https://example.com/owner/repo",
+                "https://example.com/other/repo",
+                false,
+            ),
+        ] {
+            let left = RemoteUrl::new(left).unwrap();
+            let right = RemoteUrl::new(right).unwrap();
+            assert_eq!(left.same_repository(&right), expected);
+            assert_eq!(right.same_repository(&left), expected);
+        }
     }
 }

@@ -1,25 +1,101 @@
 use super::*;
 
 #[test]
-fn known_host_aliases_cannot_bypass_the_public_probe() {
-    for url in [
-        "git@www.github.com:owner/repo",
-        "git@github.com.:owner/repo",
-        "ssh://git@ssh.github.com:443/owner/repo",
-        "ssh://git@altssh.gitlab.com:443/owner/repo",
-        "ssh://git@altssh.bitbucket.org:443/owner/repo",
+fn unreadable_remote_content_is_not_a_deletion() {
+    for invalid in [
+        "あ\t亜\nい\t伊\n"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+        "あ\t亜\rい\t伊\r".as_bytes().to_vec(),
+        "あ 亜\nい 伊\n".as_bytes().to_vec(),
     ] {
-        let mut fixture = Fixture::new("main");
-        let mut config = fixture.config("a");
-        config.remote = RemoteUrl::new(url).unwrap();
-        config.approved_remote = Some(url.to_owned());
-        fs::write(&config.dictionary_path, "ひみつ\t登録語\n").unwrap();
-        let marker = mock_https(&mut fixture, "exit 0");
-        assert_eq!(fixture.run(&config), Err(SyncError::PublicRepository));
-        assert!(!marker.exists());
+        let fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        fs::write(&config.dictionary_path, "あ\t亜\nい\t伊\n").unwrap();
+        fixture.run(&config).unwrap();
+        let before = fs::read(&config.dictionary_path).unwrap();
+        fixture.commit(&[("user-dictionary.tsv", "100644", &invalid)]);
+        assert!(fixture.run(&config).unwrap().sent);
+        assert_eq!(fs::read(&config.dictionary_path).unwrap(), before);
+        assert_eq!(words(&fixture.remote_dictionary()), words(&before));
+        assert!(fixture.remote_dictionary().starts_with(&invalid));
     }
 }
 
+#[test]
+fn unreadable_local_content_is_restored_by_union() {
+    let fixture = Fixture::new("main");
+    let config = fixture.config("a");
+    fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
+    fixture.run(&config).unwrap();
+    let invalid = b"\xff\r\n";
+    fs::write(&config.dictionary_path, invalid).unwrap();
+    assert!(fixture.run(&config).unwrap().imported);
+    let restored = fs::read(&config.dictionary_path).unwrap();
+    assert!(restored.starts_with(invalid));
+    assert_eq!(words(&restored), words("あ\t亜\n".as_bytes()));
+    assert_eq!(fixture.remote_dictionary(), "あ\t亜\n".as_bytes());
+}
+
+#[test]
+fn empty_and_bom_only_files_can_delete_all_words() {
+    for empty in [b"".as_slice(), b"\xef\xbb\xbf"] {
+        for local in [false, true] {
+            let fixture = Fixture::new("main");
+            let config = fixture.config("a");
+            fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
+            fixture.run(&config).unwrap();
+            if local {
+                fs::write(&config.dictionary_path, empty).unwrap();
+            } else {
+                fixture.commit(&[("user-dictionary.tsv", "100644", empty)]);
+            }
+            fixture.run(&config).unwrap();
+            assert!(words(&fixture.remote_dictionary()).is_empty());
+            assert!(words(&fs::read(&config.dictionary_path).unwrap()).is_empty());
+        }
+    }
+}
+
+#[test]
+fn union_fallback_uses_only_the_last_store_callback() {
+    let fixture = Fixture::new("main");
+    let config = fixture.config("a");
+    let valid = "あ\t亜\n".as_bytes();
+    fs::write(&config.dictionary_path, valid).unwrap();
+    fixture.run(&config).unwrap();
+    assert_eq!(
+        sync_with(
+            &config,
+            &mut |update| {
+                assert!(update(LocalDictionary::Present(b"\xff")).is_some());
+                assert_eq!(update(LocalDictionary::Present(valid)), None);
+                Ok(())
+            },
+            &fixture.git,
+            &mut |_| Ok(())
+        )
+        .unwrap(),
+        SyncReport::default()
+    );
+    assert!(
+        sync_with(
+            &config,
+            &mut |update| {
+                update(LocalDictionary::Present("あ\t亜\nい\t伊\n".as_bytes()));
+                let restored = update(LocalDictionary::Present(b"\xff")).unwrap();
+                fs::write(&config.dictionary_path, restored).unwrap();
+                Ok(())
+            },
+            &fixture.git,
+            &mut |_| Ok(())
+        )
+        .unwrap()
+        .imported
+    );
+    assert_eq!(fixture.remote_dictionary(), valid);
+}
 #[test]
 fn deleting_all_words_with_leftover_blank_or_comment_lines_converges() {
     for junk in ["\n", "  \r\n", "# memo\n"] {
@@ -49,120 +125,6 @@ fn deleting_all_words_with_leftover_blank_or_comment_lines_converges() {
             words("い\t伊\n".as_bytes())
         );
     }
-}
-
-#[test]
-fn changing_instead_of_destination_starts_without_a_base() {
-    let fixture = Fixture::new("main");
-    fixture.commit(&[(
-        "user-dictionary.tsv",
-        "100644",
-        "あ\t亜\nい\t伊\n".as_bytes(),
-    )]);
-    let config = fixture.config("a");
-    fixture.run(&config).unwrap();
-    let other = Fixture::new("main");
-    other.commit(&[("user-dictionary.tsv", "100644", "う\t宇\n".as_bytes())]);
-    add_config(
-        &fixture,
-        &format!(
-            "[url \"{}\"]\ninsteadOf = {}\n",
-            other.remote.display(),
-            fixture.remote.display()
-        ),
-    );
-    fixture.run(&config).unwrap();
-    let expected = words("あ\t亜\nい\t伊\nう\t宇\n".as_bytes());
-    assert_eq!(words(&fs::read(&config.dictionary_path).unwrap()), expected);
-    assert_eq!(words(&other.remote_dictionary()), expected);
-}
-
-#[test]
-fn rewritten_invalid_addresses_have_a_distinct_error() {
-    let fixture = Fixture::new("main");
-    add_config(
-        &fixture,
-        &format!(
-            "[url \"ssh://git@github.com/git/git%2Egit\"]\ninsteadOf = {}\n",
-            fixture.remote.display()
-        ),
-    );
-    assert_eq!(
-        fixture.run(&fixture.config("a")).unwrap_err().to_string(),
-        "gitの設定（insteadOf）で書き換わった同期先を使えません。"
-    );
-}
-
-#[test]
-fn unchanged_sync_does_not_fetch_or_redefine_the_remote() {
-    let mut fixture = Fixture::new("main");
-    let config = fixture.config("a");
-    fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
-    fixture.run(&config).unwrap();
-    intercept(
-        &mut fixture,
-        "for arg do case \"$arg\" in fetch|config|-s) echo 'unexpected command' >&2; exit 1;; esac; done",
-    );
-    assert_eq!(fixture.run(&config).unwrap(), SyncReport::default());
-}
-
-#[test]
-fn remote_policy_rejections_are_not_generic_git_errors() {
-    for reason in [
-        "[remote rejected]",
-        "pre-receive hook declined",
-        "GH007",
-        "protected branch",
-    ] {
-        let mut fixture = Fixture::new("main");
-        let config = fixture.config("a");
-        fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
-        intercept(
-            &mut fixture,
-            &format!(
-                "for arg do if [ \"$arg\" = push ]; then printf '%s\\n' {} >&2; exit 1; fi; done",
-                quote(reason)
-            ),
-        );
-        assert_eq!(
-            fixture.run(&config).unwrap_err().to_string(),
-            "同期先に断られました。メールアドレスの公開設定か、ブランチの保護を確かめてください。"
-        );
-    }
-}
-
-#[test]
-fn generic_git_errors_report_only_a_fixed_subcommand() {
-    let mut fixture = Fixture::new("main");
-    fixture.commit(&[("user-dictionary.tsv", "100644", "あ\t亜\n".as_bytes())]);
-    let config = fixture.config("a");
-    intercept(
-        &mut fixture,
-        "for arg do if [ \"$arg\" = fetch ]; then echo 'secret-address secret-word' >&2; exit 1; fi; done",
-    );
-    assert_eq!(
-        fixture.run(&config).unwrap_err().to_string(),
-        "gitの処理に失敗しました（fetch）。"
-    );
-
-    let mut fixture = Fixture::new("main");
-    let config = fixture.config("a");
-    let state = open_state(&config);
-    repository::ensure_repo(&fixture.git, &state, "sha1").unwrap();
-    intercept(
-        &mut fixture,
-        "for arg do if [ \"$arg\" = --get-urlmatch ]; then echo 'secret-address secret-word' >&2; exit 128; fi; done",
-    );
-    assert_eq!(
-        repository::visibility(
-            &fixture.git,
-            &state,
-            &RemoteUrl::new("https://github.com/owner/repo").unwrap(),
-        )
-        .unwrap_err()
-        .to_string(),
-        "gitの処理に失敗しました（config）。"
-    );
 }
 
 #[test]

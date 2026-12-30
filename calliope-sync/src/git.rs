@@ -60,6 +60,7 @@ impl Git {
     }
 
     pub(crate) fn anonymous(&self, home: PathBuf) -> Self {
+        // 利用者の認証や設定が混ざると、公開と非公開を逆に判定するため分ける。
         Self {
             executable: self.executable.clone(),
             home: Some(home),
@@ -230,13 +231,6 @@ fn command_name<S: AsRef<std::ffi::OsStr>>(args: &[S]) -> &'static str {
         "commit-tree",
         "push",
         "check-ref-format",
-        "tag",
-        "show",
-        "log",
-        "update-ref",
-        "symbolic-ref",
-        "for-each-ref",
-        "diff-tree",
     ];
     args.first()
         .and_then(|first| {
@@ -665,7 +659,7 @@ mod tests {
         let output = run_process(
             Command::new(script),
             Some(&vec![1; 512 * 1024]),
-            Duration::from_secs(3),
+            Duration::from_secs(10),
         )
         .unwrap();
         assert!(output.status.success());

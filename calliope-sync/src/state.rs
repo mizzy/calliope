@@ -38,6 +38,7 @@ impl State {
         Ok(Self {
             repo: directory.join("repo.git"),
             directory,
+            // 利用者のremote.<名前>.*の設定を引き継がないよう、ハッシュを名前に含める。
             remote_name: format!("calliope-{hash}"),
             _lock: lock,
         })

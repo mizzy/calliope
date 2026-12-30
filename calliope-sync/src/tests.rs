@@ -7,8 +7,8 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 
-#[path = "regression_tests.rs"]
-mod regressions;
+#[path = "git_sync_tests.rs"]
+mod git_sync;
 
 fn retry_busy<T>(mut run: impl FnMut() -> Result<T, SyncError>) -> Result<T, SyncError> {
     // 並行テストのforkが一時的に継承したロックの解放だけを待つ。

@@ -18,9 +18,14 @@ use std::fmt;
 use std::path::PathBuf;
 
 pub struct SyncConfig {
+    /// 同期先の元のアドレス。
     pub remote: RemoteUrl,
+    /// 確認できない場合に送信を認めるアドレス。remoteに渡した文字列との完全一致で比べる。
     pub approved_remote: Option<String>,
+    /// 同期の控えを置く親ディレクトリ。
     pub cache_parent: PathBuf,
+    /// 控えの名前だけに使い、辞書の読み書きには使わない。
+    /// 同じファイルには常に同じ書き方を渡す。違うと別の控えになり、消した語が戻りうる。
     pub dictionary_path: PathBuf,
 }
 
@@ -172,6 +177,8 @@ fn sync_with(
             }
             report.imported |= imported;
             checkpoint(Phase::AfterStore)?;
+            // 合わせた内容を基準にすると、送信失敗後に手元だけの語をリモート側の削除と誤認する。
+            // 次回にその語を消さないよう、取り込んだ内容を基準にする。
             state.write_base(&remote.bytes)?;
             checkpoint(Phase::AfterBase)?;
             let Some(outgoing) = outgoing else {
@@ -220,6 +227,7 @@ fn sync_with(
                 }
                 return Err(error);
             }
+            // 届いたことを次の取り込みで確かめる。未到達で基準を進めると手元の語が消える。
             successful_push = true;
             checkpoint(Phase::AfterPush)?;
         }
@@ -237,6 +245,8 @@ fn has_words(bytes: &[u8]) -> bool {
         .is_some()
 }
 
+// 文字コードの違いなどによる読めない内容を、全削除とみなさない。
+// 空行と#の行だけは、全削除後に残るふつうの形なので除く。
 fn needs_union(bytes: &[u8]) -> bool {
     !has_words(bytes)
         && bytes
@@ -258,6 +268,7 @@ fn allow_sending(
         git::Visibility::Public => Err(SyncError::PublicRepository),
         git::Visibility::Private => Ok(()),
         git::Visibility::Connection => Err(SyncError::Connection),
+        // 既知のホストは必ず確認できるため、判断できないときは承認があっても送らない。
         git::Visibility::Unknown
             if !effective.known_host()
                 && config.approved_remote.as_deref() == Some(config.remote.as_str())
