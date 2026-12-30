@@ -6,7 +6,13 @@ import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
-    private var session = InputSession()
+    private lazy var composition = ClientComposition(onMarkedRangeMoved: { offset in
+        inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
+    }) { [weak self] state, entry in
+        guard let self else { return }
+        inputLogger.notice("event=composition_lost state=\(state, privacy: .public) entry=\(entry, privacy: .public)")
+        candidateWindow.hide(ifOwnedBy: self)
+    }
 
     override func menu() -> NSMenu! {
         let menu = NSMenu()
@@ -33,32 +39,45 @@ class CalliopeInputController: IMKInputController {
             commandOrOption: !event.modifierFlags.intersection([.command, .option]).isEmpty
         )
         let kind = keyKind(key)
-        let stateBefore = session.stateKind
-        let indexBefore = session.candidateSelection?.index ?? -1
-        let result = session.handle(key)
-        let stateAfter = session.stateKind
-        let indexAfter = session.candidateSelection?.index ?? -1
-        let count = session.candidateSelection?.candidates.count ?? 0
+        let stateBefore = composition.stateKind
+        let indexBefore = composition.candidateSelection?.index ?? -1
+        let result = composition.handle(key, client: TextInputClient(input: client))
+        let stateAfter = composition.stateKind
+        let indexAfter = composition.candidateSelection?.index ?? -1
+        let count = composition.candidateSelection?.candidates.count ?? 0
         inputLogger.debug("""
             event=key kind=\(kind, privacy: .public) state_before=\(stateBefore, privacy: .public) \
             state_after=\(stateAfter, privacy: .public) index_before=\(indexBefore, privacy: .public) \
             index_after=\(indexAfter, privacy: .public) count=\(count, privacy: .public) handled=\(result.handled, privacy: .public)
             """)
-        updateClient(result.update, client: client)
+        updateCandidateWindow(client: client)
         if let effect = result.effect { perform(effect, client: client) }
         return result.handled
     }
 
     override func commitComposition(_ sender: Any!) {
-        let update = session.commitComposition()
-        candidateWindow.hide(ifOwnedBy: self)
-        guard let client = (sender as? IMKTextInput) ?? client() else { return }
-        updateClient(update, client: client)
+        commitComposition(sender, fromDeactivation: false)
     }
 
     override func deactivateServer(_ sender: Any!) {
-        commitComposition(sender)
+        commitComposition(sender, fromDeactivation: true)
         super.deactivateServer(sender)
+    }
+
+    private func commitComposition(_ sender: Any?, fromDeactivation: Bool) {
+        candidateWindow.hide(ifOwnedBy: self)
+        let textInput = (sender as? IMKTextInput) ?? client()
+        let client = textInput.map { TextInputClient(input: $0) }
+        if !composition.markedText.isEmpty {
+            let hasMarkedText: String
+            switch client?.markedTextState ?? .unknown {
+            case .present: hasMarkedText = "true"
+            case .absent: hasMarkedText = "false"
+            case .unknown: hasMarkedText = "unknown"
+            }
+            inputLogger.notice("event=commit_requested has_marked_text=\(hasMarkedText, privacy: .public) from_deactivate=\(fromDeactivation, privacy: .public)")
+        }
+        composition.commitComposition(client: client)
     }
 
     override func inputControllerWillClose() {
@@ -71,56 +90,34 @@ class CalliopeInputController: IMKInputController {
         super.hidePalettes()
     }
 
-    private func updateClient(_ update: InputUpdate, client: IMKTextInput) {
-        let replacementRange = NSRange(location: NSNotFound, length: 0)
-        if let commit = update.commit {
-            client.insertText(commit, replacementRange: replacementRange)
-        }
-        if update.refreshMarkedText {
-            let marked = NSMutableAttributedString(
-                string: session.markedText,
-                attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
-            )
-            if let range = session.focusedSegmentRange {
-                marked.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: range)
-            }
-            client.setMarkedText(
-                marked,
-                selectionRange: NSRange(location: marked.length, length: 0),
-                replacementRange: replacementRange
-            )
-        }
-        updateCandidateWindow(client: client)
-    }
-
     private func updateCandidateWindow(client: IMKTextInput) {
-        guard session.candidateSelection != nil else {
+        guard composition.candidateSelection != nil else {
             candidateWindow.hide(ifOwnedBy: self)
             return
         }
         var rect = NSRect.zero
         // インデックスは未確定領域からの相対位置。注目文節の先頭にそろえる。
-        _ = client.attributes(forCharacterIndex: session.focusedSegmentRange?.location ?? 0, lineHeightRectangle: &rect)
+        _ = client.attributes(forCharacterIndex: composition.focusedSegmentRange?.location ?? 0, lineHeightRectangle: &rect)
         if rect == .zero {
             rect = NSRect(origin: NSEvent.mouseLocation, size: NSSize(width: 1, height: 1))
         }
         let clientWindowLevel = Int(client.windowLevel())
         // クライアントへの問い合わせ中に状態が変わった場合も、現在の選択に従う。
-        guard let selection = session.candidateSelection else {
+        guard let selection = composition.candidateSelection else {
             candidateWindow.hide(ifOwnedBy: self)
             return
         }
         candidateWindow.owner = self
         candidateWindow.onSelect = { [weak self] index, generation in
             guard let self, candidateWindow.owner === self else { return }
-            if let update = self.session.selectCandidate(at: index, generation: generation) {
-                self.updateClient(update, client: client)
+            if self.composition.selectCandidate(at: index, generation: generation, client: TextInputClient(input: client)) != nil {
+                self.updateCandidateWindow(client: client)
             }
         }
         candidateWindow.show(
             candidates: selection.candidates, selectedIndex: selection.index, transformRowCount: selection.transformRowCount,
             jisKeyboard: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardJIS,
-            generation: session.candidateGeneration, near: rect,
+            generation: composition.candidateGeneration, near: rect,
             clientWindowLevel: clientWindowLevel
         )
     }
@@ -158,9 +155,10 @@ class CalliopeInputController: IMKInputController {
                 case .failure:
                     responseCount = 0
                 }
-                let update = self.session.receiveConversion(id: id, result: response)
+                // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
+                let update = self.composition.receiveConversion(id: id, result: response, client: TextInputClient(input: client))
                 let applied = update != nil
-                let count = self.session.candidateSelection?.candidates.count ?? 0
+                let count = self.composition.candidateSelection?.candidates.count ?? 0
                 if case .failure = response {
                     inputLogger.notice("event=conversion kind=failure applied=\(applied, privacy: .public) response_count=\(responseCount, privacy: .public) count=\(count, privacy: .public)")
                 } else {
@@ -169,11 +167,37 @@ class CalliopeInputController: IMKInputController {
                         response_count=\(responseCount, privacy: .public) count=\(count, privacy: .public)
                         """)
                 }
-                if let update {
-                    // 応答時のフォーカス先ではなく、要求を出したclientへ反映する。
-                    self.updateClient(update, client: client)
+                if applied {
+                    self.updateCandidateWindow(client: client)
                 }
             }
         }
+    }
+}
+
+private struct TextInputClient: CompositionClient {
+    let input: IMKTextInput
+
+    var markedTextState: MarkedTextState {
+        MarkedTextState(range: input.markedRange(), selectedLocation: input.selectedRange().location)
+    }
+
+    func insertText(_ text: String) {
+        input.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+    }
+
+    func setMarkedText(_ text: String, focusedSegmentRange: NSRange?) {
+        let marked = NSMutableAttributedString(
+            string: text,
+            attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
+        )
+        if let range = focusedSegmentRange {
+            marked.addAttribute(.underlineStyle, value: NSUnderlineStyle.thick.rawValue, range: range)
+        }
+        input.setMarkedText(
+            marked,
+            selectionRange: NSRange(location: marked.length, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
     }
 }
