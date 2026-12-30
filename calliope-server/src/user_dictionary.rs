@@ -166,6 +166,7 @@ impl UserDictionaryFile {
         mut checkpoint: impl FnMut(WriteStage, &Path),
     ) -> Result<Value, RpcError> {
         let path = self.configured_path()?.to_owned();
+        let mut wrote_entry = false;
         for _ in 0..MAX_WRITE_ATTEMPTS {
             let snapshot = Snapshot::read(&path)?;
             checkpoint(WriteStage::AfterRead, &path);
@@ -174,6 +175,10 @@ impl UserDictionaryFile {
                 .lookup(entry.reading().as_str())
                 .any(|existing| existing == entry)
             {
+                if wrote_entry {
+                    self.cache(&snapshot.bytes, snapshot.signature);
+                    return Ok(self.entries_response());
+                }
                 return Err(RpcError {
                     code: -32003,
                     message: "もう登録されています。".to_owned(),
@@ -188,9 +193,6 @@ impl UserDictionaryFile {
             let mut file = OpenOptions::new().append(true).create(true).open(&path)?;
             let metadata = file.metadata()?;
             check_regular(&metadata)?;
-            if metadata.permissions().readonly() {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-            }
             let signature = FileSignature::from_metadata(&metadata)?;
             if snapshot
                 .signature
@@ -205,6 +207,7 @@ impl UserDictionaryFile {
                 file.write_all(&appended)?;
                 file.sync_all()
             })?;
+            wrote_entry = true;
             let mut bytes = snapshot.bytes;
             bytes.extend_from_slice(&appended);
             self.cache(&bytes, None);
@@ -259,9 +262,6 @@ impl UserDictionaryFile {
             let writable = OpenOptions::new().write(true).open(&resolved)?;
             let metadata = writable.metadata()?;
             check_regular(&metadata)?;
-            if metadata.permissions().readonly() {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied).into());
-            }
             if Some(FileSignature::from_metadata(&metadata)?) != snapshot.signature {
                 continue;
             }
@@ -889,5 +889,45 @@ mod tests {
             assert!(recent.exists());
             assert!(elsewhere.exists());
         }
+    }
+
+    #[test]
+    fn registration_retry_succeeds_when_a_completed_append_reappears_in_a_later_snapshot() {
+        let directory = Directory::new();
+        let path = directory.0.join("user.tsv");
+        fs::write(&path, "\u{feff}あい\t既存の語\r\n").unwrap();
+        let expected = "\u{feff}あい\t既存の語\r\nよみ\t登録語\n";
+        let mut dictionary = UserDictionaryFile::new(Some(path.clone()));
+        let entry = UserEntry::new("よみ", "登録語").unwrap();
+        let mut reads = 0;
+        let mut writes = 0;
+        let result = dictionary.register_with(&entry, |stage, _| match stage {
+            WriteStage::AfterRead => {
+                reads += 1;
+                if reads == 2 {
+                    fs::write(&path, expected).unwrap();
+                }
+            }
+            WriteStage::AfterWrite => {
+                writes += 1;
+                if writes == 1 {
+                    assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+                    fs::write(&path, b"").unwrap();
+                }
+            }
+            _ => {}
+        });
+        assert_eq!(reads, 3);
+        assert_eq!(writes, 1);
+        assert_eq!(
+            result.unwrap(),
+            json!({"entries":[{"reading":"あい","surface":"既存の語"},{"reading":"よみ","surface":"登録語"}],"invalid_line_count":0})
+        );
+        assert_eq!(fs::read_to_string(&path).unwrap(), expected);
+        assert_eq!(dictionary.dictionary().lookup("よみ").count(), 1);
+        assert_eq!(
+            dictionary.register("よみ", "登録語").unwrap_err().code,
+            -32003
+        );
     }
 }

@@ -2,7 +2,7 @@ import AppKit
 import CalliopeCore
 
 final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableViewDataSource,
-    NSTableViewDelegate, NSTextFieldDelegate {
+    NSTableViewDelegate {
     static let shared = UserDictionaryWindow(
         conversionServer: conversionServer, dictionaryPath: configuredUserDictionaryPath
     )
@@ -12,8 +12,6 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
     private var state = UserDictionaryWindowState()
     private let readingField = NSTextField()
     private let surfaceField = NSTextField()
-    private let surfaceEditor = NSTextView(frame: .zero)
-    private let fieldUndoHistory = UserDictionaryFieldUndoHistory()
     private let registerButton = NSButton(title: "登録", target: nil, action: nil)
     private let deleteButton = NSButton(title: "削除", target: nil, action: nil)
     private let messageLabel = NSTextField(wrappingLabelWithString: " ")
@@ -38,7 +36,7 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         super.init(window: window)
         window.delegate = self
         buildInterface()
-        configureSurfaceEditor()
+        configureFieldEditor()
         render()
     }
 
@@ -66,39 +64,28 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
 
     func windowDidBecomeKey(_ notification: Notification) { reload() }
 
-    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
-        (client as? NSTextField) === surfaceField ? surfaceEditor : nil
-    }
-
-    func controlTextDidBeginEditing(_ notification: Notification) {
-        guard let editor = (notification.object as? NSTextField)?.currentEditor() as? NSTextView else { return }
-        editor.allowsUndo = true
-        fieldUndoHistory.remember(editor.undoManager)
-    }
-
-    private func configureSurfaceEditor() {
-        surfaceEditor.isFieldEditor = true
-        surfaceEditor.isRichText = false
-        surfaceEditor.allowsUndo = true
-        surfaceEditor.isAutomaticQuoteSubstitutionEnabled = false
-        surfaceEditor.isAutomaticDashSubstitutionEnabled = false
-        surfaceEditor.isAutomaticTextReplacementEnabled = false
-        surfaceEditor.isAutomaticSpellingCorrectionEnabled = false
-        surfaceEditor.isAutomaticDataDetectionEnabled = false
-        surfaceEditor.isAutomaticLinkDetectionEnabled = false
-        surfaceEditor.smartInsertDeleteEnabled = false
-        surfaceEditor.isAutomaticTextCompletionEnabled = false
-        surfaceEditor.inlinePredictionType = .no
+    private func configureFieldEditor() {
+        guard let editor = window?.fieldEditor(true, for: nil) as? NSTextView else { return }
+        // allowsUndoを設定すると欄を離れても履歴が残るため、AppKitに任せる。
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isAutomaticDataDetectionEnabled = false
+        editor.isAutomaticLinkDetectionEnabled = false
+        editor.smartInsertDeleteEnabled = false
+        editor.inlinePredictionType = .no
     }
 
     private func buildInterface() {
         guard let content = window?.contentView else { return }
         for field in [readingField, surfaceField] {
-            field.delegate = self
+            field.isAutomaticTextCompletionEnabled = false
             field.cell?.wraps = false
             field.cell?.isScrollable = true
             // 単一行モードは貼り付けた改行も除くため使わない。
             field.cell?.usesSingleLineMode = false
+            field.heightAnchor.constraint(equalToConstant: field.intrinsicContentSize.height).isActive = true
         }
         messageLabel.maximumNumberOfLines = 3
         readingField.setAccessibilityLabel("読み")
@@ -265,11 +252,14 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
             guard let self else { return }
             self.state.complete(result, operation: operation, word: word)
             if operation == .register, case .success = result {
-                self.fieldUndoHistory.clear()
                 self.readingField.stringValue = ""
                 self.surfaceField.stringValue = ""
             }
             self.render()
+            if operation == .register, case .success = result,
+               let selected = self.state.selection, let row = self.state.entries.firstIndex(of: selected) {
+                self.table.scrollRowToVisible(row)
+            }
         }
     }
 
@@ -291,7 +281,6 @@ final class UserDictionaryWindow: NSWindowController, NSWindowDelegate, NSTableV
         table.reloadData()
         if let selected = state.selection, let index = state.entries.firstIndex(of: selected) {
             table.selectRowIndexes(IndexSet(integer: index), byExtendingSelection: false)
-            table.scrollRowToVisible(index)
         } else {
             table.deselectAll(nil)
         }

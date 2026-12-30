@@ -92,7 +92,8 @@ public struct UserDictionaryWindowState: Sendable {
                 selection = nil
             }
         case .failure(let error):
-            if operation == .list, messageOperation == .register || messageOperation == .delete { return }
+            if operation == .list, message?.isError == true,
+               messageOperation == .register || messageOperation == .delete { return }
             if operation == .register { focus = .reading }
             switch error {
             case .remote(let code, let text):

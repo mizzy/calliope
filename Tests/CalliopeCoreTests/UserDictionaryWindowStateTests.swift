@@ -287,8 +287,8 @@ struct UserDictionaryWindowStateTests {
     }
 
     @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
-    func failedListKeepsMutationResultAndItsAnnouncement(operation: UserDictionaryWindowState.Operation) {
-        for result in [Result<UserDictionaryReply, ServerError>.success(reply([word])), .failure(.timeout),
+    func failedListKeepsMutationFailureAndItsAnnouncement(operation: UserDictionaryWindowState.Operation) {
+        for result in [Result<UserDictionaryReply, ServerError>.failure(.timeout),
                        .failure(.remote(code: -32004, message: "保存できませんでした。（権限がありません）"))] {
             var state = UserDictionaryWindowState()
             state.selection = other
@@ -375,6 +375,30 @@ struct UserDictionaryWindowStateTests {
         state.clearMessage()
         let cleared = state.takeAnnouncement()
         #expect(cleared == nil)
+    }
+
+
+    @Test(arguments: [UserDictionaryWindowState.Operation.register, .delete])
+    func failedListReplacesMutationSuccessAndAnnouncesTheFailure(operation: UserDictionaryWindowState.Operation) {
+        for error in [ServerError.timeout, .remote(code: -32004, message: "ユーザー辞書を読み込めませんでした。（権限がありません）")] {
+            var state = UserDictionaryWindowState()
+            state.selection = other
+            #expect(state.begin(operation) == true)
+            state.complete(.success(reply([word])), operation: operation, word: operation == .register ? word : other)
+            #expect(state.message?.isError == false)
+            _ = state.takeAnnouncement()
+            #expect(state.begin(.list) == true)
+            state.complete(.failure(error), operation: .list)
+            let expected = error == .timeout
+                ? "ユーザー辞書を読み込めませんでした。もう一度、窓を開いてください。"
+                : "ユーザー辞書を読み込めませんでした。（権限がありません）"
+            #expect(state.message == .init(text: expected, isError: true))
+            let announcement = state.takeAnnouncement()
+            #expect(announcement == expected)
+            #expect(state.begin(.list) == true)
+            state.complete(.success(reply([word])), operation: .list)
+            #expect(state.message == nil)
+        }
     }
 
 }
