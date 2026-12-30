@@ -74,6 +74,31 @@ impl Default for Timing {
     }
 }
 
+struct Schedule {
+    periodic: Instant,
+    changed: Option<Instant>,
+    debounce: Duration,
+}
+
+impl Schedule {
+    fn new(now: Instant, timing: Timing) -> Self {
+        Self {
+            periodic: now + timing.interval,
+            changed: None,
+            debounce: timing.debounce,
+        }
+    }
+
+    fn changed(&mut self, at: Instant) {
+        self.changed = Some(at + self.debounce);
+    }
+
+    fn deadline(&self) -> Instant {
+        self.changed
+            .map_or(self.periodic, |changed| changed.min(self.periodic))
+    }
+}
+
 #[derive(Default)]
 struct Status {
     running: bool,
@@ -94,24 +119,14 @@ impl SyncWorker {
             Timing::default(),
             move || {
                 let config = config.as_ref().map_err(Clone::clone)?;
-                Self::synchronize(&file, || {
-                    calliope_sync::sync(config, |update| {
-                        UserDictionaryFile::sync_store(&file, update, Stability::default())
-                    })
+                calliope_sync::sync(config, |update, commit| {
+                    UserDictionaryFile::sync_store(&file, update, commit, Stability::default())
                 })
+                .map(|_| ())
             },
             |message| eprintln!("{message}"),
         )
         .0
-    }
-
-    fn synchronize(
-        file: &Mutex<UserDictionaryFile>,
-        run: impl FnOnce() -> Result<calliope_sync::SyncReport, SyncError>,
-    ) -> Result<(), SyncError> {
-        let result = run();
-        file.lock().unwrap().discard_missing_base();
-        result.map(|_| ())
     }
 
     fn spawn(
@@ -144,14 +159,14 @@ impl SyncWorker {
                     status.last = Some((at, error));
                     status.running = false;
                 }
-                let periodic = Instant::now() + timing.interval;
-                let mut changed = None;
+                let mut schedule = Schedule::new(Instant::now(), timing);
                 loop {
-                    let deadline =
-                        changed.map_or(periodic, |changed: Instant| changed.min(periodic));
-                    match receiver.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                    {
-                        Ok(at) => changed = Some(at + timing.debounce),
+                    match receiver.recv_timeout(
+                        schedule
+                            .deadline()
+                            .saturating_duration_since(Instant::now()),
+                    ) {
+                        Ok(at) => schedule.changed(at),
                         Err(mpsc::RecvTimeoutError::Timeout) => break,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
                     }

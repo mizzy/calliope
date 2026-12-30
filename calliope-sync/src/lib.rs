@@ -15,6 +15,7 @@ mod tests;
 pub use remote::RemoteUrl;
 pub use state::discard_bases;
 
+use std::cell::Cell;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -128,11 +129,14 @@ pub enum LocalDictionary<'a> {
 /// ロック中の内容から、書き換える内容を返す。
 pub type DictionaryUpdate<'a> = dyn FnMut(LocalDictionary<'_>) -> Option<Vec<u8>> + 'a;
 
-/// storeは辞書をロックして更新関数を呼び、Someだけを書き込む。
+/// 辞書の確定後、ロックを放す前に基準を保存する。
+pub type DictionaryCommit<'a> = dyn FnMut() -> Result<(), String> + 'a;
+
+/// storeはロック中に更新関数のSomeだけを書き込み、確定後にcommitを1回呼ぶ。
 /// storeのエラー文はそのまま返すため、語やアドレスを含めない責任は呼び出し側にある。
 pub fn sync(
     config: &SyncConfig,
-    mut store: impl FnMut(&mut DictionaryUpdate<'_>) -> Result<(), String>,
+    mut store: impl FnMut(&mut DictionaryUpdate<'_>, &mut DictionaryCommit<'_>) -> Result<(), String>,
 ) -> Result<SyncReport, SyncError> {
     sync_with(config, &mut store, &git::Git::user()?, &mut |_| Ok(()))
 }
@@ -141,7 +145,7 @@ pub fn sync(
 #[doc(hidden)]
 pub fn sync_with_test_git(
     config: &SyncConfig,
-    mut store: impl FnMut(&mut DictionaryUpdate<'_>) -> Result<(), String>,
+    mut store: impl FnMut(&mut DictionaryUpdate<'_>, &mut DictionaryCommit<'_>) -> Result<(), String>,
     executable: PathBuf,
     home: PathBuf,
 ) -> Result<SyncReport, SyncError> {
@@ -152,7 +156,7 @@ pub fn sync_with_test_git(
 
 fn sync_with(
     config: &SyncConfig,
-    store: &mut impl FnMut(&mut DictionaryUpdate<'_>) -> Result<(), String>,
+    store: &mut impl FnMut(&mut DictionaryUpdate<'_>, &mut DictionaryCommit<'_>) -> Result<(), String>,
     git: &git::Git,
     checkpoint: &mut impl FnMut(Phase) -> Result<(), SyncError>,
 ) -> Result<SyncReport, SyncError> {
@@ -170,50 +174,72 @@ fn sync_with(
             let remote_needs_union = needs_union(&remote.bytes);
             let mut outgoing = None;
             let mut imported = false;
-            let mut called = false;
-            store(&mut |local| {
-                called = true;
-                let (local, missing) = match local {
-                    LocalDictionary::Missing => (b"".as_slice(), true),
-                    LocalDictionary::Present(bytes) => (bytes, false),
-                    LocalDictionary::Recreated(bytes) => (bytes, true),
-                };
-                let base = if remote.file_present
-                    && !missing
-                    && !remote_needs_union
-                    && !needs_union(local)
-                {
-                    base.as_deref()
-                } else {
-                    None
-                };
-                let result = calliope_dict::user_dict_merge::merge(base, local, &remote.bytes);
-                imported = result.local.is_some();
-                outgoing = result.remote;
-                result.local
-            })
-            .map_err(SyncError::Dictionary)?;
-            if !called {
+            let called = Cell::new(false);
+            let mut committed = None;
+            let stored = store(
+                &mut |local| {
+                    called.set(true);
+                    let (local, missing) = match local {
+                        LocalDictionary::Missing => (b"".as_slice(), true),
+                        LocalDictionary::Present(bytes) => (bytes, false),
+                        LocalDictionary::Recreated(bytes) => (bytes, true),
+                    };
+                    let base = if remote.file_present
+                        && !missing
+                        && !remote_needs_union
+                        && !needs_union(local)
+                    {
+                        base.as_deref()
+                    } else {
+                        None
+                    };
+                    let result = calliope_dict::user_dict_merge::merge(base, local, &remote.bytes);
+                    imported = result.local.is_some();
+                    outgoing = result.remote;
+                    result.local
+                },
+                &mut || {
+                    let result = if !called.get() {
+                        Err(SyncError::Dictionary(
+                            "辞書の内容を受け取れませんでした。".to_owned(),
+                        ))
+                    } else if committed.is_some() {
+                        Err(SyncError::Dictionary(
+                            "辞書の確定が繰り返されました。".to_owned(),
+                        ))
+                    } else {
+                        (|| {
+                            checkpoint(Phase::AfterStore)?;
+                            // 手元だけの語を、送信失敗後に同期先の削除と誤認しないよう、取り込んだ内容を基準にする。
+                            state.write_base(&remote.bytes)
+                        })()
+                    };
+                    committed = Some(result.clone());
+                    result.map_err(|error| error.to_string())
+                },
+            );
+            if let Some(Err(error)) = &committed {
+                return Err(error.clone());
+            }
+            stored.map_err(SyncError::Dictionary)?;
+            if !called.get() {
                 return Err(SyncError::Dictionary(
                     "辞書の内容を受け取れませんでした。".to_owned(),
                 ));
             }
+            if committed.is_none() {
+                return Err(SyncError::Dictionary(
+                    "辞書の確定を受け取れませんでした。".to_owned(),
+                ));
+            }
             report.imported |= imported;
-            checkpoint(Phase::AfterStore)?;
-            // 合わせた内容を基準にすると、送信失敗後に手元だけの語をリモート側の削除と誤認する。
-            // 次回にその語を消さないよう、取り込んだ内容を基準にする。
-            state.write_base(&remote.bytes)?;
             checkpoint(Phase::AfterBase)?;
             let Some(outgoing) = outgoing else {
                 report.sent = successful_push;
                 return Ok(report);
             };
             if pushes == 3 {
-                return Err(if successful_push {
-                    SyncError::Git("push")
-                } else {
-                    SyncError::ConcurrentUpdates
-                });
+                return Err(SyncError::ConcurrentUpdates);
             }
             if outgoing.len() > repository::MAX_DICTIONARY_BYTES {
                 return Err(SyncError::DictionaryTooLarge);

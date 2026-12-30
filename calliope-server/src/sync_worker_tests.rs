@@ -3,7 +3,7 @@ use serde_json::json;
 use std::sync::mpsc;
 
 fn wait_for(mut ready: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !ready() {
         assert!(Instant::now() < deadline, "状態が変わりません");
         std::thread::sleep(Duration::from_millis(5));
@@ -109,20 +109,15 @@ fn consecutive_changes_are_debounced_and_periodic_sync_needs_no_changes() {
         Some(fixture.root.join("user.tsv")),
         None,
     ));
-    let (sent, attempts) = mpsc::channel();
-    let (worker, thread) = SyncWorker::spawn(
-        Timing {
-            debounce: Duration::from_millis(150),
-            interval: Duration::from_millis(700),
-        },
-        move || {
-            sent.send(Instant::now()).unwrap();
-            Ok(())
-        },
-        |_| {},
-    );
-    attempts.recv_timeout(Duration::from_secs(1)).unwrap();
-    for surface in ["亜", "伊", "宇"] {
+    let (changes, notices) = mpsc::channel();
+    let worker = SyncWorker {
+        changes,
+        status: Arc::new(Mutex::new(Status::default())),
+    };
+    let start = Instant::now();
+    let timing = Timing::default();
+    let mut schedule = Schedule::new(start, timing);
+    for (index, surface) in ["亜", "伊", "宇"].into_iter().enumerate() {
         let request = json!({"jsonrpc":"2.0","id":1,"method":"register_user_word","params":{"reading":"あ","surface":surface}});
         let response: Value = serde_json::from_str(
             &crate::handle_line(request.to_string().as_bytes(), None, &file, Some(&worker))
@@ -130,13 +125,40 @@ fn consecutive_changes_are_debounced_and_periodic_sync_needs_no_changes() {
         )
         .unwrap();
         assert!(response.get("error").is_none());
-        assert!(attempts.recv_timeout(Duration::from_millis(70)).is_err());
+        notices.try_recv().unwrap();
+        assert!(notices.try_recv().is_err());
+        let at = start + Duration::from_secs(index as u64 * 4);
+        schedule.changed(at);
+        assert_eq!(schedule.deadline(), at + timing.debounce);
     }
-    attempts.recv_timeout(Duration::from_millis(300)).unwrap();
-    assert!(attempts.recv_timeout(Duration::from_millis(300)).is_err());
-    attempts.recv_timeout(Duration::from_millis(600)).unwrap();
-    assert!(attempts.try_recv().is_err());
+    assert_eq!(schedule.deadline(), start + Duration::from_secs(13));
+    schedule.changed(start + timing.interval - Duration::from_secs(1));
+    assert_eq!(schedule.deadline(), start + timing.interval);
+    assert_eq!(
+        Schedule::new(start, timing).deadline(),
+        start + timing.interval
+    );
     drop(worker);
+
+    let (sent, attempts) = mpsc::channel();
+    let (release, proceed) = mpsc::channel();
+    let (worker, thread) = SyncWorker::spawn(
+        Timing {
+            interval: Duration::ZERO,
+            ..timing
+        },
+        move || {
+            sent.send(()).unwrap();
+            proceed.recv().unwrap();
+            Ok(())
+        },
+        |_| {},
+    );
+    attempts.recv_timeout(Duration::from_secs(60)).unwrap();
+    release.send(()).unwrap();
+    attempts.recv_timeout(Duration::from_secs(60)).unwrap();
+    drop(worker);
+    release.send(()).unwrap();
     thread.join().unwrap();
 }
 
@@ -174,23 +196,31 @@ fn sync_stdio_child() {
             },
             move || {
                 let config = config.as_ref().map_err(Clone::clone)?;
-                SyncWorker::synchronize(&shared, || {
-                    calliope_sync::sync_with_test_git(
-                        config,
-                        |update| {
-                            UserDictionaryFile::sync_store(
-                                &shared,
-                                update,
-                                Stability {
-                                    quiet: Duration::from_millis(200),
-                                    maximum_wait: Duration::from_secs(2),
-                                },
-                            )
-                        },
-                        root.join("git"),
-                        root.join("home"),
-                    )
-                })
+                calliope_sync::sync_with_test_git(
+                    config,
+                    |update, commit| {
+                        UserDictionaryFile::sync_store(
+                            &shared,
+                            update,
+                            commit,
+                            Stability {
+                                quiet: Duration::from_millis(200),
+                                maximum_wait: Duration::from_secs(2),
+                            },
+                        )?;
+                        let pause = root.join(format!("pause-after-store-{mac}"));
+                        if pause.exists() {
+                            fs::write(root.join(format!("stored-{mac}")), "").unwrap();
+                            while pause.exists() {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                        }
+                        Ok(())
+                    },
+                    root.join("git"),
+                    root.join("home"),
+                )
+                .map(|_| ())
             },
             |message| eprintln!("{message}"),
         )
@@ -254,7 +284,7 @@ impl Fixture {
             String::from_utf8_lossy(&output.stderr)
         );
         let quoted = root.to_str().unwrap().replace('\'', "'\\''");
-        fs::write(root.join("git"), format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = ls-remote ]; then\nif [ -f '{quoted}/fail' ]; then echo 'fatal: Could not resolve host: secret-address 非公開の登録語' >&2; exit 128; fi\nif [ -f '{quoted}/slow' ]; then : > '{quoted}/entered'; while [ -f '{quoted}/slow' ]; do /bin/sleep 0.02; done; fi\nfi\ndone\nexec '{git}' \"$@\"\n")).unwrap();
+        fs::write(root.join("git"), format!("#!/bin/sh\nfor arg do\nif [ \"$arg\" = push ] && [ -f '{quoted}/slow-push' ]; then : > '{quoted}/push-entered'; while [ -f '{quoted}/slow-push' ]; do /bin/sleep 0.02; done; exit 128; fi\nif [ \"$arg\" = ls-remote ]; then\nif [ -f '{quoted}/fail' ]; then echo 'fatal: Could not resolve host: secret-address 非公開の登録語' >&2; exit 128; fi\nif [ -f '{quoted}/slow' ]; then : > '{quoted}/entered'; while [ -f '{quoted}/slow' ]; do /bin/sleep 0.02; done; fi\nfi\ndone\nexec '{git}' \"$@\"\n")).unwrap();
         fs::set_permissions(root.join("git"), fs::Permissions::from_mode(0o700)).unwrap();
         for index in 0..10 {
             fs::write(root.join(format!("dictionary{index:02}.txt")), "").unwrap();
@@ -511,92 +541,95 @@ fn restarting_after_recreation_while_sync_is_disabled_preserves_three_words() {
 }
 
 #[test]
-fn disappearance_between_store_and_base_is_discarded_after_success_or_failure() {
+fn exit_during_push_after_import_and_recreation_keeps_remote_words() {
+    let fixture = Fixture::new();
+    let mut seed = fixture.server("seed", None);
+    seed.register("あ", "亜");
+    seed.register("い", "伊");
+    let mut witness = fixture.server("witness", None);
+    wait_for(|| witness.list()["entries"].as_array().unwrap().len() == 2);
+    wait_for(|| seed.list()["sync"]["last"].is_object() && seed.list()["sync"]["running"] == false);
+    assert!(seed.finish().is_empty());
+    assert!(witness.finish().is_empty());
+    fs::write(fixture.root.join("a.tsv"), "う\t宇\n").unwrap();
+    let pause = fixture.root.join("pause-after-store-a");
+    fs::write(&pause, "").unwrap();
+    fs::write(fixture.root.join("slow-push"), "").unwrap();
+    let mut a = fixture.server("a", None);
+    wait_for(|| fixture.root.join("stored-a").exists());
+    assert_eq!(a.list()["entries"].as_array().unwrap().len(), 3);
+    fs::remove_file(fixture.root.join("a.tsv")).unwrap();
+    a.register("え", "絵");
+    fs::remove_file(pause).unwrap();
+    wait_for(|| fixture.root.join("push-entered").exists());
+    assert!(a.finish().is_empty());
+    fs::remove_file(fixture.root.join("slow-push")).unwrap();
+    let mut a = fixture.server("a", None);
+    wait_for(|| a.list()["sync"]["last"].is_object() && a.list()["sync"]["running"] == false);
+    assert_eq!(a.list()["entries"].as_array().unwrap().len(), 3);
+    let mut b = fixture.server("b", None);
+    wait_for(|| b.list()["entries"].as_array().unwrap().len() == 3);
+    for server in [&mut a, &mut b] {
+        for (reading, surface) in [("あ", "亜"), ("い", "伊"), ("え", "絵")] {
+            assert_eq!(server.convert(reading)["candidates"][0], surface);
+        }
+    }
+    assert!(a.finish().is_empty());
+    assert!(b.finish().is_empty());
+}
+
+#[test]
+fn committing_base_holds_dictionary_lock_and_follows_dictionary_confirmation() {
     for fail in [false, true] {
         let fixture = Fixture::new();
         let path = fixture.root.join("a.tsv");
-        fs::write(&path, "あ\t亜\nい\t伊\n").unwrap();
         let parent = fixture.root.join("state-a");
         let file = Mutex::new(UserDictionaryFile::new(
             Some(path.clone()),
             Some(parent.clone()),
         ));
-        let remote = fixture
-            .root
-            .join("sensitive-remote.git")
-            .to_str()
-            .unwrap()
-            .to_owned();
-        let mut config = SyncConfig {
-            remote: RemoteUrl::new(remote.clone()).unwrap(),
-            approved_remote: Some(remote),
-            cache_parent: parent.clone(),
-            dictionary_path: path.clone(),
+        fs::write(&path, "あ\t亜\n").unwrap();
+        fs::create_dir_all(parent.join("remote")).unwrap();
+        let base = parent.join("remote/base.tsv");
+        let mut commits = 0;
+        let stability = Stability {
+            quiet: Duration::ZERO,
+            maximum_wait: Duration::from_secs(1),
         };
-        let store = |update: &mut calliope_sync::DictionaryUpdate<'_>| {
-            UserDictionaryFile::sync_store(
-                &file,
-                update,
-                Stability {
-                    quiet: Duration::ZERO,
-                    maximum_wait: Duration::from_secs(1),
-                },
-            )
-        };
-        SyncWorker::synchronize(&file, || {
-            calliope_sync::sync_with_test_git(
-                &config,
-                store,
-                fixture.root.join("git"),
-                fixture.root.join("home"),
-            )
-        })
-        .unwrap();
-        let base = fs::read_dir(&parent)
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap()
-            .path()
-            .join("base.tsv");
-        assert!(base.exists());
-        if fail {
-            file.lock().unwrap().register("え", "絵").unwrap();
-            config.approved_remote = None;
-        }
-        let (stored, after_store) = mpsc::channel();
-        let (changed, after_change) = mpsc::channel();
-        let result = std::thread::scope(|scope| {
-            let synced_file = &file;
-            let config = &config;
-            let fixture = &fixture;
-            let base = &base;
-            let syncing = scope.spawn(move || {
-                SyncWorker::synchronize(synced_file, || {
-                    let result = calliope_sync::sync_with_test_git(
-                        config,
-                        |update| {
-                            store(update)?;
-                            stored.send(()).unwrap();
-                            after_change.recv().unwrap();
-                            Ok(())
-                        },
-                        fixture.root.join("git"),
-                        fixture.root.join("home"),
-                    );
-                    assert!(base.exists());
-                    result
-                })
-            });
-            after_store.recv_timeout(Duration::from_secs(3)).unwrap();
-            fs::remove_file(&path).unwrap();
-            file.lock().unwrap().register("う", "宇").unwrap();
-            assert!(!base.exists());
-            changed.send(()).unwrap();
-            syncing.join().unwrap()
-        });
+        let result = UserDictionaryFile::sync_store(
+            &file,
+            &mut |local| {
+                assert!(matches!(
+                    local,
+                    calliope_sync::LocalDictionary::Recreated(_)
+                ));
+                Some("あ\t亜\nい\t伊\n".as_bytes().to_vec())
+            },
+            &mut || {
+                commits += 1;
+                assert!(file.try_lock().is_err());
+                assert_eq!(fs::read(&path).unwrap(), "あ\t亜\nい\t伊\n".as_bytes());
+                fs::write(&base, "あ\t亜\n").unwrap();
+                if fail {
+                    Err("基準を書けません。".to_owned())
+                } else {
+                    Ok(())
+                }
+            },
+            stability,
+        );
+        assert_eq!(commits, 1);
         assert_eq!(result.is_err(), fail);
-        assert!(!base.exists());
+        UserDictionaryFile::sync_store(
+            &file,
+            &mut |local| {
+                assert!(matches!(local, calliope_sync::LocalDictionary::Present(_)));
+                None
+            },
+            &mut || Ok(()),
+            stability,
+        )
+        .unwrap();
     }
 }
 

@@ -1,7 +1,7 @@
 use calliope_dict::user_dict::{
     UserDictionary, UserEntry, ValidationError, append_entry, remove_entry,
 };
-use calliope_sync::{DictionaryUpdate, LocalDictionary};
+use calliope_sync::{DictionaryCommit, DictionaryUpdate, LocalDictionary};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::fs::{self, File, Metadata, OpenOptions, Permissions};
@@ -167,15 +167,9 @@ impl UserDictionaryFile {
     fn mark_missing(&mut self) {
         if !self.missing_seen {
             self.missing_seen = true;
-            self.discard_missing_base();
-        }
-    }
-
-    pub(super) fn discard_missing_base(&self) {
-        if self.missing_seen
-            && let Some(parent) = &self.sync_state
-        {
-            calliope_sync::discard_bases(parent);
+            if let Some(parent) = &self.sync_state {
+                calliope_sync::discard_bases(parent);
+            }
         }
     }
 
@@ -330,6 +324,7 @@ impl UserDictionaryFile {
     pub(super) fn sync_store(
         shared: &Mutex<Self>,
         update: &mut DictionaryUpdate<'_>,
+        commit: &mut DictionaryCommit<'_>,
         stability: Stability,
     ) -> Result<(), String> {
         let deadline = Instant::now() + stability.maximum_wait;
@@ -347,7 +342,7 @@ impl UserDictionaryFile {
                     .map_err(|error| error.message)?;
                 if result.is_some() {
                     file.missing_seen = false;
-                    return Ok(());
+                    return commit();
                 }
             }
             let remaining = deadline.saturating_duration_since(Instant::now());
@@ -665,6 +660,14 @@ impl Drop for TemporaryFile {
 
 #[cfg(test)]
 mod tests {
+    fn sync_store(
+        shared: &Mutex<UserDictionaryFile>,
+        update: &mut DictionaryUpdate<'_>,
+        stability: Stability,
+    ) -> Result<(), String> {
+        UserDictionaryFile::sync_store(shared, update, &mut || Ok(()), stability)
+    }
+
     use super::*;
     use calliope_dict::user_dict::UserEntry;
     use std::io::Write;
@@ -707,7 +710,7 @@ mod tests {
             .unwrap();
         let path = directory.0.join("new/user.tsv");
         let file = std::sync::Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
-        UserDictionaryFile::sync_store(
+        sync_store(
             &file,
             &mut |local| {
                 assert!(matches!(local, calliope_sync::LocalDictionary::Missing));
@@ -738,7 +741,7 @@ mod tests {
             (0o444, "保存できませんでした。（権限がありません）"),
         ] {
             fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
-            let sync = UserDictionaryFile::sync_store(&file, &mut |_| Some(vec![]), immediate());
+            let sync = sync_store(&file, &mut |_| Some(vec![]), immediate());
             let registered = file.lock().unwrap().register("い", "伊");
             let deleted = file.lock().unwrap().delete("あ", "亜");
             fs::set_permissions(&path, Permissions::from_mode(0o644)).unwrap();
@@ -759,7 +762,7 @@ mod tests {
         let file = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
         fs::write(&path, "あ\t亜\n").unwrap();
         let signature = FileSignature::at_path(&path).unwrap();
-        UserDictionaryFile::sync_store(
+        sync_store(
             &file,
             &mut |local| {
                 assert!(matches!(local, LocalDictionary::Recreated(_)));
@@ -769,7 +772,7 @@ mod tests {
         )
         .unwrap();
         assert!(FileSignature::at_path(&path).unwrap() == signature);
-        UserDictionaryFile::sync_store(
+        sync_store(
             &file,
             &mut |local| {
                 assert!(matches!(local, LocalDictionary::Present(_)));
@@ -785,7 +788,7 @@ mod tests {
         let directory = Directory::new();
         let path = directory.0.join("new/user.tsv");
         let file = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
-        UserDictionaryFile::sync_store(
+        sync_store(
             &file,
             &mut |local| {
                 assert!(matches!(local, LocalDictionary::Missing));
@@ -797,7 +800,7 @@ mod tests {
         assert!(!path.parent().unwrap().exists());
         fs::create_dir(path.parent().unwrap()).unwrap();
         fs::write(&path, "あ\t亜\n").unwrap();
-        UserDictionaryFile::sync_store(
+        sync_store(
             &file,
             &mut |local| {
                 assert!(matches!(local, LocalDictionary::Present(_)));
@@ -837,7 +840,7 @@ mod tests {
                 "sync" => {
                     let shared = Mutex::new(file);
                     assert!(
-                        UserDictionaryFile::sync_store(
+                        sync_store(
                             &shared,
                             &mut |local| {
                                 assert!(matches!(local, LocalDictionary::Missing));
@@ -861,7 +864,7 @@ mod tests {
             file.list().unwrap();
             assert!(base.exists());
             let shared = Mutex::new(file);
-            UserDictionaryFile::sync_store(&shared, &mut |_| None, immediate()).unwrap();
+            sync_store(&shared, &mut |_| None, immediate()).unwrap();
             shared.lock().unwrap().dictionary();
             assert!(!base.exists());
         }
@@ -898,7 +901,7 @@ mod tests {
             }
             symlink(&target, &link).unwrap();
             let file = std::sync::Mutex::new(UserDictionaryFile::new(Some(link.clone()), None));
-            UserDictionaryFile::sync_store(
+            sync_store(
                 &file,
                 &mut |_| Some("い\t伊\n".as_bytes().to_vec()),
                 immediate(),
@@ -937,7 +940,7 @@ mod tests {
                 "sync" => {
                     let shared = std::sync::Mutex::new(file);
                     assert!(
-                        UserDictionaryFile::sync_store(
+                        sync_store(
                             &shared,
                             &mut |local| {
                                 assert!(matches!(local, LocalDictionary::Missing));
@@ -957,7 +960,7 @@ mod tests {
             let shared = std::sync::Mutex::new(file);
             // 保存に失敗しても消失の記録は残す。
             assert!(
-                UserDictionaryFile::sync_store(
+                sync_store(
                     &shared,
                     &mut |local| {
                         assert!(matches!(
@@ -974,11 +977,11 @@ mod tests {
             );
             fs::remove_dir(&path).unwrap();
             fs::write(&path, "い\t伊\n").unwrap();
-            UserDictionaryFile::sync_store(&shared, &mut |local| {
+            sync_store(&shared, &mut |local| {
                 assert!(matches!(local, calliope_sync::LocalDictionary::Recreated(bytes) if bytes == "い\t伊\n".as_bytes()));
                 Some("あ\t亜\nい\t伊\n".as_bytes().to_vec())
             }, immediate()).unwrap();
-            UserDictionaryFile::sync_store(
+            sync_store(
                 &shared,
                 &mut |local| {
                     assert!(matches!(local, calliope_sync::LocalDictionary::Present(_)));
@@ -1003,7 +1006,7 @@ mod tests {
         let worker_file = shared.clone();
         let (sent, received) = mpsc::channel();
         let worker = std::thread::spawn(move || {
-            UserDictionaryFile::sync_store(
+            sync_store(
                 &worker_file,
                 &mut |local| {
                     match local {
@@ -1041,7 +1044,7 @@ mod tests {
             Some(path.clone()),
             None,
         )));
-        let result = UserDictionaryFile::sync_store(
+        let result = sync_store(
             &shared,
             &mut |_| panic!("落ち着く前に読まない"),
             Stability {
@@ -1059,7 +1062,7 @@ mod tests {
             .unwrap()
             .set_modified(SystemTime::now() + Duration::from_secs(60))
             .unwrap();
-        UserDictionaryFile::sync_store(
+        sync_store(
             &shared,
             &mut |_| None,
             Stability {
@@ -1361,7 +1364,7 @@ mod tests {
                 );
             }
             let shared = Mutex::new(dictionary);
-            UserDictionaryFile::sync_store(
+            sync_store(
                 &shared,
                 &mut |local| {
                     let LocalDictionary::Recreated(bytes) = local else {

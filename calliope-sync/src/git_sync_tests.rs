@@ -40,7 +40,7 @@ fn successful_push_is_verified_before_advancing_base() {
             quote(attempts.to_str().unwrap())
         ),
     );
-    assert_eq!(fixture.run(&config), Err(SyncError::Git("push")));
+    assert_eq!(fixture.run(&config), Err(SyncError::ConcurrentUpdates));
     assert_eq!(fs::read(attempts).unwrap(), b"xxx");
     assert_eq!(
         fs::read(&config.dictionary_path).unwrap(),
@@ -73,9 +73,9 @@ fn a_successful_third_push_is_also_verified() {
     let mut reads = 0;
     let report = sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             reads += 1;
-            store(&config.dictionary_path, update)
+            store(&config.dictionary_path, update, commit)
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -87,6 +87,38 @@ fn a_successful_third_push_is_also_verified() {
         open_state(&config).base().unwrap().unwrap(),
         fixture.remote_dictionary()
     );
+}
+
+#[test]
+fn concurrent_updates_after_three_successful_pushes_keep_the_cache() {
+    let fixture = Fixture::new("main");
+    let config = fixture.config("a");
+    fs::write(&config.dictionary_path, "あ\t亜\n").unwrap();
+    fixture.run(&config).unwrap();
+    let marker = open_state(&config).repo.join("keep");
+    fs::write(&marker, "keep").unwrap();
+    fs::write(&config.dictionary_path, "あ\t亜\nい\t伊\n").unwrap();
+    let mut pushes = 0;
+    let result = sync_with(
+        &config,
+        &mut |update, commit| store(&config.dictionary_path, update, commit),
+        &fixture.git,
+        &mut |phase| {
+            if phase == Phase::AfterPush {
+                pushes += 1;
+                let mut local = fs::read(&config.dictionary_path).unwrap();
+                local.extend_from_slice(format!("え\t絵{pushes}\n").as_bytes());
+                fs::write(&config.dictionary_path, local).unwrap();
+                let mut remote = fixture.remote_dictionary();
+                remote.extend_from_slice(format!("う\t宇{pushes}\n").as_bytes());
+                fixture.commit(&[("user-dictionary.tsv", "100644", &remote)]);
+            }
+            Ok(())
+        },
+    );
+    assert_eq!(result, Err(SyncError::ConcurrentUpdates));
+    assert_eq!(pushes, 3);
+    assert_eq!(fs::read(marker).unwrap(), b"keep");
 }
 
 #[test]
@@ -166,10 +198,10 @@ fn missing_head_with_only_other_branches_stops_before_store() {
     let mut called = false;
     let result = sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             called = true;
             update(LocalDictionary::Missing);
-            Ok(())
+            commit()
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -307,10 +339,10 @@ fn rewrite_to_a_different_push_repository_stops_before_store() {
     let mut called = false;
     let result = sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             called = true;
             update(LocalDictionary::Missing);
-            Ok(())
+            commit()
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -511,13 +543,13 @@ fn concurrent_sync_for_the_same_cache_returns_busy_without_waiting() {
             let mut initial = true;
             sync_with(
                 config,
-                &mut |update| {
+                &mut |update, commit| {
                     if initial {
                         initial = false;
                         entered_tx.send(()).unwrap();
                         release_rx.recv().unwrap();
                     }
-                    store(&config.dictionary_path, update)
+                    store(&config.dictionary_path, update, commit)
                 },
                 git,
                 &mut |_| Ok(()),
@@ -529,7 +561,7 @@ fn concurrent_sync_for_the_same_cache_returns_busy_without_waiting() {
         let second = scope.spawn(move || {
             let result = sync_with(
                 config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 git,
                 &mut |_| Ok(()),
             );
@@ -599,7 +631,7 @@ fn three_macs_exchange_five_rounds_without_git_errors() {
                     scope.spawn(move || {
                         sync_with(
                             config,
-                            &mut |update| store(&config.dictionary_path, update),
+                            &mut |update, commit| store(&config.dictionary_path, update, commit),
                             git,
                             &mut |_| Ok(()),
                         )

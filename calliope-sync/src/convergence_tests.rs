@@ -68,10 +68,10 @@ fn union_fallback_uses_only_the_last_store_callback() {
     assert_eq!(
         sync_with(
             &config,
-            &mut |update| {
+            &mut |update, commit| {
                 assert!(update(LocalDictionary::Present(b"\xff")).is_some());
                 assert_eq!(update(LocalDictionary::Present(valid)), None);
-                Ok(())
+                commit()
             },
             &fixture.git,
             &mut |_| Ok(())
@@ -82,11 +82,11 @@ fn union_fallback_uses_only_the_last_store_callback() {
     assert!(
         sync_with(
             &config,
-            &mut |update| {
+            &mut |update, commit| {
                 update(LocalDictionary::Present("あ\t亜\nい\t伊\n".as_bytes()));
                 let restored = update(LocalDictionary::Present(b"\xff")).unwrap();
                 fs::write(&config.dictionary_path, restored).unwrap();
-                Ok(())
+                commit()
             },
             &fixture.git,
             &mut |_| Ok(())
@@ -208,7 +208,7 @@ fn fixed_seed_registration_deletion_sync_and_failures_match_the_expected_set() {
         let result = retry_busy(|| {
             sync_with(
                 &configs[mac],
-                &mut |update| store(&configs[mac].dictionary_path, update),
+                &mut |update, commit| store(&configs[mac].dictionary_path, update, commit),
                 &fixture.git,
                 &mut |_| Ok(()),
             )

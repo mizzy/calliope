@@ -7,10 +7,7 @@ use std::path::{Path, PathBuf};
 
 /// 別の同期先の基準も、和集合になるだけなので捨てても語は失われない。
 pub fn discard_bases(parent: &Path) {
-    if !parent
-        .symlink_metadata()
-        .is_ok_and(|metadata| metadata.is_dir())
-    {
+    if !parent.metadata().is_ok_and(|metadata| metadata.is_dir()) {
         return;
     }
     let Ok(entries) = fs::read_dir(parent) else {

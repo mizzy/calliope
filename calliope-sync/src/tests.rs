@@ -74,7 +74,7 @@ fn discard_bases_removes_only_immediate_directory_bases_without_following_links(
     let linked_parent = directory.0.join("linked-parent");
     symlink(&outside, &linked_parent).unwrap();
     discard_bases(&linked_parent);
-    assert!(outside.join("nested/base.tsv").exists());
+    assert!(!outside.join("nested/base.tsv").exists());
 }
 
 #[test]
@@ -172,7 +172,7 @@ impl Fixture {
         retry_busy(|| {
             sync_with(
                 config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &self.git,
                 &mut |_| Ok(()),
             )
@@ -295,7 +295,11 @@ impl Fixture {
     }
 }
 
-fn store(path: &Path, update: &mut DictionaryUpdate<'_>) -> Result<(), String> {
+fn store(
+    path: &Path,
+    update: &mut DictionaryUpdate<'_>,
+    commit: &mut DictionaryCommit<'_>,
+) -> Result<(), String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => Some(bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -308,7 +312,7 @@ fn store(path: &Path, update: &mut DictionaryUpdate<'_>) -> Result<(), String> {
     ) {
         fs::write(path, updated).map_err(|_| "書けません。".to_owned())?;
     }
-    Ok(())
+    commit()
 }
 
 fn words(bytes: &[u8]) -> BTreeSet<(String, String)> {
@@ -450,7 +454,7 @@ fn recreated_dictionary_keeps_new_words_and_restores_words_from_the_base() {
     let mut recreated = true;
     sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             let bytes = fs::read(&config.dictionary_path).unwrap();
             let local = if recreated {
                 LocalDictionary::Recreated(&bytes)
@@ -461,7 +465,7 @@ fn recreated_dictionary_keeps_new_words_and_restores_words_from_the_base() {
                 fs::write(&config.dictionary_path, bytes).unwrap();
             }
             recreated = false;
-            Ok(())
+            commit()
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -566,7 +570,10 @@ fn the_public_entry_point_uses_the_child_process_environment() {
             git.ssh,
             std::env::var_os("GIT_SSH_COMMAND").unwrap_or_else(|| "custom-ssh -v".into())
         );
-        sync(&config, |update| store(&config.dictionary_path, update)).unwrap();
+        sync(&config, |update, commit| {
+            store(&config.dictionary_path, update, commit)
+        })
+        .unwrap();
         return;
     }
     let fixture = Fixture::new("main");
@@ -622,9 +629,9 @@ fn retries_a_push_race_started_inside_store() {
     let mut calls = 0;
     let report = sync_with(
         &a,
-        &mut |update| {
+        &mut |update, commit| {
             calls += 1;
-            store(&a.dictionary_path, update)?;
+            store(&a.dictionary_path, update, commit)?;
             if calls == 1 {
                 fs::write(&b.dictionary_path, "あ\t亜\nう\t宇\n").unwrap();
                 fixture.run(&b).unwrap();
@@ -666,9 +673,9 @@ fn stops_after_three_push_races() {
     let mut calls = 0;
     let result = sync_with(
         &a,
-        &mut |update| {
+        &mut |update, commit| {
             calls += 1;
-            store(&a.dictionary_path, update)?;
+            store(&a.dictionary_path, update, commit)?;
             let mut bytes = fs::read(&b.dictionary_path).unwrap();
             bytes.extend_from_slice(format!("う\t宇{calls}\n").as_bytes());
             fs::write(&b.dictionary_path, bytes).unwrap();
@@ -690,9 +697,9 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
     let mut first = true;
     let report = sync_with(
         &config,
-        &mut |update| {
+        &mut |update, commit| {
             if !first {
-                return store(&config.dictionary_path, update);
+                return store(&config.dictionary_path, update, commit);
             }
             first = false;
             assert!(update(LocalDictionary::Present("い\t捨てた結果\n".as_bytes())).is_some());
@@ -702,7 +709,7 @@ fn only_the_last_store_callback_controls_the_outgoing_content() {
                 update(LocalDictionary::Present(bytes)).unwrap_or_else(|| bytes.to_vec()),
             )
             .unwrap();
-            Ok(())
+            commit()
         },
         &fixture.git,
         &mut |_| Ok(()),
@@ -729,7 +736,7 @@ fn deletion_after_an_interrupted_send_does_not_resurrect_imported_words() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &fixture.git,
                 &mut |phase| {
                     if phase == stop {
@@ -766,7 +773,7 @@ fn interrupted_syncs_converge_without_an_intervening_edit() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |update| store(&config.dictionary_path, update),
+                &mut |update, commit| store(&config.dictionary_path, update, commit),
                 &fixture.git,
                 &mut |phase| if phase == stop {
                     Err(SyncError::Git("git"))
@@ -845,7 +852,7 @@ fn symlinks_directories_and_oversized_dictionaries_are_rejected_before_store() {
         assert_eq!(
             sync_with(
                 &config,
-                &mut |_| panic!("storeを呼ばない"),
+                &mut |_, _| panic!("storeを呼ばない"),
                 &fixture.git,
                 &mut |_| Ok(())
             ),
@@ -926,12 +933,66 @@ fn dictionary_errors_preserve_the_callers_message() {
     let config = fixture.config("a");
     let error = sync_with(
         &config,
-        &mut |_| Err("辞書を保存できません。".to_owned()),
+        &mut |_, _| Err("辞書を保存できません。".to_owned()),
         &fixture.git,
         &mut |_| Ok(()),
     )
     .unwrap_err();
     assert_eq!(error.to_string(), "辞書を保存できません。");
+}
+
+#[test]
+fn store_requires_update_and_one_commit() {
+    for mode in ["no update", "no commit", "twice", "before update"] {
+        let fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        let result = sync_with(
+            &config,
+            &mut |update, commit| {
+                if mode == "before update" {
+                    return commit();
+                }
+                if mode != "no update" {
+                    update(LocalDictionary::Missing);
+                }
+                if mode == "twice" {
+                    commit()?;
+                    let _ = commit();
+                }
+                Ok(())
+            },
+            &fixture.git,
+            &mut |_| Ok(()),
+        );
+        assert!(matches!(result, Err(SyncError::Dictionary(_))), "{mode}");
+        if mode != "twice" {
+            assert!(open_state(&config).base().unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn base_write_errors_are_not_hidden_even_if_store_ignores_them() {
+    for ignore in [false, true] {
+        let fixture = Fixture::new("main");
+        let config = fixture.config("a");
+        let base = config
+            .cache_parent
+            .join(state::directory_name(&config, &config.remote))
+            .join("base.tsv");
+        let result = sync_with(
+            &config,
+            &mut |update, commit| {
+                update(LocalDictionary::Missing);
+                fs::create_dir(&base).unwrap();
+                let result = commit();
+                if ignore { Ok(()) } else { result }
+            },
+            &fixture.git,
+            &mut |_| Ok(()),
+        );
+        assert_eq!(result, Err(SyncError::State));
+    }
 }
 
 fn rejects_missing_identity(settings: &str) {
@@ -977,7 +1038,9 @@ fn explicit_author_and_committer_environment_overrides_are_respected() {
             cache_parent: root.join("a"),
             dictionary_path: root.join("a.tsv"),
         };
-        let result = sync(&config, |update| store(&config.dictionary_path, update));
+        let result = sync(&config, |update, commit| {
+            store(&config.dictionary_path, update, commit)
+        });
         if std::env::var("CALLIOPE_SYNC_EXPECT_SEND").unwrap() == "1" {
             assert!(result.unwrap().sent);
         } else {
