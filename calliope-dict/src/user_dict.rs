@@ -20,11 +20,23 @@ pub enum ValidationError {
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::EmptyReading => f.write_str("読みが空です"),
+            Self::EmptyReading => f.write_str("読みを入力してください。"),
             Self::InvalidReadingCharacter(character) => {
-                write!(f, "読みに使えない文字です: {character:?}")
+                let display = if matches!(character, ' ' | '　') {
+                    "スペース".to_owned()
+                } else if character.is_control()
+                    || character.escape_debug().to_string().starts_with("\\u{")
+                {
+                    format!("U+{:04X}", *character as u32)
+                } else {
+                    format!("「{character}」")
+                };
+                write!(
+                    f,
+                    "読みに{display}は使えません。使えるのは、ひらがなと「ー」だけです。"
+                )
             }
-            Self::EmptySurface => f.write_str("表記が空です"),
+            Self::EmptySurface => f.write_str("表記を入力してください。"),
         }
     }
 }
@@ -111,7 +123,8 @@ impl UserEntry {
 
 #[derive(Debug, Default)]
 pub struct UserDictionary {
-    entries: BTreeMap<String, Vec<UserEntry>>,
+    entries: Vec<UserEntry>,
+    by_reading: BTreeMap<String, Vec<usize>>,
     max_reading_bytes: usize,
     invalid_line_count: usize,
 }
@@ -123,10 +136,11 @@ impl UserDictionary {
             let reading = entry.reading.as_str();
             dictionary.max_reading_bytes = dictionary.max_reading_bytes.max(reading.len());
             dictionary
-                .entries
+                .by_reading
                 .entry(reading.to_owned())
                 .or_default()
-                .push(entry);
+                .push(dictionary.entries.len());
+            dictionary.entries.push(entry);
         }
         dictionary
     }
@@ -136,13 +150,11 @@ impl UserDictionary {
         Self::read(text.as_bytes())
     }
 
-    fn read(bytes: &[u8]) -> Self {
+    pub fn read(bytes: &[u8]) -> Self {
         let mut invalid_line_count = 0;
         let mut entries = Vec::new();
-        let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-        for line in bytes.split_inclusive(|&byte| byte == b'\n') {
-            let line = line.strip_suffix(b"\n").unwrap_or(line);
-            match std::str::from_utf8(line).ok().and_then(parse_line) {
+        for (_, entry) in dictionary_lines(bytes).1 {
+            match entry {
                 Some(entry) => entries.push(entry),
                 None => invalid_line_count += 1,
             }
@@ -160,9 +172,17 @@ impl UserDictionary {
         self.invalid_line_count
     }
 
+    pub fn entries(&self) -> impl Iterator<Item = &UserEntry> {
+        self.entries.iter()
+    }
+
     /// 同じ読みの語をファイルの行順で返す。
     pub fn lookup<'a>(&'a self, reading: &str) -> impl Iterator<Item = &'a UserEntry> + use<'a> {
-        self.entries.get(reading).into_iter().flatten()
+        self.by_reading
+            .get(reading)
+            .into_iter()
+            .flatten()
+            .map(|&index| &self.entries[index])
     }
 
     pub fn common_prefixes<'a>(
@@ -174,6 +194,41 @@ impl UserDictionary {
             .take_while(|&len| len <= self.max_reading_bytes)
             .flat_map(move |len| self.lookup(&text[..len]).map(move |entry| (len, entry)))
     }
+}
+
+pub fn append_entry(bytes: &[u8], entry: &UserEntry) -> Vec<u8> {
+    let (bom, _) = dictionary_lines(bytes);
+    let mut appended = Vec::new();
+    if bytes.len() > bom.len() && !bytes.ends_with(b"\n") {
+        appended.push(b'\n');
+    }
+    appended.extend_from_slice(entry.to_line().as_bytes());
+    appended.push(b'\n');
+    appended
+}
+
+pub fn remove_entry(bytes: &[u8], entry: &UserEntry) -> Option<Vec<u8>> {
+    let (bom, lines) = dictionary_lines(bytes);
+    let mut remaining = bom.to_vec();
+    let mut removed = false;
+    for (line, parsed) in lines {
+        if parsed.as_ref() == Some(entry) {
+            removed = true;
+        } else {
+            remaining.extend_from_slice(line);
+        }
+    }
+    removed.then_some(remaining)
+}
+
+fn dictionary_lines(bytes: &[u8]) -> (&[u8], impl Iterator<Item = (&[u8], Option<UserEntry>)>) {
+    let body = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let bom = &bytes[..bytes.len() - body.len()];
+    let lines = body.split_inclusive(|&byte| byte == b'\n').map(|line| {
+        let content = line.strip_suffix(b"\n").unwrap_or(line);
+        (line, std::str::from_utf8(content).ok().and_then(parse_line))
+    });
+    (bom, lines)
 }
 
 fn parse_line(line: &str) -> Option<UserEntry> {
@@ -492,5 +547,154 @@ mod tests {
             UserDictionary::load(&path).err().unwrap().kind(),
             std::io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn entries_keep_order_across_readings_and_keep_handwritten_duplicates() {
+        let dictionary =
+            UserDictionary::parse("さとう\t左藤\nあい\t愛\nさとう\t左藤\nさとう\t佐藤\n");
+        assert_eq!(
+            dictionary
+                .entries()
+                .map(|entry| (entry.reading().as_str(), entry.surface().as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("さとう", "左藤"),
+                ("あい", "愛"),
+                ("さとう", "左藤"),
+                ("さとう", "佐藤")
+            ]
+        );
+    }
+
+    #[test]
+    fn appending_preserves_all_bytes_and_separates_only_nonempty_unterminated_content() {
+        let entry = UserEntry::new("よみ", "  表記　\t\n\\ ").unwrap();
+        for original in [
+            b"".as_slice(),
+            b"\xef\xbb\xbf",
+            b"\xff",
+            b"\xff\r\n",
+            "\u{feff}あ\t亜\r\n読めない行".as_bytes(),
+        ] {
+            let mut expected = original.to_vec();
+            if !original.is_empty() && original != b"\xef\xbb\xbf" && !original.ends_with(b"\n") {
+                expected.push(b'\n');
+            }
+            expected.extend_from_slice(
+                b"\xe3\x82\x88\xe3\x81\xbf\t  \xe8\xa1\xa8\xe8\xa8\x98\xe3\x80\x80\\t\\n\\\\ \n",
+            );
+            let appended = append_entry(original, &entry);
+            let mut actual = original.to_vec();
+            actual.extend_from_slice(&appended);
+            assert_eq!(actual, expected);
+            let dictionary = UserDictionary::read(&actual);
+            assert_eq!(dictionary.lookup("よみ").collect::<Vec<_>>(), [&entry]);
+            assert_eq!(
+                remove_entry(&actual, &entry).unwrap(),
+                if original.is_empty() || original == b"\xef\xbb\xbf" || original.ends_with(b"\n") {
+                    original.to_vec()
+                } else {
+                    [original, b"\n"].concat()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn removing_all_matching_lines_preserves_bom_crlf_invalid_utf8_and_order() {
+        let original = [
+            b"\xef\xbb\xbf".as_slice(),
+            "よみ\t表記\r\nあ\t亜\r\n".as_bytes(),
+            b"\xff\r\n",
+            "よみ\t表記\n読めない行\r\nよみ\t別の表記".as_bytes(),
+        ]
+        .concat();
+        let entry = UserEntry::new("よみ", "表記").unwrap();
+        let expected = [
+            b"\xef\xbb\xbf".as_slice(),
+            "あ\t亜\r\n".as_bytes(),
+            b"\xff\r\n",
+            "読めない行\r\nよみ\t別の表記".as_bytes(),
+        ]
+        .concat();
+        let remaining = remove_entry(&original, &entry).unwrap();
+        assert_eq!(remaining, expected);
+        assert_eq!(
+            UserDictionary::read(&original).invalid_line_count(),
+            UserDictionary::read(&remaining).invalid_line_count()
+        );
+        assert!(remove_entry(&remaining, &entry).is_none());
+        assert_eq!(
+            remove_entry("\u{feff}よみ\t表記".as_bytes(), &entry).unwrap(),
+            b"\xef\xbb\xbf"
+        );
+    }
+
+    #[test]
+    fn deleting_compares_exact_scalar_sequences_and_escaped_surface_values() {
+        for surface in ["　", "  表記　 ", "\t\n\\", "か\u{3099}", "が", "か゛"] {
+            let entry = UserEntry::new("よみ", surface).unwrap();
+            let bytes = append_entry(b"", &entry);
+            assert_eq!(
+                UserDictionary::read(&bytes).entries().collect::<Vec<_>>(),
+                [&entry]
+            );
+            assert_eq!(remove_entry(&bytes, &entry), Some(vec![]));
+        }
+        assert!(
+            remove_entry(
+                "よみ\tが\n".as_bytes(),
+                &UserEntry::new("よみ", "か\u{3099}").unwrap()
+            )
+            .is_none()
+        );
+        assert!(
+            remove_entry(
+                "よみ\tが\n".as_bytes(),
+                &UserEntry::new("よみ", "か゛").unwrap()
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn validation_messages_can_be_displayed_without_hiding_invalid_characters() {
+        assert_eq!(
+            ValidationError::EmptyReading.to_string(),
+            "読みを入力してください。"
+        );
+        assert_eq!(
+            ValidationError::EmptySurface.to_string(),
+            "表記を入力してください。"
+        );
+        for (character, display) in [
+            ('サ', "「サ」"),
+            (' ', "スペース"),
+            ('　', "スペース"),
+            ('\t', "U+0009"),
+            ('\n', "U+000A"),
+            ('\u{3099}', "U+3099"),
+            ('\u{200b}', "U+200B"),
+            ('\u{feff}', "U+FEFF"),
+        ] {
+            assert_eq!(
+                ValidationError::InvalidReadingCharacter(character).to_string(),
+                format!("読みに{display}は使えません。使えるのは、ひらがなと「ー」だけです。")
+            );
+        }
+    }
+
+    #[test]
+    fn lookups_and_prefixes_refer_to_the_single_ordered_entry_storage() {
+        let dictionary =
+            UserDictionary::parse("さとう\t左藤\nあい\t愛\nさとう\t佐藤\nさとう\t左藤\n");
+        let entries: Vec<_> = dictionary.entries().collect();
+        let found: Vec<_> = dictionary.lookup("さとう").collect();
+        for (entry, indexed) in [entries[0], entries[2], entries[3]].into_iter().zip(found) {
+            assert!(std::ptr::eq(entry, indexed));
+        }
+        let (_, prefix) = dictionary.common_prefixes("あいう").next().unwrap();
+        assert!(std::ptr::eq(entries[1], prefix));
     }
 }

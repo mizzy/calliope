@@ -80,6 +80,37 @@ fn handle_line(
     let id = request.get("id")?;
     Some(if method == "ping" {
         json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
+    } else if matches!(
+        method,
+        "list_user_words" | "register_user_word" | "delete_user_word"
+    ) {
+        let result = if method == "list_user_words" {
+            user_dictionary.list()
+        } else {
+            let params = request.get("params").and_then(Value::as_object);
+            let reading = params
+                .and_then(|params| params.get("reading"))
+                .and_then(Value::as_str);
+            let surface = params
+                .and_then(|params| params.get("surface"))
+                .and_then(Value::as_str);
+            let (Some(reading), Some(surface)) = (reading, surface) else {
+                return Some(error_response(
+                    id.clone(),
+                    -32602,
+                    "読みと表記を文字列で指定してください。",
+                ));
+            };
+            if method == "register_user_word" {
+                user_dictionary.register(reading, surface)
+            } else {
+                user_dictionary.delete(reading, surface)
+            }
+        };
+        match result {
+            Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string(),
+            Err(error) => error_response(id.clone(), error.code, &error.message),
+        }
     } else if method == "lookup" {
         let Some(reading) = request
             .get("params")
@@ -179,7 +210,7 @@ fn conversion_request(params: Option<&Value>) -> Result<ConversionRequest<'_>, (
     ConversionRequest::new(reading, segmentation, limit).map_err(|_| ())
 }
 
-fn error_response(id: Value, code: i32, message: &'static str) -> String {
+fn error_response(id: Value, code: i32, message: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}}).to_string()
 }
 
@@ -545,6 +576,14 @@ mod tests {
     fn blank_lines_are_ignored() {
         for line in ["", " ", "\t\r\n"] {
             assert_eq!(handle_line(line.as_bytes(), None), None);
+        }
+    }
+
+    #[test]
+    fn user_dictionary_rpcs_require_a_configured_path() {
+        for method in ["list_user_words", "register_user_word", "delete_user_word"] {
+            let reply = response(json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"reading":"よみ","surface":"秘密"}}).to_string());
+            assert_eq!(reply["error"]["code"], -32004);
         }
     }
 }

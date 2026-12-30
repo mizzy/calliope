@@ -25,14 +25,16 @@ guard let server = IMKServer(name: connectionName, bundleIdentifier: bundleIdent
 let candidateWindow = CandidatePanel()
 let emojiDrawability = EmojiDrawability()
 
+let configuredUserDictionaryPath = userDictionaryPath(
+    defaultsValue: UserDefaults.standard.string(forKey: "UserDictionaryPath"),
+    homeDirectory: NSHomeDirectory()
+)
+
 let conversionServer = ServerProcess(
     executableURL: executableURL.deletingLastPathComponent().appendingPathComponent("calliope-server"),
     arguments: [
         resourceURL.appendingPathComponent("dict/calliope.dict").path,
-        userDictionaryPath(
-            defaultsValue: UserDefaults.standard.string(forKey: "UserDictionaryPath"),
-            homeDirectory: NSHomeDirectory()
-        ),
+        configuredUserDictionaryPath,
     ],
     log: { NSLog("%@", $0) }
 )
