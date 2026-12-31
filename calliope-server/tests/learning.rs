@@ -81,6 +81,59 @@ fn learn_params() -> Value {
 }
 
 #[test]
+fn learn_increments_the_whole_count_for_unchanged_segments() {
+    let dir = TestDirectory::new();
+    let mut unchanged = learn_params();
+    unchanged["segments"][0]["changed"] = json!(false);
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("learn", learn_params()),
+            ("learn", unchanged.clone()),
+            ("learn", unchanged),
+        ],
+    );
+    assert!(replies.iter().all(|reply| reply["result"] == json!({})));
+    assert!(log.is_empty());
+    let saved = fs::read_to_string(dir.0.join("秘密の学習.tsv")).unwrap();
+    let whole = saved
+        .lines()
+        .find(|line| line.starts_with("whole\t"))
+        .unwrap();
+    assert_eq!(
+        whole.split('\t').take(4).collect::<Vec<_>>(),
+        ["whole", "あい", "試作乙", "3"]
+    );
+}
+
+#[test]
+fn segmented_conversion_uses_whole_learning_only_when_enabled_and_configured() {
+    let dir = TestDirectory::new();
+    dir.exchange(true, &[("learn", learn_params())]);
+    for configured in [false, true] {
+        for tail in [false, true] {
+            let (replies, log) = dir.exchange(configured, &[
+                ("convert", json!({"reading": "あい", "boundaries": [], "resegment_tail": tail, "learning": true, "limit": 1})),
+                ("convert", json!({"reading": "あい", "boundaries": [], "resegment_tail": tail, "learning": false, "limit": 1})),
+                ("convert", json!({"reading": "あい", "boundaries": [], "resegment_tail": tail, "limit": 1})),
+            ]);
+            assert!(log.is_empty());
+            assert_eq!(replies[1]["result"], replies[2]["result"]);
+            assert_eq!(replies[1]["result"]["candidates"][0], "試作甲");
+            if configured {
+                assert_eq!(replies[0]["result"]["candidates"], json!(["試作乙"]));
+                assert_eq!(
+                    replies[0]["result"]["segments"][0]["candidates"],
+                    json!(["試作乙"])
+                );
+            } else {
+                assert_eq!(replies[0]["result"], replies[1]["result"]);
+            }
+        }
+    }
+}
+
+#[test]
 fn forget_updates_the_saved_file_before_the_server_exits() {
     let dir = TestDirectory::new();
     dir.exchange(true, &[("learn", learn_params())]);
@@ -146,10 +199,11 @@ fn learning_rpc_applies_only_when_enabled_and_flushes_at_eof() {
         ],
     );
     assert_eq!(replies[0]["result"], json!({}));
-    for index in [1, 2, 4] {
+    for index in [1, 2] {
         assert_eq!(replies[index]["result"]["candidates"][0], "試作甲");
     }
     assert_eq!(replies[3]["result"]["candidates"][0], "試作乙");
+    assert_eq!(replies[4]["result"]["candidates"][0], "試作乙");
     assert_eq!(replies[5]["result"]["candidates"][0], "試作乙");
     assert_eq!(replies[5]["result"]["corrected_reading"], "あい");
     assert!(log.is_empty());
