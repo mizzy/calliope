@@ -30,7 +30,12 @@ struct CandidatePanelTests {
     }
 
     private func bitmap(_ view: NSView) throws -> NSBitmapImageRep {
-        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        bitmap.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: bitmap)
         return bitmap
     }
