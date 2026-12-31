@@ -189,6 +189,11 @@ struct ServerProcessTests {
         ("10punmattekudasai", "10ぷんまってください", Optional<String>.none),
         ("kaigiha15jikaradesu", "かいぎは15じからです", Optional<String>.none),
         ("2026nen12gatsu31nichi", "2026ねん12がつ31にち", Optional<String>.none),
+        ("jikangatarimasen", "じかんがたりません", Optional<String>.none),
+        ("okanehatarimasuka", "おかねはたりますか", Optional<String>.none),
+        ("nandemokuemasu", "なんでもくえます", Optional<String>.none),
+        ("mizumoharimasen", "みずもはりません", Optional<String>.none),
+        ("koppuhawarimasen", "こっぷはわりません", Optional<String>.none),
     ])
     func realServerTypoConversionUsesAllGeneratedAlternatives(
         input: String, original: String, corrected: String?
@@ -199,8 +204,10 @@ struct ServerProcessTests {
             try await fixture.waitForStart()
             var session = InputSession(correctsTypos: { true })
             for character in input { _ = session.handle(.character(character)) }
-            #expect(session.markedText == original)
+            let pendingN = input.hasSuffix("n") && !input.hasSuffix("nn")
+            #expect(session.markedText == (pendingN ? String(original.dropLast()) + "n" : original))
             let effect = try #require(session.handle(.space(shift: false)).effect)
+            #expect(session.markedText == original)
             guard case .requestConversion(let id, let reading, let segmentation, let context, let alternatives) = effect else { return }
             if input.contains(where: { $0.isASCII && $0.isNumber }) {
                 #expect(alternatives == nil)

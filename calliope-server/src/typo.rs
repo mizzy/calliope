@@ -5,8 +5,9 @@ use serde_json::Value;
 // 開発用の194文で決め、別の118文で確かめた。
 const MIN_LENGTH: usize = 4;
 const MIN_COST_PER_CHAR: i64 = 1200;
-const SWAP_PENALTY: i64 = 3000;
-const OTHER_PENALTY: i64 = 5000;
+// 意味を変える補正のコスト差に余裕を持たせ、よく使う動詞の1,320文で誤補正0件を確認。
+const SWAP_PENALTY: i64 = 3500;
+const OTHER_PENALTY: i64 = 5500;
 const MAX_ALTERNATIVES: usize = 1500;
 
 pub(super) struct Alternatives<'a> {

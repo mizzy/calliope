@@ -70,8 +70,38 @@ struct TypoAlternativesTests {
         })
     }
 
+    @Test(arguments: ["naga-i", "mi-nnnade", "su-go-i"])
+    func preservesProlongedSoundMarkCount(input: String) {
+        let original = reading(input)
+        let count = original.text.filter { $0 == "ー" }.count
+        #expect(count > 0)
+        let alternatives = typoAlternatives(for: original)
+        #expect(!alternatives.isEmpty)
+        let changed = alternatives.map(\.text).filter { $0.filter { $0 == "ー" }.count != count }
+        #expect(changed.isEmpty)
+    }
+
+    @Test
+    func dashCanStillSwapWithoutLosingProlongedSoundMark() {
+        #expect(typoAlternatives(for: reading("naga-i")).contains {
+            $0.typed == "nagai-" && $0.text == "ながいー" && $0.typoKind == .swap
+        })
+    }
+
     @Test(arguments: [
-        ("aiu-e", "aiupe"), // 隣のキーへの置換
+        ("jikangatarimasen", "じかんがありません", TypedReading.TypoKind.other),
+        ("okanehatarimasuka", "おかねはありますか", .other),
+        ("nandemokuemasu", "なんでもうけます", .swap),
+        ("mizumoharimasen", "みずもありません", .other),
+        ("mizumoharimasen", "みずもはいりません", .other),
+        ("koppuhawarimasen", "こっぷはありません", .other),
+    ])
+    func includesCompetingVerbReadingsInTheirEditGroups(input: String, text: String, kind: TypedReading.TypoKind) {
+        #expect(typoAlternatives(for: reading(input)).contains { $0.text == text && $0.typoKind == kind })
+    }
+
+    @Test(arguments: [
+        ("aiu-e", "aii-e"), // 隣のキーへの置換
         ("aiueo", "aiue"), // 削除
         ("aiue", "kaiue"), // 先頭への挿入
         ("aiue", "aiueo"), // 末尾への挿入

@@ -3,7 +3,7 @@ private let typoNeighbors: [Character: String] = [
     "u": "yihj", "i": "uojk", "o": "ipkl", "p": "ol", "a": "qwsz", "s": "awedxz",
     "d": "serfcx", "f": "drtgvc", "g": "ftyhbv", "h": "gyujnb", "j": "huikmn",
     "k": "jiolm", "l": "kop", "z": "asx", "x": "zsdc", "c": "xdfv", "v": "cfgb",
-    "b": "vghn", "n": "bhjm", "m": "njk", "-": "p",
+    "b": "vghn", "n": "bhjm", "m": "njk", "-": "",
 ]
 
 func typoAlternatives(for reading: TypedReading) -> [TypedReading] {
@@ -23,7 +23,7 @@ func typoAlternatives(for reading: TypedReading) -> [TypedReading] {
     func symbols(_ text: String) -> [Unicode.Scalar] {
         text.unicodeScalars.filter {
             switch $0.value {
-            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x3040...0x309F, 0x30FC: return false
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x3040...0x309F: return false
             default: return true
             }
         }

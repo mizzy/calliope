@@ -129,12 +129,12 @@ fn dictionary(words: &str) -> Dictionary {
 fn typo_threshold_and_penalty_boundaries() {
     for (original, swap, other, expected) in [
         (4799, -100, -100, None),
-        (4800, 1799, 10000, Some("かきくけ")),
-        (4800, 1800, 10000, None),
-        (4800, 1801, 10000, None),
-        (7000, 10000, 1999, Some("さしすせ")),
-        (7000, 10000, 2000, None),
-        (7000, 10000, 2001, None),
+        (4800, 1299, 10000, Some("かきくけ")),
+        (4800, 1300, 10000, None),
+        (4800, 1301, 10000, None),
+        (7000, 10000, 1499, Some("さしすせ")),
+        (7000, 10000, 1500, None),
+        (7000, 10000, 1501, None),
         (7000, 2000, 1, Some("かきくけ")),
         (7000, 2000, -1, Some("さしすせ")),
         (7000, 2000, 0, Some("かきくけ")),
@@ -364,4 +364,35 @@ fn typo_real_dictionary_corrects_typos_and_preserves_correct_sentences() {
             reading
         );
     }
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn typo_real_dictionary_preserves_common_verbs_with_competing_readings() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH").expect("make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    let mut corrected = Vec::new();
+    for (reading, swaps, others) in [
+        ("じかんがたりません", vec![], vec!["じかんがありません"]),
+        ("おかねはたりますか", vec![], vec!["おかねはありますか"]),
+        ("なんでもくえます", vec!["なんでもうけます"], vec![]),
+        (
+            "みずもはりません",
+            vec![],
+            vec!["みずもありません", "みずもはいりません"],
+        ),
+        ("こっぷはわりません", vec![], vec!["こっぷはありません"]),
+    ] {
+        let reply = response(
+            json!({
+                "reading": reading, "alternatives": {"swaps": swaps, "others": others},
+            }),
+            &dictionary,
+        );
+        let result = reply.get("result").unwrap();
+        if let Some(correction) = result.get("corrected_reading") {
+            corrected.push((reading, correction.clone()));
+        }
+    }
+    assert!(corrected.is_empty(), "正しい入力への補正: {corrected:?}");
 }
