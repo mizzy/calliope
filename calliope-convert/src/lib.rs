@@ -1058,8 +1058,10 @@ fn convert_using(
         );
         if learned.is_some() {
             result.candidates.truncate(request.limit);
-            for segment in &mut result.segments {
-                segment.candidates.truncate(request.limit);
+            if request.limit == 1 {
+                for segment in &mut result.segments {
+                    segment.candidates.truncate(request.limit);
+                }
             }
         }
         return result;

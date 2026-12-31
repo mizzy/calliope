@@ -142,6 +142,79 @@ fn learned_half_width_forms_use_the_original_path_cost() {
 }
 
 #[test]
+fn whole_learning_preserves_all_segment_candidates_with_registered_words() {
+    use calliope_dict::user_dict::UserEntry;
+    use std::collections::BTreeSet;
+
+    let mut words: String = [
+        "この", "此の", "個の", "孤の", "呼の", "弧の", "戸の", "粉の", "子の", "小の",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, surface)| format!("この\t3\t3\t{}\t{surface}\n", index * 100))
+    .collect();
+    words.push_str("ほん\t1\t1\t0\t本\nほん\t1\t1\t10\t奔\nを\t5\t5\t0\tを\nよむ\t3\t3\t0\t読む\n");
+    let dict = dictionary(&words, &[]);
+    let user = UserDictionary::new(
+        ["湖野", "古野", "木野"].map(|surface| UserEntry::new("この", surface).unwrap()),
+    );
+    for limit in [2, 10] {
+        let request = ConversionRequest::new("このほんをよむ", Automatic, limit).unwrap();
+        let before = convert(&dict, &user, &request);
+        assert_eq!(
+            before
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            ["この", "ほんを", "よむ"]
+        );
+        assert_eq!(before.segments[0].candidates.len(), limit + 3);
+        let selected = &before.segments[1].candidates[1];
+        let segments: Vec<_> = before
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                learned_segment(
+                    &segment.reading,
+                    if index == 1 {
+                        selected
+                    } else {
+                        &segment.candidates[0]
+                    },
+                    index == 1,
+                )
+            })
+            .collect();
+        let mut learning = Learning::default();
+        learning.learn(&dict, &user, "このほんをよむ", &segments, 1);
+        let surface = &learning.whole["このほんをよむ"].surface;
+        let after = convert_with_learning(
+            &dict,
+            &user,
+            &request,
+            Some(&learning),
+            "文脈",
+            |candidates| {
+                assert!(candidates.contains(&surface.as_str()));
+                Some(vec![0.0; candidates.len()])
+            },
+        );
+        assert_eq!(&after.candidates[0], surface);
+        assert_eq!(&after.segments[1].candidates[0], selected);
+        assert_eq!(after.segments.len(), before.segments.len());
+        for (before, after) in before.segments.iter().zip(&after.segments) {
+            assert_eq!(after.reading, before.reading);
+            assert_eq!(
+                after.candidates.iter().collect::<BTreeSet<_>>(),
+                before.candidates.iter().collect::<BTreeSet<_>>()
+            );
+        }
+    }
+}
+
+#[test]
 fn changed_segment_discards_a_stale_whole_word_even_without_a_new_single_word() {
     let dict = dictionary(
         "はし\t1\t1\t0\t橋\nは\t1\t1\t100\t葉\nし\t1\t1\t100\t市\n",
