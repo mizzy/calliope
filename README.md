@@ -62,13 +62,13 @@ Swift 6のツールチェーンとRust 1.89以降（cargo）が要ります。Ru
 
 ```sh
 make test       # テスト
-make install    # ビルドして ~/Library/Input Methods/Calliope.app を置き換え、動いているプロセスを止めて、新しいビルドを起動する
+make install    # ビルドしてIMEを止め、~/Library/Input Methods/Calliope.appを差し替え、登録して起動する
 make uninstall  # 取り除く
 ```
 
 初めて入れたあとは、ログアウトとログインをしてから、入力ソースに「Calliope」を追加します。
 
-2回目からの`make install`は、動いているプロセスを止め、新しいビルドをすぐに起動します。最後に、起動を確かめられたかと、入れ替えの前後で選択中の入力ソースが変わらなかったかを表示します。起動を確かめられないと、`make install`は失敗で終わります。入れ替えのあとに入力ソースを切り替えられなくなったら、ログアウトとログインをしてください。
+2回目からの`make install`は、動いているIMEを止め、IMEとサーバーの終了を待ちます。その後、アプリを差し替え、macOSに登録して起動します。最後に、起動を確かめられたかと、入れ替えの前後で選択中の入力ソースが変わらなかったかを表示します。起動を確かめられないと、`make install`は失敗で終わります。入れ替えのあとに入力ソースを切り替えられなくなったら、ログアウトとログインをしてください。
 
 アイコン（`Resources/MenuIcon.pdf`と`Resources/AppIcon.icns`）は、`scripts/make-icons.swift`が描いたものをリポジトリに入れてあります。図案を変えたときは、`make icons`で作り直します。アイコンを入れ替えたあと、メニューバーの入力メニューの絵が古いままのときは、`killall TextInputMenuAgent`で入力メニューを起動し直すか、ログアウトとログインをしてください。
 
