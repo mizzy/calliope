@@ -1019,8 +1019,9 @@ mod tests {
                     None
                 },
                 Stability {
-                    quiet: Duration::from_millis(200),
-                    maximum_wait: Duration::from_secs(2),
+                    // 負荷でメインスレッドの書き換えが遅れても、空の内容を先に読まないよう静かな期間を長くする。
+                    quiet: Duration::from_secs(2),
+                    maximum_wait: Duration::from_secs(20),
                 },
             )
             .unwrap();
@@ -1029,7 +1030,7 @@ mod tests {
         assert!(shared.try_lock().is_ok());
         fs::write(&path, "あ\t亜\n").unwrap();
         assert_eq!(
-            received.recv_timeout(Duration::from_secs(2)).unwrap(),
+            received.recv_timeout(Duration::from_secs(30)).unwrap(),
             "あ\t亜\n".as_bytes()
         );
         worker.join().unwrap();

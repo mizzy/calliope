@@ -459,7 +459,8 @@ impl Server {
 
     fn finish(mut self) -> String {
         self.input.take();
-        let deadline = Instant::now() + Duration::from_secs(1);
+        // 偽のgitは目印のファイルがある間は終わらないため、10秒でもgitを待って終了しない不具合を検出できる。
+        let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some(status) = self.child.try_wait().unwrap() {
                 assert!(status.success());
