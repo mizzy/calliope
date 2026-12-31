@@ -2,7 +2,8 @@ mod common;
 
 use calliope_convert::Segmentation::Automatic;
 use calliope_convert::{
-    Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert, convert_with,
+    Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, best_cost, convert,
+    convert_with,
 };
 use calliope_dict::Dictionary;
 use calliope_dict::user_dict::UserDictionary;
@@ -76,6 +77,57 @@ fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: us
         )
         .unwrap(),
     )
+}
+
+#[test]
+fn best_cost_includes_word_connections_bos_eos_and_user_nodes() {
+    let dict = dictionary(
+        "あ\t1\t2\t100\t亜\nい\t3\t1\t200\t伊\nあい\t1\t1\t500\t愛\n",
+        &[(0, 1, 10), (2, 3, -40), (1, 0, 20)],
+    );
+    let empty = UserDictionary::default();
+    let best = best_cost(&dict, &empty, "あい").unwrap();
+    assert_eq!(best.cost, 290);
+    assert!(!best.uses_user);
+    assert_eq!(best_cost(&dict, &empty, "う").unwrap().cost, 1_000_030);
+    let best = best_cost(&dict, &empty, "").unwrap();
+    assert_eq!(best.cost, 0);
+    assert!(!best.uses_user);
+    assert!(best_cost(&dict, &empty, &"あ".repeat(201)).is_err());
+    let user =
+        UserDictionary::new([calliope_dict::user_dict::UserEntry::new("あい", "私語").unwrap()]);
+    let best = best_cost(&dict, &user, "あい").unwrap();
+    assert_eq!(best.cost, 30);
+    assert!(best.uses_user);
+}
+
+#[test]
+fn best_cost_uses_the_same_tied_path_as_conversion() {
+    let user =
+        UserDictionary::new([calliope_dict::user_dict::UserEntry::new("あい", "登録語").unwrap()]);
+    for (words, expected, uses_user) in [
+        (
+            "あいうえ\t1\t1\t9000\t通常\nうえ\t1\t1\t1180\t末尾\n",
+            "通常",
+            false,
+        ),
+        (
+            "あいう\t1\t1\t9000\t通常\nうえ\t1\t1\t1180\t末尾\nえ\t1\t1\t0\t尾\n",
+            "登録語末尾",
+            true,
+        ),
+    ] {
+        let dictionary = dictionary(words, &[]);
+        let conversion = convert(
+            &dictionary,
+            &user,
+            &ConversionRequest::new("あいうえ", Automatic, 10).unwrap(),
+        );
+        assert_eq!(conversion.candidates[0], expected);
+        let best = best_cost(&dictionary, &user, "あいうえ").unwrap();
+        assert_eq!(best.cost, 9000);
+        assert_eq!(best.uses_user, uses_user);
+    }
 }
 
 #[test]

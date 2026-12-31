@@ -25,7 +25,7 @@ public protocol CompositionClient {
 }
 
 public final class ClientComposition {
-    private var session = InputSession()
+    private var session: InputSession
     private var trustsMarkedRange = false
     private var previousMarkedLocation: Int?
     private var reportedMovement = false
@@ -33,9 +33,11 @@ public final class ClientComposition {
     private let onCompositionLost: (String, String) -> Void
 
     public init(
+        correctsTypos: @escaping () -> Bool,
         onMarkedRangeMoved: @escaping (Int) -> Void = { _ in },
         onCompositionLost: @escaping (String, String) -> Void = { _, _ in }
     ) {
+        session = InputSession(correctsTypos: correctsTypos)
         self.onMarkedRangeMoved = onMarkedRangeMoved
         self.onCompositionLost = onCompositionLost
     }

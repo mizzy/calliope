@@ -745,6 +745,31 @@ fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
     *candidates = surfaces;
 }
 
+pub struct BestCost {
+    pub cost: i64,
+    pub uses_user: bool,
+}
+
+pub fn best_cost(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    reading: &str,
+) -> Result<BestCost, InvalidRequest> {
+    let request = ConversionRequest::new(reading, Segmentation::Automatic, 1)?;
+    if reading.is_empty() {
+        return Ok(BestCost {
+            cost: 0,
+            uses_user: false,
+        });
+    }
+    let lattice = Lattice::new(dictionary, user, &request);
+    let best = lattice.nbest(1).remove(0);
+    Ok(BestCost {
+        cost: best.cost,
+        uses_user: best.nodes.iter().any(|&index| lattice.nodes[index].is_user),
+    })
+}
+
 pub fn convert(
     dictionary: &Dictionary,
     user: &UserDictionary,

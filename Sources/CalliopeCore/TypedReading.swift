@@ -1,10 +1,15 @@
 struct TypedReading: Equatable, Sendable {
+    enum TypoKind: Equatable, Sendable {
+        case swap, other
+    }
+
     struct Chunk: Equatable, Sendable {
         var text: String
         let typed: String
     }
 
     var chunks: [Chunk] = []
+    var typoKind: TypoKind?
     var text: String { chunks.map(\.text).joined() }
     var typed: String { chunks.map(\.typed).joined() }
 

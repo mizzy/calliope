@@ -6,7 +6,8 @@ import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
-    private lazy var composition = ClientComposition(onMarkedRangeMoved: { offset in
+    private let correctsTypos = { UserDefaults.standard.object(forKey: "CorrectTypos") as? Bool ?? true }
+    private lazy var composition = ClientComposition(correctsTypos: correctsTypos, onMarkedRangeMoved: { offset in
         inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
     }) { [weak self] state, entry in
         guard let self else { return }
@@ -19,7 +20,15 @@ class CalliopeInputController: IMKInputController {
         let item = NSMenuItem(title: "ユーザー辞書…", action: #selector(openUserDictionary(_:)), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
+        let correction = NSMenuItem(title: "打ち間違いを直す", action: #selector(toggleCorrectTypos(_:)), keyEquivalent: "")
+        correction.target = self
+        correction.state = correctsTypos() ? .on : .off
+        menu.addItem(correction)
         return menu
+    }
+
+    @objc private func toggleCorrectTypos(_ sender: Any?) {
+        UserDefaults.standard.set(!correctsTypos(), forKey: "CorrectTypos")
     }
 
     @objc private func openUserDictionary(_ sender: Any?) {
@@ -118,7 +127,7 @@ class CalliopeInputController: IMKInputController {
             candidates: selection.candidates, selectedIndex: selection.index, transformRowCount: selection.transformRowCount,
             jisKeyboard: KBGetLayoutType(Int16(LMGetKbdType())) == kKeyboardJIS,
             generation: composition.candidateGeneration, near: rect,
-            clientWindowLevel: clientWindowLevel
+            clientWindowLevel: clientWindowLevel, correctionDisplayText: selection.correctionDisplayText
         )
     }
 
@@ -140,10 +149,10 @@ class CalliopeInputController: IMKInputController {
 
     private func perform(_ effect: InputEffect, client: IMKTextInput) {
         switch effect {
-        case .requestConversion(let id, let reading, let segmentation, let context):
+        case .requestConversion(let id, let reading, let segmentation, let context, let alternatives):
             // 2秒で初回は読みの編集、伸縮時は直前の選択に戻す。キー処理は応答を待たない。
             conversionServer.send(method: "convert", params: ConversionParams(
-                reading: reading, limit: 10, segmentation: segmentation, context: context
+                reading: reading, limit: 10, segmentation: segmentation, context: context, alternatives: alternatives
             ), timeout: 2) {
                 [weak self] (reply: Result<ConversionReply, ServerError>) in
                 guard let self else { return }

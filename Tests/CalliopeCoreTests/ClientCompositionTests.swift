@@ -3,9 +3,29 @@ import Testing
 @testable import CalliopeCore
 
 struct ClientCompositionTests {
+    @Test
+    func preferenceClosureIsPassedThroughAndReadAtConversion() throws {
+        var enabled = false
+        var reads = 0
+        let composition = ClientComposition(correctsTypos: { reads += 1; return enabled })
+        let client = FakeCompositionClient()
+        type("onegiashimasu", into: composition, client: client)
+        #expect(reads == 0)
+        let first = try #require(composition.handle(.space(shift: false), client: client).effect)
+        guard case .requestConversion(_, _, _, _, let firstAlternatives) = first else { return }
+        #expect(firstAlternatives == nil)
+        #expect(reads == 1)
+        _ = composition.handle(.escape, client: client)
+        enabled = true
+        let second = try #require(composition.handle(.space(shift: false), client: client).effect)
+        guard case .requestConversion(_, _, _, _, let secondAlternatives) = second else { return }
+        #expect(secondAlternatives != nil)
+        #expect(reads == 2)
+    }
+
     @Test(arguments: [false, true])
     func focusCommitWithoutCompositionClearsContext(hasClient: Bool) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("mae", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
@@ -17,7 +37,7 @@ struct ClientCompositionTests {
 
     @Test(arguments: [Key.escape, .backspace], [false, true])
     func cancelledConversionKeepsCommittedContext(key: Key, selecting: Bool) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("mae", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
@@ -33,7 +53,7 @@ struct ClientCompositionTests {
 
     @Test(arguments: [ServerError.timeout, .disconnected, .invalidResponse])
     func failedConversionKeepsCommittedContext(error: ServerError) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("mae", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
@@ -46,7 +66,7 @@ struct ClientCompositionTests {
 
     @Test
     func candidateClickKeepsCommittedContext() throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("mae", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
@@ -60,8 +80,8 @@ struct ClientCompositionTests {
 
     @Test
     func contextsBelongToIndividualClients() throws {
-        let first = ClientComposition()
-        let second = ClientComposition()
+        let first = ClientComposition(correctsTypos: { false })
+        let second = ClientComposition(correctsTypos: { false })
         let firstClient = FakeCompositionClient()
         let secondClient = FakeCompositionClient()
         type("mae", into: first, client: firstClient)
@@ -71,14 +91,14 @@ struct ClientCompositionTests {
         for (composition, client, expected) in [(first, firstClient, "まえ"), (second, secondClient, "あと")] {
             type("ma", into: composition, client: client)
             let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
-            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            guard case .requestConversion(_, _, _, let context, _) = effect else { return }
             #expect(context == expected)
         }
     }
 
     @Test(arguments: [Key.enter, .space(shift: false), .other, .character("s")])
     func lostCompositionClearsContextEvenWhenSessionHandleIsSkipped(key: Key) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("mae", into: composition, client: client)
         _ = composition.handle(.enter, client: client)
@@ -87,14 +107,14 @@ struct ClientCompositionTests {
         _ = composition.handle(key, client: client)
         type("a", into: composition, client: client)
         let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
-        guard case .requestConversion(_, _, _, let context) = effect else { return }
+        guard case .requestConversion(_, _, _, let context, _) = effect else { return }
         #expect(context.isEmpty)
     }
 
     @Test
     func lostAlphabetSpaceAndFocusCommitClearContext() throws {
         for focus in [false, true] {
-            let composition = ClientComposition()
+            let composition = ClientComposition(correctsTypos: { false })
             let client = FakeCompositionClient()
             type("mae", into: composition, client: client)
             _ = composition.handle(.enter, client: client)
@@ -107,7 +127,7 @@ struct ClientCompositionTests {
             }
             type("a", into: composition, client: client)
             let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
-            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            guard case .requestConversion(_, _, _, let context, _) = effect else { return }
             #expect(context.isEmpty)
         }
     }
@@ -117,7 +137,7 @@ struct ClientCompositionTests {
     ])
     func typingAfterClientCommitsDoesNotDuplicateComposition(state: String, emptyRange: NSRange) throws {
         var losses: [String] = []
-        let composition = ClientComposition { losses.append("\($0):\($1)") }
+        let composition = ClientComposition(correctsTypos: { false }) { losses.append("\($0):\($1)") }
         let client = FakeCompositionClient()
         client.emptyRange = emptyRange
         _ = try prepare(state, composition: composition, client: client)
@@ -143,7 +163,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["converting", "resizing"], [false, true])
     func conversionAfterClientCommitsIsDiscarded(state: String, failure: Bool) throws {
         var losses: [String] = []
-        let composition = ClientComposition { losses.append("\($0):\($1)") }
+        let composition = ClientComposition(correctsTypos: { false }) { losses.append("\($0):\($1)") }
         let client = FakeCompositionClient()
         let id = try #require(try prepare(state, composition: composition, client: client))
         let generation = composition.candidateGeneration
@@ -171,7 +191,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["selecting", "resizing"])
     func candidateClickAfterClientCommitsIsDiscarded(state: String) throws {
         var losses: [String] = []
-        let composition = ClientComposition { losses.append("\($0):\($1)") }
+        let composition = ClientComposition(correctsTypos: { false }) { losses.append("\($0):\($1)") }
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         let generation = composition.candidateGeneration
@@ -192,7 +212,7 @@ struct ClientCompositionTests {
 
     @Test
     func staleCallbacksCannotChangeNewComposition() throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         let oldID = try #require(try prepare("selecting", composition: composition, client: client))
         let oldGeneration = composition.candidateGeneration
@@ -217,7 +237,7 @@ struct ClientCompositionTests {
     @Test
     func clientsWithoutMarkedRangesCanTypeNormally() {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         client.reportsMarkedRange = false
 
@@ -232,7 +252,7 @@ struct ClientCompositionTests {
     @Test
     func emptyCompositionDoesNotQueryClient() {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         for key in [Key.enter, .backspace, .escape, .space(shift: false), .other] {
             #expect(!composition.handle(key, client: client).handled)
@@ -248,7 +268,7 @@ struct ClientCompositionTests {
     @Test(arguments: [Key.backspace, .escape, .enter])
     func clearingCompositionDoesNotCauseFalseLoss(key: Key) {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         type("ma", into: composition, client: client)
         client.calls = []
@@ -271,7 +291,7 @@ struct ClientCompositionTests {
 
     @Test
     func trustIsEstablishedWhenClientStartsReportingRanges() {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         client.reportsMarkedRange = false
         type("m", into: composition, client: client)
@@ -287,7 +307,7 @@ struct ClientCompositionTests {
     @Test(arguments: [MarkedTextState.absent, .unknown])
     func trustIsReevaluatedAfterEachMarkedTextUpdate(answer: MarkedTextState) {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         type("ma", into: composition, client: client)
         client.markedAnswers = [.present(NSRange(location: 0, length: 1)), answer]
@@ -303,7 +323,7 @@ struct ClientCompositionTests {
 
     @Test(arguments: ["converting", "selecting", "resizing"])
     func validCompositionKeepsInsertBeforeSetMarkedText(state: String) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         client.calls = []
@@ -316,7 +336,7 @@ struct ClientCompositionTests {
 
     @Test
     func validResponseAndCandidateClickKeepMarkedTextUpdates() throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         let id = try #require(try prepare("converting", composition: composition, client: client))
         client.calls = []
@@ -332,7 +352,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["composing", "converting", "selecting", "resizing"])
     func focusChangeCommitsEvenWhenMarkedRangeIsGone(state: String) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         client.markedText = ""
@@ -348,7 +368,7 @@ struct ClientCompositionTests {
 
     @Test
     func focusChangeWithoutClientStillClearsComposition() {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("n", into: composition, client: client)
         composition.commitComposition(client: nil)
@@ -360,7 +380,7 @@ struct ClientCompositionTests {
     func recreatedContentReportsMovedRangeOnce() {
         var offsets: [Int] = []
         var losses = 0
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         type("ma", into: composition, client: client)
         client.commitMarkedText()
@@ -385,7 +405,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["composing", "converting", "selecting", "resizing"])
     func delayedEmptyRangeKeepsComposition(state: String) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         client.rangeOverride = NSRange(location: 0, length: 0)
@@ -401,7 +421,7 @@ struct ClientCompositionTests {
 
     @Test(arguments: [false, true])
     func lostAlphabetSpacesPassThrough(shift: Bool) {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         type("Claude", into: composition, client: client)
         client.commitMarkedText()
@@ -425,7 +445,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["composing", "converting", "selecting", "resizing"])
     func failedMarkedRangeQueryKeepsComposition(state: String) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         client.rangeOverride = NSRange(location: NSNotFound, length: NSNotFound)
@@ -440,7 +460,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["composing", "converting", "selecting", "resizing"])
     func staleResponseFromAnotherClientDoesNotQueryEitherClient(state: String) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let oldClient = FakeCompositionClient()
         let oldID = try #require(try prepare("converting", composition: composition, client: oldClient))
         composition.commitComposition(client: oldClient)
@@ -467,7 +487,7 @@ struct ClientCompositionTests {
         .right(shift: false), .right(shift: true), .space(shift: false), .other,
     ] + ScriptTransform.allCases.map(Key.transform))
     func lostCompositionPreservesKeyHandling(state: String, key: Key) throws {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
         client.commitMarkedText()
@@ -506,7 +526,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["key", "conversion", "candidate"])
     func interruptedRangeQueryCannotDiscardNewComposition(entry: String) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let oldClient = FakeCompositionClient()
         let state = entry == "key" ? "composing" : entry == "conversion" ? "converting" : "selecting"
         let id = try prepare(state, composition: composition, client: oldClient)
@@ -561,7 +581,7 @@ struct ClientCompositionTests {
     ])
     func unknownMarkedRangeDoesNotDiscardResponseOrClick(entry: String, range: NSRange) throws {
         var losses = 0
-        let composition = ClientComposition { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }) { _, _ in losses += 1 }
         let client = FakeCompositionClient()
         let state = entry == "conversion" ? "converting" : "selecting"
         let id = try #require(try prepare(state, composition: composition, client: client))
@@ -580,7 +600,7 @@ struct ClientCompositionTests {
     @Test(arguments: [3, -1])
     func movementIsReportedOnlyOnceWithoutChangingComposition(offset: Int) throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         client.committedText = "😀"
         _ = try prepare("converting", composition: composition, client: client)
@@ -609,7 +629,7 @@ struct ClientCompositionTests {
     @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "commit_and_start"])
     func movementTrackingResetsForNewComposition(reset: String) throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: client)
         client.rangeOverride = NSRange(location: 1, length: 1)
@@ -638,7 +658,7 @@ struct ClientCompositionTests {
     @Test
     func unknownAnswerDoesNotClearTrustOrLocationHistory() throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: client)
         client.rangeOverride = NSRange(location: NSNotFound, length: NSNotFound)
@@ -656,7 +676,7 @@ struct ClientCompositionTests {
     @Test
     func responsesAndClicksDoNotTrackMarkedRangeMovement() throws {
         var offsets: [Int] = []
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) })
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
         let id = try #require(try prepare("converting", composition: composition, client: client))
         client.rangeOverride = NSRange(location: 2, length: 1)
@@ -673,7 +693,7 @@ struct ClientCompositionTests {
     func interruptedEmptyRangeSelectionQueryCannotDiscardNewComposition() throws {
         var offsets: [Int] = []
         var losses = 0
-        let composition = ClientComposition(onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
+        let composition = ClientComposition(correctsTypos: { false }, onMarkedRangeMoved: { offsets.append($0) }) { _, _ in losses += 1 }
         let oldClient = FakeCompositionClient()
         _ = try prepare("converting", composition: composition, client: oldClient)
         oldClient.rangeOverride = NSRange(location: 0, length: 0)
@@ -694,7 +714,7 @@ struct ClientCompositionTests {
 
     @Test(arguments: [false, true])
     func interruptedPostSetQueryCannotChangeTrustForNewComposition(reportsRange: Bool) {
-        let composition = ClientComposition()
+        let composition = ClientComposition(correctsTypos: { false })
         let oldClient = FakeCompositionClient()
         if reportsRange { oldClient.rangeOverride = NSRange(location: NSNotFound, length: NSNotFound) }
         let client = FakeCompositionClient()
@@ -729,7 +749,7 @@ struct ClientCompositionTests {
 
     private func requestID(_ result: KeyResult) throws -> Int {
         let effect = try #require(result.effect)
-        guard case .requestConversion(let id, _, _, _) = effect else {
+        guard case .requestConversion(let id, _, _, _, _) = effect else {
             throw ServerError.invalidRequest
         }
         return id
@@ -737,7 +757,7 @@ struct ClientCompositionTests {
 
     private func requestContext(_ result: KeyResult) throws -> String {
         let effect = try #require(result.effect)
-        guard case .requestConversion(_, _, _, let context) = effect else {
+        guard case .requestConversion(_, _, _, let context, _) = effect else {
             throw ServerError.invalidRequest
         }
         return context

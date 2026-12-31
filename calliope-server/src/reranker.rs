@@ -714,6 +714,49 @@ mod tests {
     }
 
     #[test]
+    fn typo_rpc_scores_only_the_corrected_reading_with_context_once() {
+        use serde_json::{Value, json};
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let scored = calls.clone();
+        let (reranker, events) = ready(move |prompt, candidates| {
+            scored.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(prompt.as_str(), "\u{ee02}直前\u{ee00}アイ\u{ee01}");
+            Ok(candidates
+                .iter()
+                .map(|candidate| {
+                    if candidate.as_str() == "試作乙" {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect())
+        });
+        let dictionary = crate::tests::dictionary();
+        let user = Mutex::new(crate::UserDictionaryFile::new(None, None));
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": {
+            "reading": "あいうえ", "context": "直前", "alternatives": {"swaps": ["あい"], "others": ["うえ"]},
+        }});
+        let reply: Value = serde_json::from_str(
+            &crate::handle_line(
+                request.to_string().as_bytes(),
+                Some(&dictionary),
+                &user,
+                None,
+                Some(&reranker),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["corrected_reading"], "あい");
+        assert_eq!(reply["result"]["candidates"][0], "試作乙");
+        assert_eq!(reply["result"]["segments"][0]["candidates"][0], "試作乙");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(events.try_iter().next().is_none());
+    }
+
+    #[test]
     fn lifecycle_child() {
         let Ok(mode) = std::env::var("CALLIOPE_TEST_RERANKER") else {
             return;

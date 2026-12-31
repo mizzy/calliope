@@ -13,7 +13,11 @@ use user_dictionary::UserDictionaryFile;
 mod reranker;
 mod server_event;
 mod sync_worker;
+mod typo;
 mod user_dictionary;
+
+#[cfg(test)]
+mod typo_tests;
 
 fn main() -> std::process::ExitCode {
     server_event::install_panic_hook();
@@ -199,8 +203,7 @@ fn handle_line(
         })).collect();
         json!({"jsonrpc": "2.0", "id": id, "result": {"entries": entries}}).to_string()
     } else if method == "convert" {
-        let Ok((conversion_request, reading, context)) = conversion_request(request.get("params"))
-        else {
+        let Ok(params) = conversion_request(request.get("params")) else {
             return Some(error_response(
                 id.clone(),
                 -32602,
@@ -215,12 +218,21 @@ fn handle_line(
             ));
         };
         let local_dictionary = user_dictionary.lock().unwrap().dictionary();
+        let corrected_reading = params.alternatives.as_ref().and_then(|alternatives| {
+            typo::choose(dictionary, &local_dictionary, params.reading, alternatives)
+        });
+        let corrected_request = corrected_reading.map(|reading| {
+            ConversionRequest::new(reading, Segmentation::Automatic, params.limit)
+                .expect("検証済みの読み")
+        });
+        let conversion_request = corrected_request.as_ref().unwrap_or(&params.conversion);
+        let reading = corrected_reading.unwrap_or(params.reading);
         let result = convert_with(
             dictionary,
             &local_dictionary,
-            &conversion_request,
+            conversion_request,
             |candidates| {
-                reranker.and_then(|reranker| reranker.choose(context, reading, candidates))
+                reranker.and_then(|reranker| reranker.choose(params.context, reading, candidates))
             },
         );
         let segments: Vec<_> = result
@@ -233,13 +245,25 @@ fn handle_line(
                 })
             })
             .collect();
-        json!({"jsonrpc": "2.0", "id": id, "result": {"candidates": result.candidates, "segments": segments}}).to_string()
+        let mut result = json!({"candidates": result.candidates, "segments": segments});
+        if let Some(reading) = corrected_reading {
+            result["corrected_reading"] = json!(reading);
+        }
+        json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
     } else {
         error_response(id.clone(), -32601, "Method not found")
     })
 }
 
-fn conversion_request(params: Option<&Value>) -> Result<(ConversionRequest<'_>, &str, &str), ()> {
+struct ConvertParams<'a> {
+    conversion: ConversionRequest<'a>,
+    reading: &'a str,
+    context: &'a str,
+    limit: usize,
+    alternatives: Option<typo::Alternatives<'a>>,
+}
+
+fn conversion_request(params: Option<&Value>) -> Result<ConvertParams<'_>, ()> {
     let params = params.and_then(Value::as_object).ok_or(())?;
     let reading = params.get("reading").and_then(Value::as_str).ok_or(())?;
     let context = params
@@ -269,6 +293,13 @@ fn conversion_request(params: Option<&Value>) -> Result<(ConversionRequest<'_>, 
                 .collect::<Result<Vec<_>, _>>()
         })
         .transpose()?;
+    let alternatives = params
+        .get("alternatives")
+        .map(typo::Alternatives::parse)
+        .transpose()?;
+    if alternatives.is_some() && boundaries.is_some() {
+        return Err(());
+    }
     let resegment_tail = params
         .get("resegment_tail")
         .map(|value| value.as_bool().ok_or(()))
@@ -281,7 +312,13 @@ fn conversion_request(params: Option<&Value>) -> Result<(ConversionRequest<'_>, 
         (None, true) => return Err(()),
     };
     let request = ConversionRequest::new(reading, segmentation, limit).map_err(|_| ())?;
-    Ok((request, reading, context))
+    Ok(ConvertParams {
+        conversion: request,
+        reading,
+        context,
+        limit,
+        alternatives,
+    })
 }
 
 fn error_response(id: Value, code: i32, message: &str) -> String {

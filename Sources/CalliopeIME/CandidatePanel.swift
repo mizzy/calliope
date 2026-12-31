@@ -48,7 +48,7 @@ final class CandidatePanel: NSPanel {
 
     func show(
         candidates: [String], selectedIndex: Int, transformRowCount: Int, jisKeyboard: Bool,
-        generation: UUID, near rect: NSRect, clientWindowLevel: Int
+        generation: UUID, near rect: NSRect, clientWindowLevel: Int, correctionDisplayText: String?
     ) {
         let screens = NSScreen.screens
         guard owner != nil, candidates.indices.contains(selectedIndex),
@@ -60,7 +60,7 @@ final class CandidatePanel: NSPanel {
         if !isVisible { list.clearMouseFeedback() }
         var size = list.update(
             candidates: candidates, selectedIndex: selectedIndex, transformRowCount: transformRowCount,
-            jisKeyboard: jisKeyboard, generation: generation
+            jisKeyboard: jisKeyboard, generation: generation, correctionDisplayText: correctionDisplayText
         )
         size.width = min(size.width, screen.visibleFrame.width)
         let origin = candidatePanelOrigin(lineRect: rect, panelSize: size, visibleFrame: screen.visibleFrame)
@@ -95,14 +95,18 @@ final class CandidatePanel: NSPanel {
     }
 }
 
-private final class CandidateListView: NSView {
+final class CandidateListView: NSView {
     // 短いクリックでも押下色を認識できるよう、選択前に120ms保持する。
     private static let pressedFeedbackDuration: TimeInterval = 0.12
     private let font = NSFont.systemFont(ofSize: 15)
+    private let correctionFont = NSFont.systemFont(ofSize: 12)
     private let rowHeight: CGFloat = 28
     private let inset: CGFloat = 6
     private let textInset: CGFloat = 12
     private var displayCandidates: [String] = []
+    private var correctionDisplayText: String?
+    private var correctionHeight: CGFloat { correctionDisplayText == nil ? 0 : 24 }
+    private var rowsStart: CGFloat { inset + correctionHeight }
     private var guides: [(keys: String, name: String)] = []
     private var keyWidth: CGFloat = 0
     private var nameWidth: CGFloat = 0
@@ -119,10 +123,12 @@ private final class CandidateListView: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     func update(
-        candidates: [String], selectedIndex: Int, transformRowCount: Int, jisKeyboard: Bool, generation: UUID
+        candidates: [String], selectedIndex: Int, transformRowCount: Int, jisKeyboard: Bool, generation: UUID,
+        correctionDisplayText: String?
     ) -> NSSize {
         if self.generation != generation { clearMouseFeedback() }
         self.generation = generation
+        self.correctionDisplayText = correctionDisplayText
         displayCandidates = candidates.map(candidateDisplayText)
         self.selectedIndex = selectedIndex
         guides = ScriptTransform.allCases.prefix(transformRowCount).map { $0.guide(jisKeyboard: jisKeyboard) }
@@ -130,15 +136,28 @@ private final class CandidateListView: NSView {
         nameWidth = ceil(guides.map { ($0.name as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0)
         needsDisplay = true
         let width = displayCandidates.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
-        return NSSize(width: min(max(160, ceil(width + guideWidth + 2 * textInset)), 480 + guideWidth),
-                      height: CGFloat(candidates.count) * rowHeight + 2 * inset)
+        let candidateWidth = min(max(160, ceil(width + guideWidth + 2 * textInset)), 480 + guideWidth)
+        let correctionWidth = correctionDisplayText.map {
+            ceil(($0 as NSString).size(withAttributes: [.font: correctionFont]).width + 2 * textInset)
+        } ?? 0
+        return NSSize(width: max(candidateWidth, correctionWidth),
+                      height: correctionHeight + CGFloat(candidates.count) * rowHeight + 2 * inset)
     }
 
     override func draw(_ dirtyRect: NSRect) {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineBreakMode = .byTruncatingTail
+        if let correctionDisplayText {
+            let height = (correctionDisplayText as NSString).size(withAttributes: [.font: correctionFont]).height
+            (correctionDisplayText as NSString).draw(in: NSRect(
+                x: textInset, y: inset + (correctionHeight - height) / 2,
+                width: max(0, bounds.width - 2 * textInset), height: height
+            ), withAttributes: [
+                .font: correctionFont, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph,
+            ])
+        }
         for (index, candidate) in displayCandidates.enumerated() {
-            let row = NSRect(x: 0, y: inset + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
+            let row = NSRect(x: 0, y: rowsStart + CGFloat(index) * rowHeight, width: bounds.width, height: rowHeight)
             let pressed = index == pressedSelection?.index && index == hoveredIndex
             let selected = index == selectedIndex || pressed
             let highlight = NSBezierPath(roundedRect: row.insetBy(dx: 4, dy: 1), xRadius: 3, yRadius: 3)
@@ -247,9 +266,9 @@ private final class CandidateListView: NSView {
         needsDisplay = true
     }
 
-    private func rowIndex(at point: NSPoint) -> Int? {
-        guard bounds.contains(point), point.y >= inset else { return nil }
-        let index = Int((point.y - inset) / rowHeight)
+    func rowIndex(at point: NSPoint) -> Int? {
+        guard bounds.contains(point), point.y >= rowsStart else { return nil }
+        let index = Int((point.y - rowsStart) / rowHeight)
         return displayCandidates.indices.contains(index) ? index : nil
     }
 

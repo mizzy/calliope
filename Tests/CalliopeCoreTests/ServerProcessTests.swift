@@ -118,11 +118,11 @@ struct ServerProcessTests {
             fixture.send(timeout: 30)
             let ready = try await fixture.waitForReply(timeout: .seconds(30))
             try #require(ready == .success)
-            var session = InputSession()
+            var session = InputSession(correctsTypos: { false })
             for character in input { _ = session.handle(.character(character)) }
             #expect(session.markedText == expectedReading)
             let effect = try #require(session.handle(.space(shift: false)).effect)
-            guard case .requestConversion(let id, let reading, let segmentation, let context) = effect else {
+            guard case .requestConversion(let id, let reading, let segmentation, let context, _) = effect else {
                 Issue.record("Spaceで変換要求が必要")
                 return
             }
@@ -153,7 +153,7 @@ struct ServerProcessTests {
             }
             for _ in 1..<segments.count { _ = session.handle(.left(shift: false)) }
             let resizeEffect = try #require(session.handle(.left(shift: true)).effect)
-            guard case .requestConversion(let resizeID, let resizeReading, let resizeSegmentation, let resizeContext) = resizeEffect else {
+            guard case .requestConversion(let resizeID, let resizeReading, let resizeSegmentation, let resizeContext, _) = resizeEffect else {
                 Issue.record("Shift+左で再変換要求が必要")
                 return
             }
@@ -174,6 +174,67 @@ struct ServerProcessTests {
             let resizedText = resizedSegments.map { $0.candidates[0] }.joined()
             #expect(session.markedText == resizedText)
             #expect(session.handle(.enter).update.commit == resizedText)
+        }
+    }
+
+    @Test(.enabled(
+        if: ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"] != nil
+            && ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"] != nil,
+        "実サーバーと実辞書が必要です。make testで実行します。"
+    ), arguments: [
+        ("onegiashimasu", "おねぎあします", "おねがいします"),
+        ("arigtaou", "ありgたおう", "ありがとう"),
+        ("ohayougozaimasu", "おはようございます", Optional<String>.none),
+        ("shiryouwookurimasu", "しりょうをおくります", Optional<String>.none),
+        ("10punmattekudasai", "10ぷんまってください", Optional<String>.none),
+        ("kaigiha15jikaradesu", "かいぎは15じからです", Optional<String>.none),
+        ("2026nen12gatsu31nichi", "2026ねん12がつ31にち", Optional<String>.none),
+        ("jikangatarimasen", "じかんがたりません", Optional<String>.none),
+        ("okanehatarimasuka", "おかねはたりますか", Optional<String>.none),
+        ("nandemokuemasu", "なんでもくえます", Optional<String>.none),
+        ("mizumoharimasen", "みずもはりません", Optional<String>.none),
+        ("koppuhawarimasen", "こっぷはわりません", Optional<String>.none),
+    ])
+    func realServerTypoConversionUsesAllGeneratedAlternatives(
+        input: String, original: String, corrected: String?
+    ) async throws {
+        let executable = try #require(ProcessInfo.processInfo.environment["CALLIOPE_SERVER_PATH"])
+        let dictionary = try #require(ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"])
+        try await withServer(executableURL: URL(fileURLWithPath: executable), arguments: [dictionary]) { fixture in
+            try await fixture.waitForStart()
+            var session = InputSession(correctsTypos: { true })
+            for character in input { _ = session.handle(.character(character)) }
+            let pendingN = input.hasSuffix("n") && !input.hasSuffix("nn")
+            #expect(session.markedText == (pendingN ? String(original.dropLast()) + "n" : original))
+            let effect = try #require(session.handle(.space(shift: false)).effect)
+            #expect(session.markedText == original)
+            guard case .requestConversion(let id, let reading, let segmentation, let context, let alternatives) = effect else { return }
+            if input.contains(where: { $0.isASCII && $0.isNumber }) {
+                #expect(alternatives == nil)
+            } else {
+                try #require(alternatives != nil)
+            }
+            let replies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
+            fixture.server.send(method: "convert", params: ConversionParams(
+                reading: reading, limit: 10, segmentation: segmentation, context: context, alternatives: alternatives
+            ), timeout: 30) { (result: Result<ConversionReply, ServerError>) in
+                replies.continuation.yield(result)
+            }
+            let reply = try await next(replies.stream, timeout: .seconds(30)).map { $0.result(isDrawableEmoji: { _ in false }) }
+            let conversion = try reply.get()
+            #expect(conversion.correctedReading == corrected)
+            #expect(conversion.segments.map(\.reading).joined() == (corrected ?? original))
+            #expect(session.receiveConversion(id: id, result: reply) != nil)
+            let selection = try #require(session.candidateSelection)
+            #expect(selection.correctionDisplayText == corrected.map { typoCorrectionDisplayText(original: original, corrected: $0) })
+            _ = session.handle(.backspace)
+            #expect(session.markedText == original)
+            if corrected != nil {
+                let retry = try #require(session.handle(.space(shift: false)).effect)
+                guard case .requestConversion(_, let reading, _, _, let alternatives) = retry else { return }
+                #expect(reading == original)
+                #expect(alternatives == nil)
+            }
         }
     }
 

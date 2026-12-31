@@ -4,21 +4,43 @@ public enum Segmentation: Equatable, Sendable {
     case resegmentTail([Int])
 }
 
+public struct ConversionAlternatives: Encodable, Equatable, Sendable {
+    public let swaps: [String]
+    public let others: [String]
+
+    public init(swaps: [String], others: [String]) {
+        self.swaps = swaps
+        self.others = others
+    }
+
+    var isEmpty: Bool { swaps.isEmpty && others.isEmpty }
+
+    init(_ readings: [TypedReading]) {
+        swaps = readings.filter { $0.typoKind == .swap }.map(\.text)
+        others = readings.filter { $0.typoKind == .other }.map(\.text)
+    }
+}
+
 public struct ConversionParams: Encodable, Sendable {
     public let reading: String
     public let limit: Int
     public let segmentation: Segmentation
     public let context: String
+    public let alternatives: ConversionAlternatives?
 
-    public init(reading: String, limit: Int, segmentation: Segmentation, context: String) {
+    public init(
+        reading: String, limit: Int, segmentation: Segmentation, context: String,
+        alternatives: ConversionAlternatives? = nil
+    ) {
         self.reading = reading
         self.limit = limit
         self.segmentation = segmentation
         self.context = context
+        self.alternatives = alternatives.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private enum CodingKeys: String, CodingKey {
-        case reading, limit, boundaries, context
+        case reading, limit, boundaries, context, alternatives
         case resegmentTail = "resegment_tail"
     }
 
@@ -27,6 +49,7 @@ public struct ConversionParams: Encodable, Sendable {
         try container.encode(reading, forKey: .reading)
         try container.encode(limit, forKey: .limit)
         try container.encode(context, forKey: .context)
+        try container.encodeIfPresent(alternatives, forKey: .alternatives)
         switch segmentation {
         case .automatic:
             break
@@ -42,7 +65,13 @@ public struct ConversionParams: Encodable, Sendable {
 
 public struct ConversionReply: Decodable, Sendable {
     let segments: [Segment]
+    let correctedReading: String?
     private static let maxEmojiPerSegment = 10
+
+    private enum CodingKeys: String, CodingKey {
+        case segments
+        case correctedReading = "corrected_reading"
+    }
 
     struct Segment: Decodable, Sendable {
         let reading: String
@@ -62,15 +91,17 @@ public struct ConversionReply: Decodable, Sendable {
                 }
             }
             return ConversionSegment(reading: segment.reading, candidates: candidates)
-        })
+        }, correctedReading: correctedReading)
     }
 }
 
 public struct ConversionResult: Sendable {
     public let segments: [ConversionSegment]
+    public let correctedReading: String?
 
-    init(segments: [ConversionSegment]) {
+    init(segments: [ConversionSegment], correctedReading: String? = nil) {
         self.segments = segments
+        self.correctedReading = correctedReading
     }
 }
 

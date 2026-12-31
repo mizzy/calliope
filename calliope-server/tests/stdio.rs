@@ -331,3 +331,23 @@ fn real_dictionary_convert_returns_emoji_separately_from_candidates() {
             .all(|entry| entry["surface"] != "🍣")
     );
 }
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn typo_correction_does_not_write_input_or_readings_to_stderr() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH").expect("make testで実行してください。");
+    let requests = [
+        ("おねぎあします", "おねがいします"),
+        ("ありgたおう", "ありがとう"),
+    ].iter().map(|(reading, corrected)| {
+        format!("{}\n", json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": {
+            "reading": reading, "context": "秘密の入力", "alternatives": {"swaps": [corrected], "others": []},
+        }}))
+    }).collect::<String>();
+    let output = exchange(Some(Path::new(&path)), requests.as_bytes());
+    assert!(output.stderr.is_empty());
+    let replies = replies(&output);
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0]["result"]["corrected_reading"], "おねがいします");
+    assert_eq!(replies[1]["result"]["corrected_reading"], "ありがとう");
+}

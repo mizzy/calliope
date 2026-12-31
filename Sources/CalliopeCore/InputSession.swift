@@ -53,7 +53,10 @@ public enum Key: Equatable, Sendable {
 }
 
 public enum InputEffect: Equatable, Sendable {
-    case requestConversion(id: Int, reading: String, segmentation: Segmentation, context: String)
+    case requestConversion(
+        id: Int, reading: String, segmentation: Segmentation, context: String,
+        alternatives: ConversionAlternatives? = nil
+    )
 }
 
 public struct InputUpdate: Sendable {
@@ -73,11 +76,13 @@ public struct CandidateSelection: Equatable, Sendable {
     public private(set) var candidates: [String]
     public private(set) var index = 0
     public private(set) var transformRowCount = 0
+    public fileprivate(set) var correctionDisplayText: String?
     public var selectedCandidate: String { candidates[index] }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.index == rhs.index && lhs.transformRowCount == rhs.transformRowCount
             && lhs.candidates.map(scalars) == rhs.candidates.map(scalars)
+            && lhs.correctionDisplayText == rhs.correctionDisplayText
     }
 
     fileprivate init?(reading: String, candidates: [String]) {
@@ -115,6 +120,35 @@ public struct CandidateSelection: Equatable, Sendable {
     }
 }
 
+private enum SelectionReading: Equatable {
+    case original(TypedReading)
+    case corrected(TypedReading, original: TypedReading)
+
+    init?(original: TypedReading, corrected: String?, alternatives: [TypedReading]) {
+        if let corrected {
+            guard let reading = alternatives.first(where: {
+                $0.text.unicodeScalars.elementsEqual(corrected.unicodeScalars)
+            }) else { return nil }
+            self = .corrected(reading, original: original)
+        } else {
+            self = .original(original)
+        }
+    }
+
+    var value: TypedReading {
+        switch self {
+        case .original(let reading), .corrected(let reading, _): return reading
+        }
+    }
+
+    var correctionDisplayText: String? {
+        if case .corrected(let reading, let original) = self {
+            return typoCorrectionDisplayText(original: original.text, corrected: reading.text)
+        }
+        return nil
+    }
+}
+
 /// 空でない文節列、元の読み、範囲内の注目位置を一緒に保持する。
 private struct SegmentSelection: Equatable {
     private struct Segment: Equatable {
@@ -122,11 +156,13 @@ private struct SegmentSelection: Equatable {
         var selection: CandidateSelection
     }
 
-    let reading: TypedReading
+    let source: SelectionReading
+    var reading: TypedReading { source.value }
     private var segments: [Segment]
     private var focusedIndex = 0
 
-    init?(reading: TypedReading, segments: [ConversionSegment]) {
+    init?(source: SelectionReading, segments: [ConversionSegment]) {
+        let reading = source.value
         guard !segments.isEmpty,
               segments.map(\.reading).joined().unicodeScalars.elementsEqual(reading.text.unicodeScalars) else { return nil }
         var normalized: [Segment] = []
@@ -135,12 +171,12 @@ private struct SegmentSelection: Equatable {
                   let selection = CandidateSelection(reading: segment.reading, candidates: segment.candidates) else { return nil }
             normalized.append(Segment(reading: segment.reading, selection: selection))
         }
-        self.reading = reading
+        self.source = source
         self.segments = normalized
     }
 
     init(reading: TypedReading, transform: ScriptTransform) {
-        self.reading = reading
+        source = .original(reading)
         segments = [Segment(reading: reading.text, selection: CandidateSelection(
             reading: reading.text, typed: reading.typed,
             transform: transform
@@ -148,7 +184,11 @@ private struct SegmentSelection: Equatable {
     }
 
     var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
-    var candidateSelection: CandidateSelection { segments[focusedIndex].selection }
+    var candidateSelection: CandidateSelection {
+        var selection = segments[focusedIndex].selection
+        selection.correctionDisplayText = source.correctionDisplayText
+        return selection
+    }
     var focusedRange: NSRange {
         NSRange(
             location: segments[..<focusedIndex].reduce(0) { $0 + $1.selection.selectedCandidate.utf16.count },
@@ -195,7 +235,7 @@ private struct SegmentSelection: Equatable {
     }
 
     func replacingTail(with segments: [ConversionSegment], focusedLength: Int) -> Self? {
-        guard var replacement = Self(reading: reading, segments: segments),
+        guard var replacement = Self(source: source, segments: segments),
               replacement.segments.indices.contains(focusedIndex),
               replacement.segments[focusedIndex].reading.unicodeScalars.count == focusedLength else { return nil }
         for index in 0..<focusedIndex {
@@ -213,7 +253,7 @@ struct InputSession {
     static let fullWidthSpace = "\u{3000}"
     private enum State {
         case composing(RomajiConverter)
-        case converting(reading: TypedReading, requestID: Int)
+        case converting(reading: TypedReading, alternatives: [TypedReading], requestID: Int)
         case selecting(SegmentSelection)
         case resizing(previous: SegmentSelection, requestID: Int, focusedLength: Int)
     }
@@ -225,6 +265,8 @@ struct InputSession {
         }
     }
     private var nextRequestID = 0
+    private let correctsTypos: () -> Bool
+    private var rejectedCorrection: String?
     private(set) var context = ""
 
     /// 遅れて届く候補クリックの対象。移動や伸縮後に同じ表示へ戻っても再利用しない。
@@ -243,7 +285,7 @@ struct InputSession {
     var markedText: String {
         switch state {
         case .composing(let converter): return converter.markedText
-        case .converting(let reading, _): return reading.text
+        case .converting(let reading, _, _): return reading.text
         case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }
@@ -269,7 +311,9 @@ struct InputSession {
         }
     }
 
-    init() {}
+    init(correctsTypos: @escaping () -> Bool) {
+        self.correctsTypos = correctsTypos
+    }
 
     mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
@@ -280,6 +324,7 @@ struct InputSession {
         switch (state, key) {
         case (.composing(var converter), .character(let character)):
             converter.append(character)
+            if scalars(converter.markedText) != scalars(before) { rejectedCorrection = nil }
             state = .composing(converter)
         case (.composing(var converter), .space) where converter.keepsAlphabet:
             converter.append(" ")
@@ -289,9 +334,13 @@ struct InputSession {
                 handled = false
             } else {
                 let reading = converter.flush()
+                let alternatives = correctsTypos() && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
                 nextRequestID += 1
-                state = .converting(reading: reading, requestID: nextRequestID)
-                effect = .requestConversion(id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context)
+                state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
+                effect = .requestConversion(
+                    id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context,
+                    alternatives: alternatives.isEmpty ? nil : ConversionAlternatives(alternatives)
+                )
             }
         case (.composing(var converter), .transform(let transform)):
             if before.isEmpty {
@@ -337,14 +386,21 @@ struct InputSession {
             var converter = RomajiConverter()
             converter.append(character)
             state = .composing(converter)
-        case (.converting(let reading, _), .escape), (.converting(let reading, _), .backspace):
+        case (.converting(let reading, _, _), .escape), (.converting(let reading, _, _), .backspace):
             // 仮名はローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。末尾に残った英小文字は次の入力とつながる。
             state = .composing(RomajiConverter(composed: reading))
         case (.selecting(let selection), .escape), (.selecting(let selection), .backspace),
              (.resizing(let selection, _, _), .escape), (.resizing(let selection, _, _), .backspace):
-            state = .composing(RomajiConverter(composed: selection.reading))
+            switch selection.source {
+            case .original(let reading):
+                state = .composing(RomajiConverter(composed: reading))
+            case .corrected(_, let original):
+                rejectedCorrection = original.text
+                state = .composing(RomajiConverter(composed: original))
+            }
         case (.composing(var converter), .backspace):
             converter.backspace()
+            if scalars(converter.markedText) != scalars(before) { rejectedCorrection = nil }
             state = .composing(converter)
             handled = !before.isEmpty
         case (.composing, .escape):
@@ -368,15 +424,17 @@ struct InputSession {
         let before = markedText
         let rangeBefore = focusedSegmentRange
         switch state {
-        case .converting(let reading, let requestID) where id == requestID:
+        case .converting(let reading, let alternatives, let requestID) where id == requestID:
             if case .success(let conversion) = result,
-               let selection = SegmentSelection(reading: reading, segments: conversion.segments) {
+               let source = SelectionReading(original: reading, corrected: conversion.correctedReading, alternatives: alternatives),
+               let selection = SegmentSelection(source: source, segments: conversion.segments) {
                 state = .selecting(selection)
             } else {
                 state = .composing(RomajiConverter(composed: reading))
             }
         case .resizing(let previous, let requestID, let focusedLength) where id == requestID:
             if case .success(let conversion) = result,
+               conversion.correctedReading == nil,
                let selection = previous.replacingTail(with: conversion.segments, focusedLength: focusedLength) {
                 state = .selecting(selection)
             } else {
@@ -414,7 +472,7 @@ struct InputSession {
         case .composing(var converter):
             let text = converter.flush().text
             return text.isEmpty ? nil : text
-        case .converting(let reading, _): return reading.text
+        case .converting(let reading, _, _): return reading.text
         case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
         }
     }
