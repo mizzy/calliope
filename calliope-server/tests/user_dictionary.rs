@@ -107,6 +107,8 @@ fn sync_arguments_start_sync_without_using_user_git_configuration() {
         .arg(&remote)
         .arg("--sync-state")
         .arg(&state)
+        .arg("--zenz-model")
+        .arg(directory.0.join("秘密のモデル.gguf"))
         .arg("--sync-approved")
         .arg(&remote)
         .stdin(Stdio::piped())
@@ -138,7 +140,7 @@ fn sync_arguments_start_sync_without_using_user_git_configuration() {
     assert!(output.status.success());
     assert_eq!(output.stdout, "あい\t同期する語\n".as_bytes());
     assert!(state.is_dir());
-    assert!(server.finish().is_empty());
+    assert_eq!(server.finish(), "event=reranker_model_missing\n");
 }
 
 impl Server {

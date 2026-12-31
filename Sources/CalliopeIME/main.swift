@@ -38,6 +38,7 @@ let conversionServer = ServerProcess(
     arguments: [
         resourceURL.appendingPathComponent("dict/calliope.dict").path,
         configuredUserDictionaryPath,
+        "--zenz-model", zenzModelPath(homeDirectory: NSHomeDirectory()),
     ] + userDictionarySyncArguments(
         remote: UserDefaults.standard.string(forKey: "UserDictionarySyncRemote"),
         approvedRemote: UserDefaults.standard.string(forKey: "UserDictionarySyncApprovedRemote"),

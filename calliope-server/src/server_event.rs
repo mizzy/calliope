@@ -13,6 +13,7 @@ pub(super) enum ServerEvent {
     IoFailed(io::ErrorKind),
     Panic(PanicLocation),
     RerankerLoaded,
+    RerankerModelMissing,
     RerankerLoadFailed(LoadError),
     RerankerScoreFailed(ScoreError),
     RerankerTimeout,
@@ -48,8 +49,15 @@ impl fmt::Display for ServerEvent {
             }
             Self::IoFailed(reason) => write!(f, "event=io_failed reason={reason:?}"),
             Self::RerankerLoaded => f.write_str("event=reranker_loaded"),
-            Self::RerankerLoadFailed(reason) => {
+            Self::RerankerModelMissing => f.write_str("event=reranker_model_missing"),
+            Self::RerankerLoadFailed(LoadError::Failed(reason)) => {
                 write!(f, "event=reranker_load_failed reason={reason:?}")
+            }
+            Self::RerankerLoadFailed(LoadError::MetalUnavailable) => {
+                f.write_str("event=reranker_load_failed reason=MetalUnavailable")
+            }
+            Self::RerankerScoreFailed(ScoreError::Failed(reason)) => {
+                write!(f, "event=reranker_score_failed reason={reason:?}")
             }
             Self::RerankerScoreFailed(reason) => {
                 write!(f, "event=reranker_score_failed reason={reason:?}")
@@ -205,6 +213,8 @@ mod tests {
             ServerEvent::UserDictionaryLoadFailed(error.kind()),
             ServerEvent::IoFailed(error.kind()),
             ServerEvent::SyncFailed(SyncError::Dictionary(message.to_owned())),
+            ServerEvent::RerankerLoadFailed(LoadError::Failed(error.kind())),
+            ServerEvent::RerankerScoreFailed(ScoreError::Failed(error.kind())),
         ] {
             let line = event.to_string();
             assert!(line.starts_with("event="));
@@ -213,6 +223,33 @@ mod tests {
                 assert!(!line.contains(secret), "{line}");
             }
         }
+    }
+
+    #[test]
+    fn reranker_failures_display_only_fixed_reasons() {
+        for reason in [
+            io::ErrorKind::InvalidInput,
+            io::ErrorKind::InvalidData,
+            io::ErrorKind::PermissionDenied,
+            io::ErrorKind::Other,
+        ] {
+            assert_eq!(
+                ServerEvent::RerankerLoadFailed(LoadError::Failed(reason)).to_string(),
+                format!("event=reranker_load_failed reason={reason:?}")
+            );
+            assert_eq!(
+                ServerEvent::RerankerScoreFailed(ScoreError::Failed(reason)).to_string(),
+                format!("event=reranker_score_failed reason={reason:?}")
+            );
+        }
+        assert_eq!(
+            ServerEvent::RerankerModelMissing.to_string(),
+            "event=reranker_model_missing"
+        );
+        assert_eq!(
+            ServerEvent::RerankerLoadFailed(LoadError::MetalUnavailable).to_string(),
+            "event=reranker_load_failed reason=MetalUnavailable"
+        );
     }
 
     #[test]
