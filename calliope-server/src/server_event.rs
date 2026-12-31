@@ -1,3 +1,4 @@
+use crate::reranker::{LoadError, ScoreError};
 use calliope_sync::SyncError;
 use std::fmt;
 use std::io::{self, Write};
@@ -11,6 +12,10 @@ pub(super) enum ServerEvent {
     SyncFailed(SyncError),
     IoFailed(io::ErrorKind),
     Panic(PanicLocation),
+    RerankerLoaded,
+    RerankerLoadFailed(LoadError),
+    RerankerScoreFailed(ScoreError),
+    RerankerTimeout,
 }
 
 impl ServerEvent {
@@ -42,6 +47,14 @@ impl fmt::Display for ServerEvent {
                 Ok(())
             }
             Self::IoFailed(reason) => write!(f, "event=io_failed reason={reason:?}"),
+            Self::RerankerLoaded => f.write_str("event=reranker_loaded"),
+            Self::RerankerLoadFailed(reason) => {
+                write!(f, "event=reranker_load_failed reason={reason:?}")
+            }
+            Self::RerankerScoreFailed(reason) => {
+                write!(f, "event=reranker_score_failed reason={reason:?}")
+            }
+            Self::RerankerTimeout => f.write_str("event=reranker_timeout"),
             Self::Panic(location) => {
                 write!(
                     f,

@@ -163,8 +163,14 @@ fn consecutive_changes_are_debounced_and_periodic_sync_needs_no_changes() {
     for (index, surface) in ["亜", "伊", "宇"].into_iter().enumerate() {
         let request = json!({"jsonrpc":"2.0","id":1,"method":"register_user_word","params":{"reading":"あ","surface":surface}});
         let response: Value = serde_json::from_str(
-            &crate::handle_line(request.to_string().as_bytes(), None, &file, Some(&worker))
-                .unwrap(),
+            &crate::handle_line(
+                request.to_string().as_bytes(),
+                None,
+                &file,
+                Some(&worker),
+                None,
+            )
+            .unwrap(),
         )
         .unwrap();
         assert!(response.get("error").is_none());
@@ -271,7 +277,7 @@ fn sync_stdio_child() {
     });
     let dictionary =
         crate::Dictionary::load(std::env::var_os("CALLIOPE_TEST_DICTIONARY").unwrap()).unwrap();
-    crate::serve(Some(&dictionary), &file, worker.as_ref()).unwrap();
+    crate::serve(Some(&dictionary), &file, worker.as_ref(), None).unwrap();
     std::process::exit(0);
 }
 

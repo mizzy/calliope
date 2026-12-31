@@ -1275,9 +1275,14 @@ mod tests {
             ("delete_user_word", json!([])),
         ] {
             let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":{"reading":"よみ","surface":"登録語"}});
-            let response =
-                crate::handle_line(request.to_string().as_bytes(), None, &dictionary, None)
-                    .unwrap();
+            let response = crate::handle_line(
+                request.to_string().as_bytes(),
+                None,
+                &dictionary,
+                None,
+                None,
+            )
+            .unwrap();
             let response: Value = serde_json::from_str(&response).unwrap();
             assert_eq!(
                 response["result"],

@@ -3,6 +3,115 @@ import Testing
 @testable import CalliopeCore
 
 struct ClientCompositionTests {
+    @Test(arguments: [false, true])
+    func focusCommitWithoutCompositionClearsContext(hasClient: Bool) throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        #expect(composition.markedText.isEmpty)
+        composition.commitComposition(client: hasClient ? client : nil)
+        type("ma", into: composition, client: client)
+        #expect(try requestContext(composition.handle(.space(shift: false), client: client)).isEmpty)
+    }
+
+    @Test(arguments: [Key.escape, .backspace], [false, true])
+    func cancelledConversionKeepsCommittedContext(key: Key, selecting: Bool) throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        type("masani", into: composition, client: client)
+        let id = try requestID(composition.handle(.space(shift: false), client: client))
+        if selecting {
+            #expect(composition.receiveConversion(id: id, result: conversion(reading: "まさに"), client: client) != nil)
+        }
+        #expect(composition.handle(key, client: client).handled)
+        #expect(composition.stateKind == "composing")
+        #expect(try requestContext(composition.handle(.space(shift: false), client: client)) == "まえ")
+    }
+
+    @Test(arguments: [ServerError.timeout, .disconnected, .invalidResponse])
+    func failedConversionKeepsCommittedContext(error: ServerError) throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        type("ma", into: composition, client: client)
+        let id = try requestID(composition.handle(.space(shift: false), client: client))
+        #expect(composition.receiveConversion(id: id, result: .failure(error), client: client) != nil)
+        #expect(composition.stateKind == "composing")
+        #expect(try requestContext(composition.handle(.space(shift: false), client: client)) == "まえ")
+    }
+
+    @Test
+    func candidateClickKeepsCommittedContext() throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        type("masani", into: composition, client: client)
+        let id = try requestID(composition.handle(.space(shift: false), client: client))
+        #expect(composition.receiveConversion(id: id, result: conversion(reading: "まさに"), client: client) != nil)
+        #expect(composition.selectCandidate(at: 1, generation: composition.candidateGeneration, client: client) != nil)
+        #expect(composition.markedText == "間")
+        #expect(try requestContext(composition.handle(.left(shift: true), client: client)) == "まえ")
+    }
+
+    @Test
+    func contextsBelongToIndividualClients() throws {
+        let first = ClientComposition()
+        let second = ClientComposition()
+        let firstClient = FakeCompositionClient()
+        let secondClient = FakeCompositionClient()
+        type("mae", into: first, client: firstClient)
+        _ = first.handle(.enter, client: firstClient)
+        type("ato", into: second, client: secondClient)
+        _ = second.handle(.enter, client: secondClient)
+        for (composition, client, expected) in [(first, firstClient, "まえ"), (second, secondClient, "あと")] {
+            type("ma", into: composition, client: client)
+            let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            #expect(context == expected)
+        }
+    }
+
+    @Test(arguments: [Key.enter, .space(shift: false), .other, .character("s")])
+    func lostCompositionClearsContextEvenWhenSessionHandleIsSkipped(key: Key) throws {
+        let composition = ClientComposition()
+        let client = FakeCompositionClient()
+        type("mae", into: composition, client: client)
+        _ = composition.handle(.enter, client: client)
+        type("ma", into: composition, client: client)
+        client.commitMarkedText()
+        _ = composition.handle(key, client: client)
+        type("a", into: composition, client: client)
+        let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+        guard case .requestConversion(_, _, _, let context) = effect else { return }
+        #expect(context.isEmpty)
+    }
+
+    @Test
+    func lostAlphabetSpaceAndFocusCommitClearContext() throws {
+        for focus in [false, true] {
+            let composition = ClientComposition()
+            let client = FakeCompositionClient()
+            type("mae", into: composition, client: client)
+            _ = composition.handle(.enter, client: client)
+            type("Claude", into: composition, client: client)
+            if focus {
+                composition.commitComposition(client: client)
+            } else {
+                client.commitMarkedText()
+                #expect(!composition.handle(.space(shift: false), client: client).handled)
+            }
+            type("a", into: composition, client: client)
+            let effect = try #require(composition.handle(.space(shift: false), client: client).effect)
+            guard case .requestConversion(_, _, _, let context) = effect else { return }
+            #expect(context.isEmpty)
+        }
+    }
+
     @Test(arguments: ["composing", "converting", "selecting", "resizing"], [
         NSRange(location: NSNotFound, length: 0), NSRange(location: 0, length: 0),
     ])
@@ -620,10 +729,18 @@ struct ClientCompositionTests {
 
     private func requestID(_ result: KeyResult) throws -> Int {
         let effect = try #require(result.effect)
-        guard case .requestConversion(let id, _, _) = effect else {
+        guard case .requestConversion(let id, _, _, _) = effect else {
             throw ServerError.invalidRequest
         }
         return id
+    }
+
+    private func requestContext(_ result: KeyResult) throws -> String {
+        let effect = try #require(result.effect)
+        guard case .requestConversion(_, _, _, let context) = effect else {
+            throw ServerError.invalidRequest
+        }
+        return context
     }
 
     private func type(_ input: String, into composition: ClientComposition, client: FakeCompositionClient) {

@@ -1,10 +1,13 @@
 //! 辞書と接続コストを使うかな漢字変換。
 //! 入力は最大200Unicodeスカラー値、通常候補数は1〜100件。
-//! 全文候補はlimit件まで。文節では通常候補とは別に登録語の形も返す。
+//! 全文候補は通常limit件まで。文節では通常候補とは別に登録語の形も返す。
 //! 読み全体に一致するユーザー語は行順で先頭に置く。
 //! 文中の文節ではラティスの1位を保ち、一致するユーザー語を行順で続ける。
 //! limitが2以上なら登録表記をすべて返し、文節と登録語に一致する全文では読み自体も含める。
 //! 読み自体も通常候補の上限に数える。limitが1なら登録表記を含めて全体で1件。
+//! convert_withは半角の別形を足す前の全文候補を辞書順で選ぶ関数へ渡す。None・範囲外・0番はconvertと同じ。
+//! 読み全体が登録語なら選ばず、辞書1位の登録語ノードをすべて含む候補だけを渡す。
+//! 選択時は区切りをExactにしたconvertの文節候補と元の全文候補を保ち、選んだ表記・半角の別形を先頭へ移す。上限は2件まで超えてよい。
 //! 文節の読みが完全一致する絵文字はemojiに原本の行順ですべて返す。
 //! 描画可否・重複・追加数はクライアントで判定する。
 //! limitが1ならemojiは空とし、文節分割のラティス・N-bestと全文候補にも含めない。
@@ -670,10 +673,91 @@ fn select_candidates(
     candidates
 }
 
+fn choose_path_index(
+    lattice: &Lattice<'_>,
+    paths: &[Path],
+    choose: impl FnOnce(&[&str]) -> Option<usize>,
+) -> usize {
+    if paths.len() < 2 {
+        return 0;
+    }
+    let required: Vec<_> = paths[0]
+        .nodes
+        .iter()
+        .copied()
+        .filter(|&index| lattice.nodes[index].is_user)
+        .collect();
+    let indices: Vec<_> = paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| required.iter().all(|index| path.nodes.contains(index)))
+        .map(|(index, _)| index)
+        .collect();
+    if indices.len() < 2 {
+        return 0;
+    }
+    let surfaces: Vec<_> = indices
+        .iter()
+        .map(|&index| paths[index].surface.as_str())
+        .collect();
+    choose(&surfaces)
+        .and_then(|index| indices.get(index).copied())
+        .unwrap_or(0)
+}
+
+fn segment_cuts(
+    lattice: &Lattice<'_>,
+    request: &ConversionRequest<'_>,
+    best: &Path,
+    whole_user_reading: bool,
+) -> Vec<usize> {
+    let mut cuts = request.forced_cuts.clone();
+    // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
+    if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
+        // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
+        cuts.pop();
+        for pair in best.nodes.windows(2) {
+            let previous = lattice
+                .dictionary
+                .pos_class(lattice.nodes[pair[0]].rid)
+                .expect("検証済みの品詞ID");
+            let current = &lattice.nodes[pair[1]];
+            if current.start > tail_start
+                && starts_bunsetsu(
+                    previous,
+                    lattice
+                        .dictionary
+                        .pos_class(current.lid)
+                        .expect("検証済みの品詞ID"),
+                )
+            {
+                cuts.push(current.start);
+            }
+        }
+        cuts.push(request.reading.len());
+    }
+    cuts
+}
+
+fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
+    candidates.retain(|candidate| !surfaces.contains(candidate));
+    surfaces.append(candidates);
+    *candidates = surfaces;
+}
+
 pub fn convert(
     dictionary: &Dictionary,
     user: &UserDictionary,
     request: &ConversionRequest<'_>,
+) -> Conversion {
+    convert_with(dictionary, user, request, |_| None)
+}
+
+pub fn convert_with(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    request: &ConversionRequest<'_>,
+    choose: impl FnOnce(&[&str]) -> Option<usize>,
 ) -> Conversion {
     if request.reading.is_empty() {
         return Conversion {
@@ -687,27 +771,46 @@ pub fn convert(
     let whole_user_reading =
         request.forced_cuts.len() == 2 && user.lookup(request.reading).next().is_some();
     let paths = lattice.nbest(request.limit);
-    let best = &paths[0];
-    let mut cuts = request.forced_cuts.clone();
-    // 読み全体が登録語なら、指定境界がないときは自動で区切らない。
-    if let Some(tail_start) = request.automatic_tail_start.filter(|_| !whole_user_reading) {
-        // 最後の指定境界までは厳密に保ち、その後ろだけ通常の文節分割を行う。
-        cuts.pop();
-        for pair in best.nodes.windows(2) {
-            let previous = dictionary
-                .pos_class(lattice.nodes[pair[0]].rid)
-                .expect("検証済みの品詞ID");
-            let current = &lattice.nodes[pair[1]];
-            if current.start > tail_start
-                && starts_bunsetsu(
-                    previous,
-                    dictionary.pos_class(current.lid).expect("検証済みの品詞ID"),
-                )
-            {
-                cuts.push(current.start);
-            }
+    let selected = if whole_user_reading {
+        0
+    } else {
+        choose_path_index(&lattice, &paths, choose)
+    };
+    let best = &paths[selected];
+    let cuts = segment_cuts(&lattice, request, best, whole_user_reading);
+    if selected != 0 {
+        let exact_request = ConversionRequest {
+            reading: request.reading,
+            char_offsets: request.char_offsets.clone(),
+            forced_cuts: cuts.clone(),
+            automatic_tail_start: None,
+            limit: request.limit,
+        };
+        let mut result = convert(dictionary, user, &exact_request);
+        for (segment, range) in result.segments.iter_mut().zip(cuts.windows(2)) {
+            put_first(
+                &mut segment.candidates,
+                lattice
+                    .candidates(&lattice.segment_path(best, range), &[], 2)
+                    .into_iter()
+                    .map(|candidate| candidate.surface)
+                    .collect(),
+            );
         }
-        cuts.push(request.reading.len());
+        result.candidates = lattice
+            .candidates(&paths[0], &paths, request.limit)
+            .into_iter()
+            .map(|candidate| candidate.surface)
+            .collect();
+        put_first(
+            &mut result.candidates,
+            lattice
+                .candidates(best, &[], 2)
+                .into_iter()
+                .map(|candidate| candidate.surface)
+                .collect(),
+        );
+        return result;
     }
     let normal_context = has_user_nodes.then(|| {
         let context_request = ConversionRequest {

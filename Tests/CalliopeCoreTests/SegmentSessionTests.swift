@@ -516,7 +516,7 @@ struct SegmentSessionTests {
         let request = try request(session.handle(.right(shift: true)))
         #expect(request.segmentation == .exact([]))
         let data = try JSONEncoder().encode(ConversionParams(
-            reading: request.reading, limit: 10, segmentation: request.segmentation
+            reading: request.reading, limit: 10, segmentation: request.segmentation, context: request.context
         ))
         let params = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(params["reading"] as? String == "あい")
@@ -679,11 +679,11 @@ struct SegmentSessionTests {
         return (session, request.id)
     }
 
-    private func request(_ result: KeyResult) throws -> (id: Int, reading: String, segmentation: Segmentation) {
+    private func request(_ result: KeyResult) throws -> (id: Int, reading: String, segmentation: Segmentation, context: String) {
         let effect = try #require(result.effect)
         switch effect {
-        case .requestConversion(let id, let reading, let segmentation):
-            return (id, reading, segmentation)
+        case .requestConversion(let id, let reading, let segmentation, let context):
+            return (id, reading, segmentation, context)
         }
     }
 

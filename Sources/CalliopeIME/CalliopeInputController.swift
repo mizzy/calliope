@@ -140,10 +140,10 @@ class CalliopeInputController: IMKInputController {
 
     private func perform(_ effect: InputEffect, client: IMKTextInput) {
         switch effect {
-        case .requestConversion(let id, let reading, let segmentation):
+        case .requestConversion(let id, let reading, let segmentation, let context):
             // 2秒で初回は読みの編集、伸縮時は直前の選択に戻す。キー処理は応答を待たない。
             conversionServer.send(method: "convert", params: ConversionParams(
-                reading: reading, limit: 10, segmentation: segmentation
+                reading: reading, limit: 10, segmentation: segmentation, context: context
             ), timeout: 2) {
                 [weak self] (reply: Result<ConversionReply, ServerError>) in
                 guard let self else { return }

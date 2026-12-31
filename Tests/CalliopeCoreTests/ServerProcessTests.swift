@@ -122,14 +122,14 @@ struct ServerProcessTests {
             for character in input { _ = session.handle(.character(character)) }
             #expect(session.markedText == expectedReading)
             let effect = try #require(session.handle(.space(shift: false)).effect)
-            guard case .requestConversion(let id, let reading, let segmentation) = effect else {
+            guard case .requestConversion(let id, let reading, let segmentation, let context) = effect else {
                 Issue.record("Spaceで変換要求が必要")
                 return
             }
             #expect(reading == expectedReading)
             #expect(segmentation == .automatic)
             let replies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
-            fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10, segmentation: segmentation), timeout: 30) {
+            fixture.server.send(method: "convert", params: ConversionParams(reading: reading, limit: 10, segmentation: segmentation, context: context), timeout: 30) {
                 (result: Result<ConversionReply, ServerError>) in replies.continuation.yield(result)
             }
             #expect(session.markedText == reading)
@@ -153,14 +153,14 @@ struct ServerProcessTests {
             }
             for _ in 1..<segments.count { _ = session.handle(.left(shift: false)) }
             let resizeEffect = try #require(session.handle(.left(shift: true)).effect)
-            guard case .requestConversion(let resizeID, let resizeReading, let resizeSegmentation) = resizeEffect else {
+            guard case .requestConversion(let resizeID, let resizeReading, let resizeSegmentation, let resizeContext) = resizeEffect else {
                 Issue.record("Shift+左で再変換要求が必要")
                 return
             }
             #expect(resizeSegmentation == .resegmentTail([segments[0].reading.unicodeScalars.count - 1]))
             let resizedReplies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(
-                reading: resizeReading, limit: 10, segmentation: resizeSegmentation
+                reading: resizeReading, limit: 10, segmentation: resizeSegmentation, context: resizeContext
             ), timeout: 30) {
                 (result: Result<ConversionReply, ServerError>) in resizedReplies.continuation.yield(result)
             }
