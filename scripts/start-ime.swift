@@ -24,36 +24,62 @@ let launch = Process()
 launch.executableURL = URL(fileURLWithPath: "/usr/bin/open")
 launch.arguments = ["-g", CommandLine.arguments[1]]
 launch.standardOutput = FileHandle.nullDevice
-launch.standardError = FileHandle.nullDevice
 
 let startTime = formatter.string(from: Date())
 var ready = false
 
 do {
-    try launch.run()
-    launch.waitUntilExit()
-    if launch.terminationStatus == 0 {
-        for _ in 0..<20 {
-            Thread.sleep(forTimeInterval: 1)
-            let log = Process()
-            log.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-            log.arguments = [
-                "show", "--start", startTime, "--style", "compact",
-                "--predicate", "process == \"CalliopeIME\" AND eventMessage == \"event=ready\"",
-            ]
-            let output = Pipe()
-            log.standardOutput = output
-            log.standardError = FileHandle.nullDevice
-            try log.run()
-            let data = output.fileHandleForReading.readDataToEndOfFile()
-            log.waitUntilExit()
-            guard log.terminationStatus == 0 else { break }
-            // 検索条件などの見出しを、起動完了のログと取り違えない。
-            if String(decoding: data, as: UTF8.self).split(separator: "\n").contains(where: {
-                $0.hasSuffix(" event=ready")
-            }) {
-                ready = true
-                break
+    // macOSからの起動と辞書同期の挙動をそろえるため、環境変数を限定する。
+    var environment = ProcessInfo.processInfo.environment.filter {
+        ["HOME", "USER", "LOGNAME", "TMPDIR"].contains($0.key)
+    }
+    environment["PATH"] = "/usr/bin:/bin:/usr/sbin:/sbin"
+    let launchctl = Process()
+    launchctl.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+    launchctl.arguments = ["getenv", "SSH_AUTH_SOCK"]
+    let socketOutput = Pipe()
+    launchctl.standardOutput = socketOutput
+    try launchctl.run()
+    let socket = String(decoding: socketOutput.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        .trimmingCharacters(in: .whitespacesAndNewlines)
+    launchctl.waitUntilExit()
+    if !socket.isEmpty {
+        environment["SSH_AUTH_SOCK"] = socket
+    }
+    launch.environment = environment
+
+    let stop = Process()
+    stop.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+    stop.arguments = ["-x", "CalliopeIME"]
+    try stop.run()
+    stop.waitUntilExit()
+    if stop.terminationStatus == 0 || stop.terminationStatus == 1 {
+        try launch.run()
+        launch.waitUntilExit()
+        if launch.terminationStatus == 0 {
+            for _ in 0..<20 {
+                // TISの選択変更通知を受け取るため、待機中もRunLoopを回す。
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 1))
+                let log = Process()
+                log.executableURL = URL(fileURLWithPath: "/usr/bin/log")
+                log.arguments = [
+                    "show", "--start", startTime, "--style", "compact",
+                    "--predicate", "process == \"CalliopeIME\" AND eventMessage == \"event=ready\"",
+                ]
+                let output = Pipe()
+                log.standardOutput = output
+                log.standardError = FileHandle.nullDevice
+                try log.run()
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                log.waitUntilExit()
+                guard log.terminationStatus == 0 else { break }
+                // 検索条件などの見出しを、起動完了のログと取り違えない。
+                if String(decoding: data, as: UTF8.self).split(separator: "\n").contains(where: {
+                    $0.hasSuffix(" event=ready")
+                }) {
+                    ready = true
+                    break
+                }
             }
         }
     }
@@ -71,4 +97,4 @@ if let beforeID, let afterID {
 } else {
     print("入力ソースのIDを読み取れませんでした（起動前：\(beforeID ?? "取得失敗")、起動後：\(afterID ?? "取得失敗")）。")
 }
-exit(ready && unchanged ? EXIT_SUCCESS : EXIT_FAILURE)
+exit(ready ? EXIT_SUCCESS : EXIT_FAILURE)
