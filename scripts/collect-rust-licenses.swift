@@ -53,24 +53,22 @@ func run(_ arguments: [String]) throws -> Data {
 
 let fileManager = FileManager.default
 
-func files(in directory: URL) throws -> [URL] {
-    var readError: Error?
-    guard let entries = fileManager.enumerator(
-        at: directory, includingPropertiesForKeys: [.isRegularFileKey],
-        errorHandler: { _, error in
-            readError = error
-            return false
-        }
-    ) else {
+func files(in directory: URL) throws -> [String] {
+    // パス形式の列挙はエラーを通知しないので、各ディレクトリを別に読み取る。
+    _ = try fileManager.contentsOfDirectory(atPath: directory.path)
+    guard let entries = fileManager.enumerator(atPath: directory.path) else {
         throw LicenseError(description: "ファイル一覧を読み取れません。")
     }
-    var files: [URL] = []
-    for case let file as URL in entries {
-        if try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true {
-            files.append(file)
+    var files: [String] = []
+    for case let relativePath as String in entries {
+        let file = directory.appendingPathComponent(relativePath)
+        let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey])
+        if values.isDirectory == true {
+            _ = try fileManager.contentsOfDirectory(atPath: file.path)
+        } else if values.isRegularFile == true {
+            files.append(relativePath)
         }
     }
-    if let readError { throw readError }
     return files
 }
 
@@ -133,12 +131,13 @@ do {
         let root = URL(fileURLWithPath: package.manifestPath).deletingLastPathComponent().resolvingSymlinksInPath()
         let destination = output.appendingPathComponent(name, isDirectory: true)
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
-        let licenses = try files(in: root).filter { file in
-            prefixes.contains(where: { file.lastPathComponent.uppercased().hasPrefix($0) })
+        let licenses = try files(in: root).filter { relativePath in
+            let file = root.appendingPathComponent(relativePath)
+            return prefixes.contains(where: { file.lastPathComponent.uppercased().hasPrefix($0) })
                 && !sourceExtensions.contains(file.pathExtension.lowercased())
         }
-        for file in licenses {
-            let relativePath = String(file.path.dropFirst(root.path.count + 1))
+        for relativePath in licenses {
+            let file = root.appendingPathComponent(relativePath)
             let target = destination.appendingPathComponent(relativePath)
             try fileManager.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
             if fileManager.fileExists(atPath: target.path) {
