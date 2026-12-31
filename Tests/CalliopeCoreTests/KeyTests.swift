@@ -68,6 +68,7 @@ struct KeyTests {
         let (control, commandOrOption) = modifiers
         let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
                       shift: shift, control: control, commandOrOption: commandOrOption)
-        #expect(key == (control || commandOrOption ? .other : expected))
+        let modified = commandOrOption ? Key.other : (control && keyCode == 51 ? .forget : .other)
+        #expect(key == (control || commandOrOption ? modified : expected))
     }
 }

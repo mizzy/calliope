@@ -39,6 +39,7 @@ let conversionServer = ServerProcess(
         resourceURL.appendingPathComponent("dict/calliope.dict").path,
         configuredUserDictionaryPath,
         "--zenz-model", zenzModelPath(homeDirectory: NSHomeDirectory()),
+        "--learning", learningPath(homeDirectory: NSHomeDirectory()),
     ] + userDictionarySyncArguments(
         remote: UserDefaults.standard.string(forKey: "UserDictionarySyncRemote"),
         approvedRemote: UserDefaults.standard.string(forKey: "UserDictionarySyncApprovedRemote"),
@@ -46,11 +47,16 @@ let conversionServer = ServerProcess(
     ),
     log: logServerEvent
 )
+let learningClear = LearningClear(send: { completion in
+    conversionServer.send(method: "clear_learning", params: EmptyParams(), timeout: 2, completion: completion)
+}, log: logServerEvent)
+
 conversionServer.start {
     conversionServer.send(method: "ping", params: EmptyParams(), timeout: 5) { (result: Result<EmptyResult, ServerError>) in
         switch result {
         case .success:
             logServerEvent(.ready)
+            learningClear.serverReady()
         case .failure(let error):
             logServerEvent(.pingFailed(.init(error)))
         }

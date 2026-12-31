@@ -187,12 +187,29 @@ impl Reranker {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn choose(
         &self,
         context: &str,
         reading: &str,
         candidates: &[&str],
     ) -> Option<usize> {
+        let scores = self.score(context, reading, candidates)?;
+        let mut best = None;
+        for (index, score) in scores.iter().enumerate() {
+            if best.is_none_or(|previous| score > &scores[previous]) {
+                best = Some(index);
+            }
+        }
+        best
+    }
+
+    pub(super) fn score(
+        &self,
+        context: &str,
+        reading: &str,
+        candidates: &[&str],
+    ) -> Option<Vec<f64>> {
         // 読み込み中・採点中・停止後には仕事を積まず、辞書の順へ戻す。
         if self
             .idle
@@ -233,18 +250,12 @@ impl Reranker {
             if scores.iter().any(|score| !score.is_finite()) {
                 return Err(ScoreError::NonFinite);
             }
-            let mut best = None;
-            for (index, score) in scores.iter().enumerate() {
-                if best.is_none_or(|previous| score > &scores[previous]) {
-                    best = Some(index);
-                }
-            }
-            Ok(best)
+            Ok(scores)
         });
         match choice {
             Ok(choice) => {
                 *self.score_failure_logged.lock().unwrap() = false;
-                choice
+                Some(choice)
             }
             Err(reason) => {
                 let mut logged = self.score_failure_logged.lock().unwrap();
@@ -863,6 +874,7 @@ mod tests {
             &Mutex::new(crate::UserDictionaryFile::new(None, None)),
             None,
             Some(&reranker),
+            &mut crate::LearningFile::new(None, 0),
         )
         .unwrap();
         // 読み込み中や採点中でも、破棄でスレッドの終了を待たない。

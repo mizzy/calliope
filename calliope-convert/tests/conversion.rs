@@ -5,11 +5,902 @@ use calliope_convert::{
     Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, best_cost, convert,
     convert_with,
 };
+use calliope_convert::{LearnSegment, Learning, convert_with_learning, segment_words};
 use calliope_dict::Dictionary;
 use calliope_dict::user_dict::UserDictionary;
 use common::{assertions::assert_whole_path, real_dictionary};
 use std::fs;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+fn learned_segment(reading: &str, surface: &str, changed: bool) -> LearnSegment {
+    LearnSegment {
+        reading: reading.into(),
+        surface: surface.into(),
+        changed,
+    }
+}
+
+#[test]
+fn whole_learning_ignores_unselected_surface_changes_only_for_the_same_segmentation() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nを\t5\t5\t0\tを\nすこし\t3\t3\t0\t少し\nだけ\t5\t5\t0\tだけ\nみる\t3\t3\t0\t見る\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let reading = "はしをすこしだけみる";
+    for (segments, expected_change) in [
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけみる", "少しだけ見る", false),
+            ],
+            false,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", true),
+                learned_segment("すこしだけみる", "少しだけ見る", false),
+            ],
+            true,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけみる", "少しだけ見る", true),
+            ],
+            true,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけ", "少しだけ", false),
+                learned_segment("みる", "見る", false),
+            ],
+            true,
+        ),
+    ] {
+        let mut learning = Learning::default();
+        for now in [10, 11] {
+            learning.learn(
+                &dict,
+                &user,
+                reading,
+                &[
+                    learned_segment("はしを", "橋を", true),
+                    learned_segment("すこしだけみる", "少しだけ見る", false),
+                ],
+                now,
+            );
+        }
+        let saved = learning.whole[reading].clone();
+        let words = learning.words.clone();
+        assert_eq!(
+            learning.learn(&dict, &user, reading, &segments, 20),
+            expected_change
+        );
+        if expected_change {
+            let entry = &learning.whole[reading];
+            assert_eq!(entry.surface, "はしを少しだけ見る");
+            assert_eq!(entry.count, 1);
+            assert_eq!(entry.last_selected, 20);
+            assert_eq!(
+                entry.segments,
+                segments
+                    .iter()
+                    .map(|segment| (segment.reading.clone(), segment.surface.clone()))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(learning.whole[reading], saved);
+            assert_eq!(learning.words, words);
+        }
+    }
+}
+
+#[test]
+fn forced_segmentation_restores_whole_learning_only_for_matching_readings() {
+    let dict = dictionary(
+        "あ\t3\t3\t0\tA\nい\t3\t3\t0\tB\nあい\t1\t1\t10\tY\nあい\t1\t1\t1000\tX\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let automatic = convert(
+        &dict,
+        &user,
+        &ConversionRequest::new("あい", Automatic, 10).unwrap(),
+    );
+    assert_eq!(
+        automatic
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<Vec<_>>(),
+        ["あ", "い"]
+    );
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "あい",
+        &[learned_segment("あい", "X", true)],
+        1,
+    );
+    for limit in [1, 2, 10] {
+        for segmentation in [
+            Segmentation::Exact(&[]),
+            Segmentation::Exact(&[1]),
+            Segmentation::ResegmentTail(&[]),
+            Segmentation::ResegmentTail(&[1]),
+        ] {
+            let request = ConversionRequest::new("あい", segmentation, limit).unwrap();
+            for prefer_joined in [false, true] {
+                let mut before_scores = None;
+                let before = convert_with(&dict, &user, &request, |candidates| {
+                    before_scores =
+                        Some(candidates.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+                    prefer_joined
+                        .then(|| candidates.iter().position(|&s| s == "Y"))
+                        .flatten()
+                });
+                let scores = |candidates: &[&str]| {
+                    prefer_joined.then(|| {
+                        candidates
+                            .iter()
+                            .map(|&s| match s {
+                                "Y" => 100.0,
+                                "X" => -100.0,
+                                _ => 0.0,
+                            })
+                            .collect()
+                    })
+                };
+                let mut after_scores = None;
+                let after = convert_with_learning(
+                    &dict,
+                    &user,
+                    &request,
+                    Some(&learning),
+                    "",
+                    |candidates| {
+                        after_scores =
+                            Some(candidates.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+                        scores(candidates)
+                    },
+                );
+                assert_eq!(after_scores, before_scores);
+                if before
+                    .segments
+                    .iter()
+                    .map(|segment| segment.reading.as_str())
+                    .eq(["あい"])
+                {
+                    assert_eq!(after.candidates[0], "X");
+                    assert_eq!(after.segments.len(), 1);
+                    assert_eq!(after.segments[0].reading, "あい");
+                    assert_eq!(after.segments[0].candidates[0], "X");
+                    if limit > 1 {
+                        assert!(
+                            before.segments[0]
+                                .candidates
+                                .iter()
+                                .all(|surface| after.segments[0].candidates.contains(surface))
+                        );
+                    }
+                } else {
+                    assert_eq!(after, before);
+                }
+                if limit == 1 {
+                    assert_eq!(after.candidates.len(), 1);
+                    assert!(
+                        after
+                            .segments
+                            .iter()
+                            .all(|segment| segment.candidates.len() == 1)
+                    );
+                }
+                assert_eq!(
+                    convert_with_learning(&dict, &user, &request, None, "", scores),
+                    before
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn resegmented_tail_restores_every_saved_segment_without_changing_its_boundaries() {
+    let dict = dictionary(
+        "あ\t3\t3\t0\tA\nい\t3\t3\t0\tB\nう\t3\t3\t0\tC\nえ\t3\t3\t0\tD\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "あいうえ",
+        &[
+            learned_segment("あい", "X", false),
+            learned_segment("う", "U", false),
+            learned_segment("え", "V", false),
+        ],
+        1,
+    );
+    for limit in [1, 2] {
+        let request =
+            ConversionRequest::new("あいうえ", Segmentation::ResegmentTail(&[2]), limit).unwrap();
+        let before = convert(&dict, &user, &request);
+        let after =
+            convert_with_learning(&dict, &user, &request, Some(&learning), "", |candidates| {
+                assert!(!candidates.contains(&"XUV"));
+                None
+            });
+        assert_eq!(after.candidates[0], "XUV");
+        assert_eq!(
+            after
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            ["あい", "う", "え"]
+        );
+        assert_eq!(
+            after
+                .segments
+                .iter()
+                .map(|segment| segment.candidates[0].as_str())
+                .collect::<Vec<_>>(),
+            ["X", "U", "V"]
+        );
+        for (before, after) in before.segments.iter().zip(&after.segments) {
+            if limit == 1 {
+                assert_eq!(after.candidates.len(), 1);
+            } else {
+                assert!(
+                    before
+                        .candidates
+                        .iter()
+                        .all(|surface| after.candidates.contains(surface))
+                );
+            }
+        }
+        let different =
+            ConversionRequest::new("あいうえ", Segmentation::ResegmentTail(&[1]), limit).unwrap();
+        assert_eq!(
+            convert_with_learning(&dict, &user, &different, Some(&learning), "", |_| None),
+            convert(&dict, &user, &different)
+        );
+    }
+}
+
+#[test]
+fn forced_whole_learning_respects_full_and_partial_user_dictionary_words() {
+    use calliope_dict::user_dict::UserEntry;
+    let dict = dictionary("あ\t3\t3\t20000\tA\nい\t5\t5\t0\tB\n", &[]);
+    for full in [false, true] {
+        let user =
+            UserDictionary::new(
+                [UserEntry::new(if full { "あい" } else { "あ" }, "登録").unwrap()],
+            );
+        let mut learning = Learning::default();
+        learning.learn(
+            &dict,
+            &user,
+            "あい",
+            &[learned_segment("あい", "X", false)],
+            1,
+        );
+        for segmentation in [Segmentation::Exact(&[]), Segmentation::ResegmentTail(&[])] {
+            let request = ConversionRequest::new("あい", segmentation, 10).unwrap();
+            let before = convert(&dict, &user, &request);
+            assert!(before.candidates[0].contains("登録"));
+            assert_eq!(
+                convert_with_learning(&dict, &user, &request, Some(&learning), "", |_| None),
+                before
+            );
+        }
+        if full {
+            learning.learn(
+                &dict,
+                &user,
+                "あい",
+                &[
+                    learned_segment("あ", "X", false),
+                    learned_segment("い", "Z", false),
+                ],
+                2,
+            );
+            for segmentation in [Segmentation::Exact(&[1]), Segmentation::ResegmentTail(&[1])] {
+                let request = ConversionRequest::new("あい", segmentation, 10).unwrap();
+                assert_eq!(
+                    convert_with_learning(&dict, &user, &request, Some(&learning), "", |_| None),
+                    convert(&dict, &user, &request)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn one_word_learned_once_is_promoted_without_context_despite_a_larger_score_gap() {
+    let dict = dictionary("せいかく\t1\t1\t0\t正確\nせいかく\t1\t1\t100\t精確\n", &[]);
+    let user = UserDictionary::default();
+    let request = ConversionRequest::new("せいかく", Automatic, 2).unwrap();
+    assert_eq!(convert(&dict, &user, &request).candidates, ["正確", "精確"]);
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "せいかく",
+        &[learned_segment("せいかく", "精確", true)],
+        1,
+    );
+    assert_eq!(learning.whole["せいかく"].count, 1);
+    assert_eq!(learning.words["せいかく"].surface, "精確");
+    for gap in [5.0, 100.0] {
+        for (context, expected) in [("", "精確"), ("文脈", "正確")] {
+            let result = convert_with_learning(
+                &dict,
+                &user,
+                &request,
+                Some(&learning),
+                context,
+                |candidates| {
+                    assert_eq!(candidates, ["正確", "精確"]);
+                    Some(vec![0.0, -gap])
+                },
+            );
+            assert_eq!(result.candidates[0], expected);
+            assert_eq!(result.segments[0].candidates[0], expected);
+        }
+    }
+}
+
+#[test]
+fn whole_learning_takes_precedence_over_an_isolated_multi_word_candidate() {
+    let dict = dictionary("あ\t1\t1\t0\tA\nい\t1\t1\t0\tB\n", &[]);
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "あい",
+        &[learned_segment("あい", "AB", true)],
+        1,
+    );
+    for now in 2..=4 {
+        learning.learn(
+            &dict,
+            &user,
+            "あい",
+            &[learned_segment("あい", "Aい", true)],
+            now,
+        );
+    }
+    assert_eq!(learning.whole["あい"].count, 3);
+    assert_eq!(learning.words["あ"].surface, "A");
+    assert_eq!(learning.words["い"].surface, "B");
+    let request = ConversionRequest::new("あい", Automatic, 10).unwrap();
+    let result = convert_with_learning(&dict, &user, &request, Some(&learning), "", |candidates| {
+        Some(vec![0.0; candidates.len()])
+    });
+    assert_eq!(result.candidates[0], "Aい");
+    assert_eq!(result.segments[0].candidates[0], "Aい");
+}
+
+#[test]
+fn later_word_learning_does_not_override_a_remembered_whole_reading() {
+    let dict = dictionary(
+        "とうきょう\t1\t1\t0\t東京\nえき\t1\t1\t0\t駅\nえき\t1\t1\t100\t液\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    for now in 1..=3 {
+        learning.learn(
+            &dict,
+            &user,
+            "とうきょうえき",
+            &[learned_segment("とうきょうえき", "東京駅", true)],
+            now,
+        );
+    }
+    learning.learn(
+        &dict,
+        &user,
+        "えき",
+        &[learned_segment("えき", "液", true)],
+        4,
+    );
+    learning.learn(
+        &dict,
+        &user,
+        "とうきょう",
+        &[learned_segment("とうきょう", "東京", true)],
+        5,
+    );
+    assert_eq!(learning.words["えき"].surface, "液");
+    assert_eq!(learning.whole["とうきょうえき"].count, 3);
+    let request = ConversionRequest::new("とうきょうえき", Automatic, 10).unwrap();
+    let result = convert_with_learning(&dict, &user, &request, Some(&learning), "", |candidates| {
+        Some(vec![0.0; candidates.len()])
+    });
+    assert_eq!(result.candidates[0], "東京駅");
+}
+
+#[test]
+fn learned_half_width_forms_use_the_original_path_cost() {
+    let dict = dictionary("#\t6\t6\t0\t#\n", &[]);
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(&dict, &user, "#", &[learned_segment("#", "#", true)], 1);
+    let request = ConversionRequest::new("#", Automatic, 1).unwrap();
+    let result = convert_with_learning(&dict, &user, &request, Some(&learning), "文脈", |_| None);
+    assert_eq!(result.candidates[0], "#");
+    assert_eq!(result.segments[0].candidates[0], "#");
+    assert_eq!(result.candidates.len(), 1);
+    assert_eq!(result.segments[0].candidates.len(), 1);
+}
+
+#[test]
+fn whole_learning_preserves_all_segment_candidates_with_registered_words() {
+    use calliope_dict::user_dict::UserEntry;
+    use std::collections::BTreeSet;
+
+    let mut words: String = [
+        "この", "此の", "個の", "孤の", "呼の", "弧の", "戸の", "粉の", "子の", "小の",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(index, surface)| format!("この\t3\t3\t{}\t{surface}\n", index * 100))
+    .collect();
+    words.push_str("ほん\t1\t1\t0\t本\nほん\t1\t1\t10\t奔\nを\t5\t5\t0\tを\nよむ\t3\t3\t0\t読む\n");
+    let dict = dictionary(&words, &[]);
+    let user = UserDictionary::new(
+        ["湖野", "古野", "木野"].map(|surface| UserEntry::new("この", surface).unwrap()),
+    );
+    for limit in [2, 10] {
+        let request = ConversionRequest::new("このほんをよむ", Automatic, limit).unwrap();
+        let before = convert(&dict, &user, &request);
+        assert_eq!(
+            before
+                .segments
+                .iter()
+                .map(|segment| segment.reading.as_str())
+                .collect::<Vec<_>>(),
+            ["この", "ほんを", "よむ"]
+        );
+        assert_eq!(before.segments[0].candidates.len(), limit + 3);
+        let selected = &before.segments[1].candidates[1];
+        let segments: Vec<_> = before
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(index, segment)| {
+                learned_segment(
+                    &segment.reading,
+                    if index == 1 {
+                        selected
+                    } else {
+                        &segment.candidates[0]
+                    },
+                    index == 1,
+                )
+            })
+            .collect();
+        let mut learning = Learning::default();
+        learning.learn(&dict, &user, "このほんをよむ", &segments, 1);
+        let surface = &learning.whole["このほんをよむ"].surface;
+        let after = convert_with_learning(
+            &dict,
+            &user,
+            &request,
+            Some(&learning),
+            "文脈",
+            |candidates| {
+                assert!(candidates.contains(&surface.as_str()));
+                Some(vec![0.0; candidates.len()])
+            },
+        );
+        assert_eq!(&after.candidates[0], surface);
+        assert_eq!(&after.segments[1].candidates[0], selected);
+        assert_eq!(after.segments.len(), before.segments.len());
+        for (before, after) in before.segments.iter().zip(&after.segments) {
+            assert_eq!(after.reading, before.reading);
+            assert_eq!(
+                after.candidates.iter().collect::<BTreeSet<_>>(),
+                before.candidates.iter().collect::<BTreeSet<_>>()
+            );
+        }
+    }
+}
+
+#[test]
+fn changed_segment_discards_a_stale_whole_word_even_without_a_new_single_word() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nは\t1\t1\t100\t葉\nし\t1\t1\t100\t市\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let request = ConversionRequest::new("はし", Automatic, 10).unwrap();
+    for surface in ["はし", "葉市", "辞書にない表記"] {
+        let mut learning = Learning::default();
+        learning.learn(
+            &dict,
+            &user,
+            "はし",
+            &[learned_segment("はし", "橋", true)],
+            1,
+        );
+        learning.learn(
+            &dict,
+            &user,
+            "はし",
+            &[learned_segment("はし", surface, true)],
+            2,
+        );
+        assert_eq!(learning.whole["はし"].surface, surface);
+        let result =
+            convert_with_learning(&dict, &user, &request, Some(&learning), "", |candidates| {
+                Some(vec![0.0; candidates.len()])
+            });
+        assert_eq!(result.candidates[0], surface);
+        assert!(!learning.words.contains_key("はし"));
+    }
+}
+
+#[test]
+fn disabled_learning_matches_convert_with_including_candidates_sent_to_the_scorer() {
+    use calliope_dict::user_dict::UserEntry;
+    let dict = dictionary(
+        "あい\t1\t1\t0\t愛\nあ\t3\t3\t10\t亜\nい\t3\t3\t10\t居\n",
+        &[],
+    );
+    let users = [
+        UserDictionary::default(),
+        UserDictionary::new([UserEntry::new("あい", "登録").unwrap()]),
+        UserDictionary::new([UserEntry::new("あ", "登録").unwrap()]),
+    ];
+    for user in &users {
+        for limit in [1, 2, 10] {
+            for segmentation in [
+                Automatic,
+                Segmentation::Exact(&[]),
+                Segmentation::Exact(&[1]),
+                Segmentation::ResegmentTail(&[1]),
+            ] {
+                let request = ConversionRequest::new("あい", segmentation, limit).unwrap();
+                for available in [false, true] {
+                    let mut old_candidates = None;
+                    let old = convert_with(&dict, user, &request, |candidates| {
+                        old_candidates =
+                            Some(candidates.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+                        available.then_some(candidates.len() - 1)
+                    });
+                    let mut new_candidates = None;
+                    let new =
+                        convert_with_learning(&dict, user, &request, None, "", |candidates| {
+                            new_candidates =
+                                Some(candidates.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+                            available
+                                .then(|| (0..candidates.len()).map(|index| index as f64).collect())
+                        });
+                    assert_eq!(new, old);
+                    assert_eq!(new_candidates, old_candidates);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn each_remembered_word_adds_a_bonus_and_saved_cuts_apply_to_dictionary_first() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nはし\t1\t1\t100\t箸\nかう\t3\t3\t0\t買う\nかう\t3\t3\t100\t飼う\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "はしかう",
+        &[
+            learned_segment("はし", "箸", true),
+            learned_segment("かう", "飼う", true),
+        ],
+        1,
+    );
+    learning.whole.clear();
+    let request = ConversionRequest::new("はしかう", Automatic, 4).unwrap();
+    for (gap, expected) in [(0.9, "箸飼う"), (1.1, "橋買う")] {
+        let result = convert_with_learning(
+            &dict,
+            &user,
+            &request,
+            Some(&learning),
+            "文脈",
+            |candidates| {
+                Some(
+                    candidates
+                        .iter()
+                        .map(|&s| match s {
+                            "橋買う" => 0.0,
+                            "箸飼う" => -gap,
+                            _ => -10.0,
+                        })
+                        .collect(),
+                )
+            },
+        );
+        assert_eq!(result.candidates[0], expected);
+    }
+    learning.learn(
+        &dict,
+        &user,
+        "はしかう",
+        &[learned_segment("はしかう", "橋買う", false)],
+        2,
+    );
+    let result = convert_with_learning(&dict, &user, &request, Some(&learning), "文脈", |_| None);
+    assert_eq!(result.segments.len(), 1);
+    assert_eq!(result.segments[0].candidates[0], "橋買う");
+}
+
+#[test]
+fn learning_remembers_only_changed_segment_words_and_replaces_the_same_reading() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nはし\t1\t1\t100\t箸\nを\t5\t5\t0\tを\nかう\t3\t3\t0\t買う\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    let segments = [
+        learned_segment("はしを", "箸を", true),
+        learned_segment("かう", "買う", false),
+    ];
+    learning.learn(&dict, &user, "はしをかう", &segments, 10);
+    assert_eq!(learning.whole["はしをかう"].surface, "箸を買う");
+    assert_eq!(
+        learning.whole["はしをかう"].segments,
+        [
+            ("はしを".into(), "箸を".into()),
+            ("かう".into(), "買う".into())
+        ]
+    );
+    assert_eq!(learning.words.len(), 1);
+    assert_eq!(learning.words["はし"].surface, "箸");
+    for now in 11..15 {
+        learning.learn(&dict, &user, "はしをかう", &segments, now);
+    }
+    assert_eq!(learning.whole["はしをかう"].count, 3);
+    assert_eq!(learning.whole["はしをかう"].last_selected, 14);
+    learning.learn(
+        &dict,
+        &user,
+        "はしをかう",
+        &[learned_segment("はしをかう", "橋を買う", true)],
+        20,
+    );
+    assert_eq!(learning.whole["はしをかう"].surface, "橋を買う");
+    assert_eq!(learning.whole["はしをかう"].count, 1);
+    assert_eq!(learning.words["はし"].surface, "橋");
+    assert!(segment_words(&dict, &user, "はしを", "存在しない表記").is_empty());
+    assert!(learning.forget(&dict, &user, "はしをかう", "はしを", "橋を"));
+    assert!(learning.whole.is_empty());
+    assert_eq!(learning.words.len(), 1);
+    assert_eq!(learning.words["かう"].surface, "買う");
+    assert!(!learning.forget(&dict, &user, "はしをかう", "はしを", "橋を"));
+}
+
+#[test]
+fn whole_learning_adds_scores_and_restores_saved_boundaries_even_outside_limit() {
+    let dict = dictionary(
+        "あい\t1\t1\t0\t愛\nあ\t3\t3\t100\t亜\nい\t3\t3\t100\t居\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "あい",
+        &[
+            learned_segment("あ", "亜", false),
+            learned_segment("い", "居", false),
+        ],
+        1,
+    );
+    let request = ConversionRequest::new("あい", Automatic, 1).unwrap();
+    for (gap, expected) in [(3.0, "亜居"), (5.0, "愛")] {
+        let result = convert_with_learning(
+            &dict,
+            &user,
+            &request,
+            Some(&learning),
+            "文脈",
+            |candidates| {
+                assert_eq!(candidates, ["愛", "亜居"]);
+                Some(vec![0.0, -gap])
+            },
+        );
+        assert_eq!(result.candidates[0], expected);
+        if expected == "亜居" {
+            assert_eq!(
+                result
+                    .segments
+                    .iter()
+                    .map(|s| s.reading.as_str())
+                    .collect::<Vec<_>>(),
+                ["あ", "い"]
+            );
+            assert_eq!(
+                result
+                    .segments
+                    .iter()
+                    .map(|s| s.candidates[0].as_str())
+                    .collect::<Vec<_>>(),
+                ["亜", "居"]
+            );
+        }
+    }
+    learning.learn(
+        &dict,
+        &user,
+        "あい",
+        &[
+            learned_segment("あ", "亜", false),
+            learned_segment("い", "居", false),
+        ],
+        2,
+    );
+    assert_eq!(
+        convert_with_learning(&dict, &user, &request, Some(&learning), "文脈", |_| Some(
+            vec![0.0, -7.0]
+        ))
+        .candidates[0],
+        "亜居"
+    );
+    assert_eq!(
+        convert_with_learning(&dict, &user, &request, None, "文脈", |c| {
+            assert_eq!(c, ["愛"]);
+            None
+        })
+        .candidates[0],
+        "愛"
+    );
+}
+
+#[test]
+fn fallback_converts_bonus_to_dictionary_cost_and_does_not_always_promote_learning() {
+    let dict = dictionary(
+        "あい\t1\t1\t0\t愛\nあい\t1\t1\t1900\t藍\nあい\t1\t1\t2500\t相\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let request = ConversionRequest::new("あい", Automatic, 3).unwrap();
+    for (surface, expected) in [("藍", "藍"), ("相", "愛")] {
+        let mut learning = Learning::default();
+        learning.learn(
+            &dict,
+            &user,
+            "あい",
+            &[learned_segment("あい", surface, false)],
+            1,
+        );
+        assert_eq!(
+            convert_with_learning(&dict, &user, &request, Some(&learning), "文脈", |_| None)
+                .candidates[0],
+            expected
+        );
+    }
+}
+
+#[test]
+fn word_bonus_is_small_but_an_isolated_remembered_word_overrides_scores() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nはし\t1\t1\t100\t箸\nを\t5\t5\t0\tを\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "はしを",
+        &[learned_segment("はしを", "箸を", true)],
+        1,
+    );
+    learning.whole.clear();
+    let request = ConversionRequest::new("はし", Automatic, 2).unwrap();
+    for (context, gap, expected) in [("文脈", 0.4, "箸"), ("文脈", 0.6, "橋"), ("", 100.0, "箸")]
+    {
+        let result =
+            convert_with_learning(&dict, &user, &request, Some(&learning), context, |_| {
+                Some(vec![0.0, -gap])
+            });
+        assert_eq!(result.candidates[0], expected);
+        assert_eq!(result.segments[0].candidates[0], expected);
+    }
+    assert_eq!(
+        convert_with_learning(&dict, &user, &request, Some(&learning), "文脈", |_| None).candidates
+            [0],
+        "箸"
+    );
+    let phrase = ConversionRequest::new("はしを", Automatic, 2).unwrap();
+    assert_eq!(
+        convert_with_learning(&dict, &user, &phrase, Some(&learning), "", |_| Some(vec![
+            0.0, -100.0
+        ]))
+        .candidates[0],
+        "橋を"
+    );
+    for segmentation in [Segmentation::Exact(&[]), Segmentation::ResegmentTail(&[])] {
+        let request = ConversionRequest::new("はし", segmentation, 2).unwrap();
+        assert_eq!(
+            convert_with_learning(&dict, &user, &request, Some(&learning), "", |_| Some(vec![
+                0.0, -0.1
+            ]))
+            .candidates[0],
+            "橋"
+        );
+    }
+}
+
+#[test]
+fn learning_respects_whole_user_words_and_required_user_nodes() {
+    use calliope_dict::user_dict::UserEntry;
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nはし\t1\t1\t100\t箸\nかう\t3\t3\t0\t買う\nかう\t3\t3\t100\t飼う\n",
+        &[],
+    );
+    let empty = UserDictionary::default();
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &empty,
+        "はしかう",
+        &[
+            learned_segment("はし", "箸", true),
+            learned_segment("かう", "飼う", true),
+        ],
+        1,
+    );
+    learning.learn(
+        &dict,
+        &empty,
+        "はし",
+        &[learned_segment("はし", "箸", true)],
+        2,
+    );
+    let user = UserDictionary::new([UserEntry::new("はし", "登録").unwrap()]);
+    let request = ConversionRequest::new("はし", Automatic, 10).unwrap();
+    assert_eq!(
+        convert_with_learning(&dict, &user, &request, Some(&learning), "", |_| panic!(
+            "登録語全体は採点しない"
+        ))
+        .candidates[0],
+        "登録"
+    );
+    let request = ConversionRequest::new("はしかう", Automatic, 10).unwrap();
+    let result = convert_with_learning(
+        &dict,
+        &user,
+        &request,
+        Some(&learning),
+        "文脈",
+        |candidates| {
+            assert!(candidates.iter().all(|s| s.starts_with("登録")));
+            Some(
+                candidates
+                    .iter()
+                    .map(|s| if *s == "登録飼う" { -0.4 } else { 0.0 })
+                    .collect(),
+            )
+        },
+    );
+    assert_eq!(result.candidates[0], "登録飼う");
+}
 
 fn dictionary(words: &str, costs: &[(usize, usize, i16)]) -> Dictionary {
     dictionary_with_emoji(words, costs, "")

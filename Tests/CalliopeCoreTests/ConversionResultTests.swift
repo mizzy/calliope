@@ -104,6 +104,7 @@ struct ConversionResultTests {
             return true
         })
         #expect(result.segments[0].candidates == ["寿司", "🍣", "🍺", "😀"])
+        #expect(result.segments[0].emoji == ["🍺", "😀"])
         #expect(checked == ["🍺", "😀"])
     }
 

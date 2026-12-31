@@ -31,13 +31,21 @@ public final class ClientComposition {
     private var reportedMovement = false
     private let onMarkedRangeMoved: (Int) -> Void
     private let onCompositionLost: (String, String) -> Void
+    private let onLearn: (LearnParams) -> Void
+    private let onForget: (ForgetParams) -> Void
 
     public init(
         correctsTypos: @escaping () -> Bool,
+        learnsConversions: @escaping () -> Bool,
+        isSecureInput: @escaping () -> Bool,
+        onLearn: @escaping (LearnParams) -> Void,
+        onForget: @escaping (ForgetParams) -> Void,
         onMarkedRangeMoved: @escaping (Int) -> Void = { _ in },
         onCompositionLost: @escaping (String, String) -> Void = { _, _ in }
     ) {
-        session = InputSession(correctsTypos: correctsTypos)
+        session = InputSession(correctsTypos: correctsTypos, learnsConversions: learnsConversions, isSecureInput: isSecureInput)
+        self.onLearn = onLearn
+        self.onForget = onForget
         self.onMarkedRangeMoved = onMarkedRangeMoved
         self.onCompositionLost = onCompositionLost
     }
@@ -127,8 +135,10 @@ public final class ClientComposition {
     }
 
     private func apply(_ update: InputUpdate, client: CompositionClient) {
+        if let forget = update.forget { onForget(forget) }
         if update.commit != nil || session.markedText.isEmpty { resetTracking() }
         if let commit = update.commit { client.insertText(commit) }
+        if let learning = update.learning { onLearn(learning) }
         if update.refreshMarkedText {
             let generation = session.candidateGeneration
             client.setMarkedText(session.markedText, focusedSegmentRange: session.focusedSegmentRange)

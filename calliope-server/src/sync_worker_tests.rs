@@ -277,7 +277,14 @@ fn sync_stdio_child() {
     });
     let dictionary =
         crate::Dictionary::load(std::env::var_os("CALLIOPE_TEST_DICTIONARY").unwrap()).unwrap();
-    crate::serve(Some(&dictionary), &file, worker.as_ref(), None).unwrap();
+    crate::serve(
+        Some(&dictionary),
+        &file,
+        worker.as_ref(),
+        None,
+        &mut crate::LearningFile::new(None, 0),
+    )
+    .unwrap();
     std::process::exit(0);
 }
 
