@@ -10,6 +10,7 @@ public enum ServerEvent: Equatable, Sendable {
     case readFailed(errno: Int32)
     case startAfterStop
     case ready
+    case learningClearFailed
     case pingFailed(PingFailure)
     case stderr(StderrLine)
     case stderrHidden
@@ -67,6 +68,7 @@ public enum ServerEvent: Equatable, Sendable {
         case .readFailed(let errno): return "event=read_failed errno=\(errno)"
         case .startAfterStop: return "event=start_after_stop"
         case .ready: return "event=ready"
+        case .learningClearFailed: return "event=learning_clear_failed"
         case .pingFailed(let failure):
             switch failure {
             case .invalidRequest: return "event=ping_failed kind=invalid_request"

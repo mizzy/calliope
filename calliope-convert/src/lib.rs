@@ -15,10 +15,16 @@
 use calliope_dict::user_dict::{Reading, UserDictionary};
 use calliope_dict::{Dictionary, PosClass};
 use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashSet};
+use std::collections::{BTreeMap, BinaryHeap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 use std::rc::Rc;
+
+mod learning;
+pub use learning::{
+    COST_PER_POINT, LearnSegment, LearnedWhole, LearnedWord, Learning, MAX_LEARNING_ENTRIES,
+    WHOLE_BONUS, WORD_BONUS, segment_words,
+};
 
 pub const MAX_READING_SCALARS: usize = 200;
 pub const DEFAULT_LIMIT: usize = 10;
@@ -55,6 +61,7 @@ pub struct ConversionRequest<'a> {
     forced_cuts: Vec<usize>,
     automatic_tail_start: Option<usize>,
     limit: usize,
+    automatic: bool,
 }
 
 impl<'a> ConversionRequest<'a> {
@@ -97,6 +104,7 @@ impl<'a> ConversionRequest<'a> {
             forced_cuts,
             automatic_tail_start,
             limit,
+            automatic: matches!(segmentation, Segmentation::Automatic),
         })
     }
 }
@@ -279,6 +287,88 @@ impl<'a> Lattice<'a> {
                 Some(suffix) => format!("{surface}{suffix}"),
                 None => surface.to_owned(),
             })
+        })
+    }
+
+    fn matching_path(&self, surface: &str, user: &UserDictionary) -> Option<Path> {
+        // 保存した表記が上位候補にない場合だけ、表記の接頭辞に合う最安経路を求める。
+        type SurfaceMatch = (i64, Option<(usize, usize)>);
+        let mut states: Vec<BTreeMap<usize, SurfaceMatch>> =
+            vec![BTreeMap::new(); self.nodes.len()];
+        for (index, node) in self.nodes.iter().enumerate() {
+            let reading = &self.reading[node.start..node.end];
+            let mut surfaces = vec![node.surface];
+            if let Some((half, _)) = symbol_forms(reading).filter(|&(_, full)| node.surface == full)
+            {
+                surfaces.push(half);
+            }
+            if node.is_user {
+                surfaces.extend(user.lookup(reading).map(|entry| entry.surface().as_str()));
+            }
+            let prefixes: Vec<_> = if node.start == 0 {
+                vec![(
+                    0,
+                    connection(self.dictionary, 0, node.lid) + node.cost,
+                    None,
+                )]
+            } else {
+                self.ending[node.start]
+                    .iter()
+                    .flat_map(|&previous| {
+                        states[previous].iter().map(move |(&end, &(cost, _))| {
+                            (
+                                end,
+                                cost + connection(
+                                    self.dictionary,
+                                    self.nodes[previous].rid,
+                                    node.lid,
+                                ) + node.cost,
+                                Some((previous, end)),
+                            )
+                        })
+                    })
+                    .collect()
+            };
+            for (start, cost, parent) in prefixes {
+                for part in &surfaces {
+                    if !surface[start..].starts_with(part) {
+                        continue;
+                    }
+                    let end = start + part.len();
+                    if states[index]
+                        .get(&end)
+                        .is_none_or(|&(previous, _)| cost < previous)
+                    {
+                        states[index].insert(end, (cost, parent));
+                    }
+                }
+            }
+        }
+        let (mut index, cost) = self
+            .ending
+            .last()?
+            .iter()
+            .filter_map(|&index| {
+                states[index].get(&surface.len()).map(|&(cost, _)| {
+                    (
+                        index,
+                        cost + connection(self.dictionary, self.nodes[index].rid, 0),
+                    )
+                })
+            })
+            .min_by_key(|&(_, cost)| cost)?;
+        let mut nodes = vec![index];
+        let mut end = surface.len();
+        while let Some((previous, previous_end)) = states[index][&end].1 {
+            nodes.push(previous);
+            index = previous;
+            end = previous_end;
+        }
+        nodes.reverse();
+        Some(Path {
+            surface: surface.to_owned(),
+            nodes,
+            cost,
         })
     }
 
@@ -681,18 +771,7 @@ fn choose_path_index(
     if paths.len() < 2 {
         return 0;
     }
-    let required: Vec<_> = paths[0]
-        .nodes
-        .iter()
-        .copied()
-        .filter(|&index| lattice.nodes[index].is_user)
-        .collect();
-    let indices: Vec<_> = paths
-        .iter()
-        .enumerate()
-        .filter(|(_, path)| required.iter().all(|index| path.nodes.contains(index)))
-        .map(|(index, _)| index)
-        .collect();
+    let indices = eligible_path_indices(lattice, paths);
     if indices.len() < 2 {
         return 0;
     }
@@ -703,6 +782,21 @@ fn choose_path_index(
     choose(&surfaces)
         .and_then(|index| indices.get(index).copied())
         .unwrap_or(0)
+}
+
+fn eligible_path_indices(lattice: &Lattice<'_>, paths: &[Path]) -> Vec<usize> {
+    let required: Vec<_> = paths[0]
+        .nodes
+        .iter()
+        .copied()
+        .filter(|&index| lattice.nodes[index].is_user)
+        .collect();
+    paths
+        .iter()
+        .enumerate()
+        .filter(|(_, path)| required.iter().all(|index| path.nodes.contains(index)))
+        .map(|(index, _)| index)
+        .collect()
 }
 
 fn segment_cuts(
@@ -784,6 +878,86 @@ pub fn convert_with(
     request: &ConversionRequest<'_>,
     choose: impl FnOnce(&[&str]) -> Option<usize>,
 ) -> Conversion {
+    convert_using(dictionary, user, request, None, |lattice, paths, _| {
+        choose_path_index(lattice, paths, choose)
+    })
+}
+
+pub fn convert_with_learning(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    request: &ConversionRequest<'_>,
+    learning: Option<&Learning>,
+    context: &str,
+    score: impl FnOnce(&[&str]) -> Option<Vec<f64>>,
+) -> Conversion {
+    let learning = learning.filter(|_| request.automatic);
+    let whole = learning.and_then(|learning| learning.whole.get(request.reading));
+    convert_using(dictionary, user, request, whole, |lattice, paths, whole| {
+        let indices = eligible_path_indices(lattice, paths);
+        let candidates: Vec<_> = indices
+            .iter()
+            .map(|&index| paths[index].surface.as_str())
+            .collect();
+        let scores = (indices.len() > 1)
+            .then(|| score(&candidates))
+            .flatten()
+            .filter(|scores| {
+                scores.len() == indices.len() && scores.iter().all(|score| score.is_finite())
+            });
+        let remembered = |index: usize| {
+            let node = &lattice.nodes[index];
+            learning
+                .and_then(|learning| learning.words.get(&lattice.reading[node.start..node.end]))
+                .is_some_and(|entry| entry.surface == node.surface)
+        };
+        let mut selected = 0;
+        let mut best_score = f64::NEG_INFINITY;
+        for (position, &index) in indices.iter().enumerate() {
+            let path = &paths[index];
+            let bonus = whole
+                .filter(|entry| entry.surface == path.surface)
+                .map_or(0.0, |entry| WHOLE_BONUS * f64::from(entry.count))
+                + path.nodes.iter().filter(|&&node| remembered(node)).count() as f64 * WORD_BONUS;
+            let value = scores
+                .as_ref()
+                .map_or(-(path.cost as f64) / COST_PER_POINT, |scores| {
+                    scores[position]
+                })
+                + bonus;
+            if value > best_score {
+                selected = index;
+                best_score = value;
+            }
+        }
+        let selected_segments = whole
+            .filter(|entry| entry.surface == paths[selected].surface)
+            .map_or_else(
+                || segment_cuts(lattice, request, &paths[selected], false).len() - 1,
+                |entry| entry.segments.len(),
+            );
+        if context.is_empty()
+            && learning.is_none_or(|learning| !learning.whole.contains_key(request.reading))
+            && selected_segments == 1
+            && let Some(&index) = indices.iter().find(|&&index| {
+                !paths[index].nodes.is_empty()
+                    && paths[index].nodes.iter().all(|&node| remembered(node))
+                    && segment_cuts(lattice, request, &paths[index], false).len() == 2
+            })
+        {
+            return index;
+        }
+        selected
+    })
+}
+
+fn convert_using(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    request: &ConversionRequest<'_>,
+    whole: Option<&LearnedWhole>,
+    choose: impl FnOnce(&Lattice<'_>, &[Path], Option<&LearnedWhole>) -> usize,
+) -> Conversion {
     if request.reading.is_empty() {
         return Conversion {
             candidates: Vec::new(),
@@ -795,46 +969,99 @@ pub fn convert_with(
     let has_user_nodes = lattice.nodes.iter().any(|node| node.is_user);
     let whole_user_reading =
         request.forced_cuts.len() == 2 && user.lookup(request.reading).next().is_some();
-    let paths = lattice.nbest(request.limit);
+    let mut paths = lattice.nbest(request.limit);
+    let original_count = paths.len();
+    let whole = whole.filter(|_| {
+        !whole_user_reading
+            && !paths[0]
+                .nodes
+                .iter()
+                .any(|&index| lattice.nodes[index].is_user)
+    });
+    let whole_index = whole.map(|entry| {
+        paths
+            .iter()
+            .position(|path| path.surface == entry.surface)
+            .unwrap_or_else(|| {
+                paths.push(
+                    lattice
+                        .matching_path(&entry.surface, user)
+                        .unwrap_or_else(|| Path {
+                            surface: entry.surface.clone(),
+                            nodes: Vec::new(),
+                            cost: UNKNOWN_WORD_COST * request.reading.chars().count() as i64,
+                        }),
+                );
+                paths.len() - 1
+            })
+    });
     let selected = if whole_user_reading {
         0
     } else {
-        choose_path_index(&lattice, &paths, choose)
+        choose(&lattice, &paths, whole)
     };
     let best = &paths[selected];
-    let cuts = segment_cuts(&lattice, request, best, whole_user_reading);
-    if selected != 0 {
+    let learned = whole.filter(|_| whole_index == Some(selected));
+    let cuts = learned.map_or_else(
+        || segment_cuts(&lattice, request, best, whole_user_reading),
+        |entry| {
+            let mut cuts = vec![0];
+            for (reading, _) in &entry.segments {
+                cuts.push(cuts.last().unwrap() + reading.len());
+            }
+            cuts
+        },
+    );
+    if selected != 0 || learned.is_some() {
         let exact_request = ConversionRequest {
             reading: request.reading,
             char_offsets: request.char_offsets.clone(),
             forced_cuts: cuts.clone(),
             automatic_tail_start: None,
             limit: request.limit,
+            automatic: false,
         };
         let mut result = convert(dictionary, user, &exact_request);
-        for (segment, range) in result.segments.iter_mut().zip(cuts.windows(2)) {
+        for (index, (segment, range)) in result.segments.iter_mut().zip(cuts.windows(2)).enumerate()
+        {
             put_first(
                 &mut segment.candidates,
-                lattice
-                    .candidates(&lattice.segment_path(best, range), &[], 2)
-                    .into_iter()
-                    .map(|candidate| candidate.surface)
-                    .collect(),
+                learned.map_or_else(
+                    || {
+                        lattice
+                            .candidates(&lattice.segment_path(best, range), &[], 2)
+                            .into_iter()
+                            .map(|candidate| candidate.surface)
+                            .collect()
+                    },
+                    |entry| vec![entry.segments[index].1.clone()],
+                ),
             );
         }
         result.candidates = lattice
-            .candidates(&paths[0], &paths, request.limit)
+            .candidates(&paths[0], &paths[..original_count], request.limit)
             .into_iter()
             .map(|candidate| candidate.surface)
             .collect();
         put_first(
             &mut result.candidates,
-            lattice
-                .candidates(best, &[], 2)
-                .into_iter()
-                .map(|candidate| candidate.surface)
-                .collect(),
+            learned.map_or_else(
+                || {
+                    lattice
+                        .candidates(best, &[], 2)
+                        .into_iter()
+                        .map(|candidate| candidate.surface)
+                        .collect()
+                },
+                |entry| vec![entry.surface.clone()],
+            ),
         );
+        if learned.is_some() {
+            result.candidates.truncate(request.limit);
+            for segment in &mut result.segments {
+                segment.candidates.truncate(request.limit);
+            }
+        }
         return result;
     }
     let normal_context = has_user_nodes.then(|| {
@@ -844,6 +1071,7 @@ pub fn convert_with(
             forced_cuts: cuts.clone(),
             automatic_tail_start: None,
             limit: 1,
+            automatic: false,
         };
         let context = Lattice::new(dictionary, &empty_user, &context_request);
         let best = context.nbest(1).remove(0);

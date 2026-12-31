@@ -5,6 +5,7 @@ public enum Key: Equatable, Sendable {
     case space(shift: Bool)
     case enter
     case backspace
+    case forget
     case escape
     case down
     case up
@@ -19,6 +20,7 @@ public enum Key: Equatable, Sendable {
     ) {
         guard !commandOrOption else { self = .other; return }
         if control {
+            if keyCode == 51 { self = .forget; return }
             switch charactersIgnoringModifiers?.lowercased() {
             case "j": self = .transform(.hiragana)
             case "k": self = .transform(.katakana)
@@ -62,6 +64,15 @@ public enum InputEffect: Equatable, Sendable {
 public struct InputUpdate: Sendable {
     public let commit: String?
     public let refreshMarkedText: Bool
+    public let learning: LearnParams?
+    public let forget: ForgetParams?
+
+    init(commit: String?, refreshMarkedText: Bool, learning: LearnParams? = nil, forget: ForgetParams? = nil) {
+        self.commit = commit
+        self.refreshMarkedText = refreshMarkedText
+        self.learning = learning
+        self.forget = forget
+    }
 }
 
 public struct KeyResult: Sendable {
@@ -78,6 +89,11 @@ public struct CandidateSelection: Equatable, Sendable {
     public private(set) var transformRowCount = 0
     public fileprivate(set) var correctionDisplayText: String?
     public var selectedCandidate: String { candidates[index] }
+    private var emoji: [String] = []
+    fileprivate var canLearn: Bool {
+        index >= transformRowCount && !emoji.contains { scalars($0) == scalars(selectedCandidate) }
+    }
+    fileprivate var changed: Bool { index > transformRowCount }
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.index == rhs.index && lhs.transformRowCount == rhs.transformRowCount
@@ -85,11 +101,12 @@ public struct CandidateSelection: Equatable, Sendable {
             && lhs.correctionDisplayText == rhs.correctionDisplayText
     }
 
-    fileprivate init?(reading: String, candidates: [String]) {
+    fileprivate init?(reading: String, candidates: [String], emoji: [String] = []) {
         var seen = Set<[Unicode.Scalar]>()
         let candidates = candidates.filter { !$0.isEmpty && seen.insert(scalars($0)).inserted }
         guard !candidates.isEmpty else { return nil }
         self.candidates = seen.contains(scalars(reading)) ? candidates : candidates + [reading]
+        self.emoji = emoji
     }
 
     fileprivate init(reading: String, typed: String, transform: ScriptTransform) {
@@ -141,6 +158,12 @@ private enum SelectionReading: Equatable {
         }
     }
 
+    var original: TypedReading {
+        switch self {
+        case .original(let reading), .corrected(_, let reading): return reading
+        }
+    }
+
     var correctionDisplayText: String? {
         if case .corrected(let reading, let original) = self {
             return typoCorrectionDisplayText(original: original.text, corrected: reading.text)
@@ -160,6 +183,7 @@ private struct SegmentSelection: Equatable {
     var reading: TypedReading { source.value }
     private var segments: [Segment]
     private var focusedIndex = 0
+    private var initialSegments: [LearnParams.Segment]
 
     init?(source: SelectionReading, segments: [ConversionSegment]) {
         let reading = source.value
@@ -168,11 +192,14 @@ private struct SegmentSelection: Equatable {
         var normalized: [Segment] = []
         for segment in segments {
             guard !segment.reading.isEmpty,
-                  let selection = CandidateSelection(reading: segment.reading, candidates: segment.candidates) else { return nil }
+                  let selection = CandidateSelection(reading: segment.reading, candidates: segment.candidates, emoji: segment.emoji) else { return nil }
             normalized.append(Segment(reading: segment.reading, selection: selection))
         }
         self.source = source
         self.segments = normalized
+        initialSegments = normalized.map {
+            LearnParams.Segment(reading: $0.reading, surface: $0.selection.selectedCandidate, changed: false)
+        }
     }
 
     init(reading: TypedReading, transform: ScriptTransform) {
@@ -181,9 +208,23 @@ private struct SegmentSelection: Equatable {
             reading: reading.text, typed: reading.typed,
             transform: transform
         ))]
+        initialSegments = [LearnParams.Segment(reading: reading.text, surface: segments[0].selection.selectedCandidate, changed: false)]
     }
 
     var markedText: String { segments.map { $0.selection.selectedCandidate }.joined() }
+    var learnParams: LearnParams? {
+        let selected = segments.map {
+            LearnParams.Segment(reading: $0.reading, surface: $0.selection.selectedCandidate, changed: $0.selection.changed)
+        }
+        guard segments.allSatisfy({ $0.selection.canLearn }),
+              !initialSegments.elementsEqual(selected, by: {
+                  scalars($0.reading) == scalars($1.reading) && scalars($0.surface) == scalars($1.surface)
+              }) else { return nil }
+        return LearnParams(reading: reading.text, segments: selected)
+    }
+    var forgetParams: ForgetParams {
+        ForgetParams(reading: reading.text, segmentReading: segments[focusedIndex].reading, surface: candidateSelection.selectedCandidate)
+    }
     var candidateSelection: CandidateSelection {
         var selection = segments[focusedIndex].selection
         selection.correctionDisplayText = source.correctionDisplayText
@@ -245,6 +286,7 @@ private struct SegmentSelection: Equatable {
             replacement.segments[index] = self.segments[index]
         }
         replacement.focusedIndex = focusedIndex
+        replacement.initialSegments = initialSegments
         return replacement
     }
 }
@@ -266,6 +308,9 @@ struct InputSession {
     }
     private var nextRequestID = 0
     private let correctsTypos: () -> Bool
+    private let learnsConversions: () -> Bool
+    private let isSecureInput: () -> Bool
+    private var beganWithSecureInput = false
     private var rejectedCorrection: String?
     private(set) var context = ""
 
@@ -311,16 +356,23 @@ struct InputSession {
         }
     }
 
-    init(correctsTypos: @escaping () -> Bool) {
+    init(
+        correctsTypos: @escaping () -> Bool, learnsConversions: @escaping () -> Bool = { false },
+        isSecureInput: @escaping () -> Bool = { false }
+    ) {
         self.correctsTypos = correctsTypos
+        self.learnsConversions = learnsConversions
+        self.isSecureInput = isSecureInput
     }
 
     mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
         let rangeBefore = focusedSegmentRange
+        let learningBefore = segmentSelection?.learnParams
         var handled = true
         var commit: String? = nil
         var effect: InputEffect? = nil
+        var forget: ForgetParams? = nil
         switch (state, key) {
         case (.composing(var converter), .character(let character)):
             converter.append(character)
@@ -329,29 +381,23 @@ struct InputSession {
         case (.composing(var converter), .space) where converter.keepsAlphabet:
             converter.append(" ")
             state = .composing(converter)
-        case (.composing(var converter), .space(shift: false)):
+        case (.composing(let converter), .space(shift: false)):
             if before.isEmpty {
                 handled = false
             } else {
-                let reading = converter.flush()
-                let alternatives = correctsTypos() && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
-                nextRequestID += 1
-                state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
-                effect = .requestConversion(
-                    id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context,
-                    alternatives: alternatives.isEmpty ? nil : ConversionAlternatives(alternatives)
-                )
+                effect = beginConversion(converter)
             }
         case (.composing(var converter), .transform(let transform)):
             if before.isEmpty {
                 handled = false
             } else {
+                beganWithSecureInput = isSecureInput()
                 state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
             }
         case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
-             (.converting, .left), (.converting, .right), (.converting, .transform),
+             (.converting, .left), (.converting, .right), (.converting, .transform), (.converting, .forget),
              (.resizing, .space(shift: false)), (.resizing, .up), (.resizing, .down),
-             (.resizing, .left), (.resizing, .right), (.resizing, .transform):
+             (.resizing, .left), (.resizing, .right), (.resizing, .transform), (.resizing, .forget):
             break
         case (.selecting(var selection), .transform(let transform)):
             selection.transform(transform)
@@ -378,6 +424,14 @@ struct InputSession {
                 effect = .requestConversion(
                     id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation, context: context
                 )
+            }
+        case (.selecting(let selection), .forget):
+            let converter = RomajiConverter(composed: selection.source.original)
+            if converter.keepsAlphabet {
+                state = .composing(converter)
+            } else {
+                forget = selection.forgetParams
+                effect = beginConversion(converter)
             }
         case (_, .space(shift: true)):
             commit = (takeDisplayedText() ?? "") + Self.fullWidthSpace
@@ -406,7 +460,7 @@ struct InputSession {
         case (.composing, .escape):
             state = .composing(RomajiConverter())
             handled = !before.isEmpty
-        case (_, .enter), (_, .other), (_, .down), (_, .up), (_, .left), (_, .right):
+        case (_, .enter), (_, .other), (_, .forget), (_, .down), (_, .up), (_, .left), (_, .right):
             commit = takeDisplayedText()
             handled = key == .enter && commit != nil
         }
@@ -415,7 +469,8 @@ struct InputSession {
         if !handled { context = "" }
         return KeyResult(
             handled: handled, effect: effect,
-            update: update(commit: commit, before: before, rangeBefore: rangeBefore)
+            update: update(commit: commit, before: before, rangeBefore: rangeBefore,
+                learning: commit != nil && learnsConversions() && !beganWithSecureInput && !isSecureInput() ? learningBefore : nil, forget: forget)
         )
     }
 
@@ -466,6 +521,19 @@ struct InputSession {
         context = ""
     }
 
+    private mutating func beginConversion(_ converter: RomajiConverter) -> InputEffect {
+        beganWithSecureInput = isSecureInput()
+        var converter = converter
+        let reading = converter.flush()
+        let alternatives = correctsTypos() && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
+        nextRequestID += 1
+        state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
+        return .requestConversion(
+            id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context,
+            alternatives: alternatives.isEmpty ? nil : ConversionAlternatives(alternatives)
+        )
+    }
+
     private mutating func takeDisplayedText() -> String? {
         defer { state = .composing(RomajiConverter()) }
         switch state {
@@ -477,12 +545,16 @@ struct InputSession {
         }
     }
 
-    private func update(commit: String? = nil, before: String, rangeBefore: NSRange?) -> InputUpdate {
+    private func update(
+        commit: String? = nil, before: String, rangeBefore: NSRange?,
+        learning: LearnParams? = nil, forget: ForgetParams? = nil
+    ) -> InputUpdate {
         InputUpdate(
             commit: commit,
             // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
             refreshMarkedText: scalars(markedText) != scalars(before) || focusedSegmentRange != rangeBefore
-                || (commit != nil && !markedText.isEmpty)
+                || (commit != nil && !markedText.isEmpty),
+            learning: learning, forget: forget
         )
     }
 }

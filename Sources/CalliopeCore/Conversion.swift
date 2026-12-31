@@ -27,20 +27,22 @@ public struct ConversionParams: Encodable, Sendable {
     public let segmentation: Segmentation
     public let context: String
     public let alternatives: ConversionAlternatives?
+    public let learning: Bool
 
     public init(
         reading: String, limit: Int, segmentation: Segmentation, context: String,
-        alternatives: ConversionAlternatives? = nil
+        alternatives: ConversionAlternatives? = nil, learning: Bool = false
     ) {
         self.reading = reading
         self.limit = limit
         self.segmentation = segmentation
         self.context = context
         self.alternatives = alternatives.flatMap { $0.isEmpty ? nil : $0 }
+        self.learning = learning
     }
 
     private enum CodingKeys: String, CodingKey {
-        case reading, limit, boundaries, context, alternatives
+        case reading, limit, boundaries, context, alternatives, learning
         case resegmentTail = "resegment_tail"
     }
 
@@ -50,6 +52,7 @@ public struct ConversionParams: Encodable, Sendable {
         try container.encode(limit, forKey: .limit)
         try container.encode(context, forKey: .context)
         try container.encodeIfPresent(alternatives, forKey: .alternatives)
+        if learning { try container.encode(true, forKey: .learning) }
         switch segmentation {
         case .automatic:
             break
@@ -83,14 +86,16 @@ public struct ConversionReply: Decodable, Sendable {
         ConversionResult(segments: segments.map { segment in
             var candidates = segment.candidates
             var added = 0
+            var addedEmoji: [String] = []
             for emoji in segment.emoji {
                 if added == Self.maxEmojiPerSegment { break }
                 if !candidates.contains(emoji) && isDrawableEmoji(emoji) {
                     candidates.append(emoji)
+                    addedEmoji.append(emoji)
                     added += 1
                 }
             }
-            return ConversionSegment(reading: segment.reading, candidates: candidates)
+            return ConversionSegment(reading: segment.reading, candidates: candidates, emoji: addedEmoji)
         }, correctedReading: correctedReading)
     }
 }
@@ -108,9 +113,11 @@ public struct ConversionResult: Sendable {
 public struct ConversionSegment: Sendable {
     public let reading: String
     public let candidates: [String]
+    public let emoji: [String]
 
-    init(reading: String, candidates: [String]) {
+    init(reading: String, candidates: [String], emoji: [String] = []) {
         self.reading = reading
         self.candidates = candidates
+        self.emoji = emoji
     }
 }

@@ -9,6 +9,8 @@ pub(super) enum ServerEvent {
     DictionaryMissing,
     DictionaryLoadFailed(io::ErrorKind),
     UserDictionaryLoadFailed(io::ErrorKind),
+    LearningLoadFailed(io::ErrorKind),
+    LearningWriteFailed(io::ErrorKind),
     SyncFailed(SyncError),
     IoFailed(io::ErrorKind),
     Panic(PanicLocation),
@@ -39,6 +41,12 @@ impl fmt::Display for ServerEvent {
             }
             Self::UserDictionaryLoadFailed(reason) => {
                 write!(f, "event=user_dictionary_load_failed reason={reason:?}")
+            }
+            Self::LearningLoadFailed(reason) => {
+                write!(f, "event=learning_load_failed reason={reason:?}")
+            }
+            Self::LearningWriteFailed(reason) => {
+                write!(f, "event=learning_write_failed reason={reason:?}")
             }
             Self::SyncFailed(error) => {
                 write!(f, "event=sync_failed reason={}", sync_reason(error))?;
@@ -211,6 +219,8 @@ mod tests {
         for event in [
             ServerEvent::DictionaryLoadFailed(error.kind()),
             ServerEvent::UserDictionaryLoadFailed(error.kind()),
+            ServerEvent::LearningLoadFailed(error.kind()),
+            ServerEvent::LearningWriteFailed(error.kind()),
             ServerEvent::IoFailed(error.kind()),
             ServerEvent::SyncFailed(SyncError::Dictionary(message.to_owned())),
             ServerEvent::RerankerLoadFailed(LoadError::Failed(error.kind())),

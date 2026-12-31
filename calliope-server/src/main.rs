@@ -1,5 +1,8 @@
-use calliope_convert::{ConversionRequest, DEFAULT_LIMIT, Segmentation, convert_with};
+use calliope_convert::{
+    ConversionRequest, DEFAULT_LIMIT, LearnSegment, Segmentation, convert_with_learning,
+};
 use calliope_dict::Dictionary;
+use learning::LearningFile;
 use reranker::{Reranker, ZenzScorer};
 use serde_json::{Value, json};
 use server_event::ServerEvent;
@@ -10,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use sync_worker::SyncWorker;
 use user_dictionary::UserDictionaryFile;
 
+mod learning;
 mod reranker;
 mod server_event;
 mod sync_worker;
@@ -40,18 +44,25 @@ fn main() -> std::process::ExitCode {
     };
     let user_path = std::env::args_os().nth(2).map(PathBuf::from);
     let mut arguments = std::env::args_os().skip(3).collect::<Vec<_>>();
-    let model_path = take_zenz_model(&mut arguments);
+    let model_path = take_path_argument(&mut arguments, "--zenz-model");
+    let mut learning = LearningFile::new(
+        take_path_argument(&mut arguments, "--learning"),
+        learning::now(),
+    );
     let sync_state = sync_worker::cache_parent(&arguments);
     let config = sync_worker::configuration(arguments, user_path.clone());
     let user_dictionary = Arc::new(Mutex::new(UserDictionaryFile::new(user_path, sync_state)));
     let sync = config.map(|config| SyncWorker::start(config, user_dictionary.clone()));
     let reranker = model_path.map(|path| Reranker::start(move || ZenzScorer::load(&path)));
-    match serve(
+    let result = serve(
         dictionary.as_ref(),
         &user_dictionary,
         sync.as_ref(),
         reranker.as_ref(),
-    ) {
+        &mut learning,
+    );
+    learning.flush(learning::now(), true);
+    match result {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
             ServerEvent::IoFailed(error.kind()).write();
@@ -60,12 +71,8 @@ fn main() -> std::process::ExitCode {
     }
 }
 
-fn take_zenz_model(arguments: &mut Vec<OsString>) -> Option<PathBuf> {
-    let index = arguments
-        .iter()
-        .step_by(2)
-        .position(|flag| flag == "--zenz-model")?
-        * 2;
+fn take_path_argument(arguments: &mut Vec<OsString>, name: &str) -> Option<PathBuf> {
+    let index = arguments.iter().step_by(2).position(|flag| flag == name)? * 2;
     let end = (index + 2).min(arguments.len());
     arguments
         .drain(index..end)
@@ -79,6 +86,7 @@ fn serve(
     user_dictionary: &Mutex<UserDictionaryFile>,
     sync: Option<&SyncWorker>,
     reranker: Option<&Reranker>,
+    learning: &mut LearningFile,
 ) -> io::Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -88,20 +96,42 @@ fn serve(
         if input.read_until(b'\n', &mut line)? == 0 {
             break;
         }
-        if let Some(response) = handle_line(&line, dictionary, user_dictionary, sync, reranker) {
+        if let Some(response) =
+            handle_line_with_learning(&line, dictionary, user_dictionary, sync, reranker, learning)
+        {
             writeln!(output, "{response}")?;
             output.flush()?;
         }
+        learning.flush(learning::now(), false);
     }
     Ok(())
 }
 
+#[cfg(test)]
 fn handle_line(
     line: &[u8],
     dictionary: Option<&Dictionary>,
     user_dictionary: &Mutex<UserDictionaryFile>,
     sync: Option<&SyncWorker>,
     reranker: Option<&Reranker>,
+) -> Option<String> {
+    handle_line_with_learning(
+        line,
+        dictionary,
+        user_dictionary,
+        sync,
+        reranker,
+        &mut LearningFile::new(None, 0),
+    )
+}
+
+fn handle_line_with_learning(
+    line: &[u8],
+    dictionary: Option<&Dictionary>,
+    user_dictionary: &Mutex<UserDictionaryFile>,
+    sync: Option<&SyncWorker>,
+    reranker: Option<&Reranker>,
+    learning: &mut LearningFile,
 ) -> Option<String> {
     let Ok(line) = std::str::from_utf8(line) else {
         return Some(error_response(Value::Null, -32700, "Parse error"));
@@ -139,6 +169,25 @@ fn handle_line(
     let id = request.get("id")?;
     Some(if method == "ping" {
         json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string()
+    } else if matches!(method, "learn" | "forget" | "clear_learning") {
+        match handle_learning(
+            method,
+            request.get("params"),
+            dictionary,
+            user_dictionary,
+            learning,
+        ) {
+            Err(code) => error_response(
+                id.clone(),
+                code,
+                if code == -32602 {
+                    "Invalid learning params"
+                } else {
+                    "学習を消せませんでした。"
+                },
+            ),
+            Ok(()) => json!({"jsonrpc": "2.0", "id": id, "result": {}}).to_string(),
+        }
     } else if matches!(
         method,
         "list_user_words" | "register_user_word" | "delete_user_word"
@@ -207,7 +256,7 @@ fn handle_line(
             return Some(error_response(
                 id.clone(),
                 -32602,
-                "Invalid params: reading, context, boundaries, resegment_tail or limit",
+                "Invalid params: reading, context, boundaries, resegment_tail, limit or learning",
             ));
         };
         let Some(dictionary) = dictionary else {
@@ -227,12 +276,14 @@ fn handle_line(
         });
         let conversion_request = corrected_request.as_ref().unwrap_or(&params.conversion);
         let reading = corrected_reading.unwrap_or(params.reading);
-        let result = convert_with(
+        let result = convert_with_learning(
             dictionary,
             &local_dictionary,
             conversion_request,
+            params.learning.then_some(&learning.data),
+            params.context,
             |candidates| {
-                reranker.and_then(|reranker| reranker.choose(params.context, reading, candidates))
+                reranker.and_then(|reranker| reranker.score(params.context, reading, candidates))
             },
         );
         let segments: Vec<_> = result
@@ -261,11 +312,17 @@ struct ConvertParams<'a> {
     context: &'a str,
     limit: usize,
     alternatives: Option<typo::Alternatives<'a>>,
+    learning: bool,
 }
 
 fn conversion_request(params: Option<&Value>) -> Result<ConvertParams<'_>, ()> {
     let params = params.and_then(Value::as_object).ok_or(())?;
     let reading = params.get("reading").and_then(Value::as_str).ok_or(())?;
+    let learning = params
+        .get("learning")
+        .map(|value| value.as_bool().ok_or(()))
+        .transpose()?
+        .unwrap_or(false);
     let context = params
         .get("context")
         .map(|value| value.as_str().ok_or(()))
@@ -318,7 +375,120 @@ fn conversion_request(params: Option<&Value>) -> Result<ConvertParams<'_>, ()> {
         context,
         limit,
         alternatives,
+        learning,
     })
+}
+
+fn handle_learning(
+    method: &str,
+    params: Option<&Value>,
+    dictionary: Option<&Dictionary>,
+    user_dictionary: &Mutex<UserDictionaryFile>,
+    file: &mut LearningFile,
+) -> Result<(), i32> {
+    let now = learning::now();
+    if method == "clear_learning" {
+        if params.is_some_and(|params| !params.is_object()) {
+            return Err(-32602);
+        }
+        file.clear(now).map_err(|error| {
+            ServerEvent::LearningWriteFailed(error.kind()).write();
+            -32004
+        })?;
+        return Ok(());
+    }
+    let params = params.and_then(Value::as_object).ok_or(-32602)?;
+    let reading = params
+        .get("reading")
+        .and_then(Value::as_str)
+        .filter(|reading| learning::valid_reading(reading))
+        .ok_or(-32602)?;
+    let changed = if method == "learn" {
+        let segments = params
+            .get("segments")
+            .and_then(Value::as_array)
+            .filter(|segments| !segments.is_empty())
+            .ok_or(-32602)?;
+        let segments: Vec<_> = segments
+            .iter()
+            .map(|segment| {
+                let segment = segment.as_object().ok_or(-32602)?;
+                Ok(LearnSegment {
+                    reading: segment
+                        .get("reading")
+                        .and_then(Value::as_str)
+                        .filter(|reading| learning::valid_reading(reading))
+                        .ok_or(-32602)?
+                        .to_owned(),
+                    surface: segment
+                        .get("surface")
+                        .and_then(Value::as_str)
+                        .filter(|surface| learning::valid_text(surface))
+                        .ok_or(-32602)?
+                        .to_owned(),
+                    changed: segment
+                        .get("changed")
+                        .and_then(Value::as_bool)
+                        .ok_or(-32602)?,
+                })
+            })
+            .collect::<Result<_, i32>>()?;
+        if segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .collect::<String>()
+            != reading
+            || !learning::valid_text(
+                &segments
+                    .iter()
+                    .map(|segment| segment.surface.as_str())
+                    .collect::<String>(),
+            )
+        {
+            return Err(-32602);
+        }
+        if !file.enabled() {
+            return Ok(());
+        }
+        let Some(dictionary) = dictionary else {
+            return Ok(());
+        };
+        file.data.learn(
+            dictionary,
+            &user_dictionary.lock().unwrap().dictionary(),
+            reading,
+            &segments,
+            now,
+        )
+    } else {
+        let segment_reading = params
+            .get("segment_reading")
+            .and_then(Value::as_str)
+            .filter(|reading| learning::valid_reading(reading))
+            .ok_or(-32602)?;
+        let surface = params
+            .get("surface")
+            .and_then(Value::as_str)
+            .filter(|surface| learning::valid_text(surface))
+            .ok_or(-32602)?;
+        if !file.enabled() {
+            return Ok(());
+        }
+        let Some(dictionary) = dictionary else {
+            return Ok(());
+        };
+        file.data.forget(
+            dictionary,
+            &user_dictionary.lock().unwrap().dictionary(),
+            reading,
+            segment_reading,
+            surface,
+        )
+    };
+    if changed {
+        file.changed(now, method == "forget");
+    }
+    Ok(())
 }
 
 fn error_response(id: Value, code: i32, message: &str) -> String {
@@ -330,6 +500,40 @@ mod tests {
     use super::{Dictionary, UserDictionaryFile};
     use serde_json::{Value, json};
     use std::ffi::OsString;
+
+    #[test]
+    fn learning_argument_is_removed_without_changing_model_or_sync_arguments() {
+        let other_arguments = ["--zenz-model", "model.gguf", "--sync-state", "state"]
+            .map(OsString::from)
+            .to_vec();
+        for position in (0..=other_arguments.len()).step_by(2) {
+            let mut arguments = other_arguments.clone();
+            arguments.splice(
+                position..position,
+                ["--learning".into(), "learning.tsv".into()],
+            );
+            assert_eq!(
+                super::take_path_argument(&mut arguments, "--learning"),
+                Some("learning.tsv".into())
+            );
+            assert_eq!(arguments, other_arguments);
+            assert_eq!(
+                super::take_path_argument(&mut arguments, "--zenz-model"),
+                Some("model.gguf".into())
+            );
+            assert_eq!(
+                super::sync_worker::cache_parent(&arguments),
+                Some("state".into())
+            );
+        }
+        for values in [vec![], vec!["--learning"], vec!["--learning", ""]] {
+            let mut arguments = values.into_iter().map(OsString::from).collect();
+            assert_eq!(
+                super::take_path_argument(&mut arguments, "--learning"),
+                None
+            );
+        }
+    }
 
     #[test]
     fn model_argument_is_removed_at_any_position_among_sync_options() {
@@ -350,7 +554,7 @@ mod tests {
                 ["--zenz-model".into(), "秘密.gguf".into()],
             );
             assert_eq!(
-                super::take_zenz_model(&mut arguments),
+                super::take_path_argument(&mut arguments, "--zenz-model"),
                 Some("秘密.gguf".into())
             );
             assert_eq!(arguments, sync_arguments);
@@ -387,7 +591,10 @@ mod tests {
         ] {
             let mut arguments: Vec<_> = arguments.into_iter().map(OsString::from).collect();
             let remaining: Vec<_> = remaining.into_iter().map(OsString::from).collect();
-            assert_eq!(super::take_zenz_model(&mut arguments), None);
+            assert_eq!(
+                super::take_path_argument(&mut arguments, "--zenz-model"),
+                None
+            );
             assert_eq!(arguments, remaining);
         }
     }
@@ -566,7 +773,7 @@ mod tests {
                 );
                 assert_eq!(
                     reply["error"]["message"],
-                    "Invalid params: reading, context, boundaries, resegment_tail or limit"
+                    "Invalid params: reading, context, boundaries, resegment_tail, limit or learning"
                 );
             }
             let reply: Value = serde_json::from_str(

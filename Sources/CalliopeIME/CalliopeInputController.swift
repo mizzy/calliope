@@ -7,9 +7,23 @@ import os
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
     private let correctsTypos = { UserDefaults.standard.object(forKey: "CorrectTypos") as? Bool ?? true }
-    private lazy var composition = ClientComposition(correctsTypos: correctsTypos, onMarkedRangeMoved: { offset in
-        inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
-    }) { [weak self] state, entry in
+    var onClearLearning: () -> Void = {
+        learningClear.clear()
+    }
+    var sendConversion: (ConversionParams, @escaping (Result<ConversionReply, ServerError>) -> Void) -> Void = { params, completion in
+        conversionServer.send(method: "convert", params: params, timeout: 2, completion: completion)
+    }
+    private lazy var composition = ClientComposition(
+        correctsTypos: correctsTypos, learnsConversions: { learnsConversions(defaults: .standard) },
+        isSecureInput: { IsSecureEventInputEnabled() },
+        onLearn: { params in
+            conversionServer.send(method: "learn", params: params, timeout: 2) { (_: Result<EmptyResult, ServerError>) in }
+        }, onForget: { params in
+            conversionServer.send(method: "forget", params: params, timeout: 2) { (_: Result<EmptyResult, ServerError>) in }
+        }, onMarkedRangeMoved: { offset in
+            inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
+        }
+    ) { [weak self] state, entry in
         guard let self else { return }
         inputLogger.notice("event=composition_lost state=\(state, privacy: .public) entry=\(entry, privacy: .public)")
         candidateWindow.hide(ifOwnedBy: self)
@@ -24,11 +38,26 @@ class CalliopeInputController: IMKInputController {
         correction.target = self
         correction.state = correctsTypos() ? .on : .off
         menu.addItem(correction)
+        let learning = NSMenuItem(title: "変換を学習する", action: #selector(toggleLearnConversions(_:)), keyEquivalent: "")
+        learning.target = self
+        learning.state = learnsConversions(defaults: .standard) ? .on : .off
+        menu.addItem(learning)
+        let clear = NSMenuItem(title: "学習を消す", action: #selector(clearLearning(_:)), keyEquivalent: "")
+        clear.target = self
+        menu.addItem(clear)
         return menu
     }
 
     @objc private func toggleCorrectTypos(_ sender: Any?) {
         UserDefaults.standard.set(!correctsTypos(), forKey: "CorrectTypos")
+    }
+
+    @objc private func toggleLearnConversions(_ sender: Any?) {
+        UserDefaults.standard.set(!learnsConversions(defaults: .standard), forKey: "LearnConversions")
+    }
+
+    @objc private func clearLearning(_ sender: Any?) {
+        onClearLearning()
     }
 
     @objc private func openUserDictionary(_ sender: Any?) {
@@ -137,6 +166,7 @@ class CalliopeInputController: IMKInputController {
         case .space: return "space"
         case .enter: return "enter"
         case .backspace: return "backspace"
+        case .forget: return "control_backspace"
         case .escape: return "escape"
         case .up: return "up"
         case .down: return "down"
@@ -151,9 +181,7 @@ class CalliopeInputController: IMKInputController {
         switch effect {
         case .requestConversion(let id, let reading, let segmentation, let context, let alternatives):
             // 2秒で初回は読みの編集、伸縮時は直前の選択に戻す。キー処理は応答を待たない。
-            conversionServer.send(method: "convert", params: ConversionParams(
-                reading: reading, limit: 10, segmentation: segmentation, context: context, alternatives: alternatives
-            ), timeout: 2) {
+            requestConversion(reading: reading, segmentation: segmentation, context: context, alternatives: alternatives) {
                 [weak self] (reply: Result<ConversionReply, ServerError>) in
                 guard let self else { return }
                 let response = reply.map { $0.result(isDrawableEmoji: emojiDrawability.isDrawable) }
@@ -181,6 +209,16 @@ class CalliopeInputController: IMKInputController {
                 }
             }
         }
+    }
+
+    func requestConversion(
+        reading: String, segmentation: Segmentation, context: String, alternatives: ConversionAlternatives?,
+        completion: @escaping (Result<ConversionReply, ServerError>) -> Void
+    ) {
+        sendConversion(ConversionParams(
+            reading: reading, limit: 10, segmentation: segmentation, context: context,
+            alternatives: alternatives, learning: learnsConversions(defaults: .standard)
+        ), completion)
     }
 }
 
