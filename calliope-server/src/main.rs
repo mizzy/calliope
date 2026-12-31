@@ -267,9 +267,14 @@ fn handle_line_with_learning(
             ));
         };
         let local_dictionary = user_dictionary.lock().unwrap().dictionary();
-        let corrected_reading = params.alternatives.as_ref().and_then(|alternatives| {
-            typo::choose(dictionary, &local_dictionary, params.reading, alternatives)
-        });
+        let corrected_reading =
+            if params.learning && learning.data.whole.contains_key(params.reading) {
+                None
+            } else {
+                params.alternatives.as_ref().and_then(|alternatives| {
+                    typo::choose(dictionary, &local_dictionary, params.reading, alternatives)
+                })
+            };
         let corrected_request = corrected_reading.map(|reading| {
             ConversionRequest::new(reading, Segmentation::Automatic, params.limit)
                 .expect("検証済みの読み")
