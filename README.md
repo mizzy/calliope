@@ -134,7 +134,7 @@ curl -fL -o zenz.gguf.tmp https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf
 echo '29c223d4c23327b80fd13ebb5ab2555057a46317997d5da391584ffbef0db673  zenz.gguf.tmp' | shasum -a 256 -c && mv zenz.gguf.tmp zenz.gguf
 ```
 
-やめるときは、`zenz.gguf`を消して、ログアウトとログインをします。モデルのライセンスはCC-BY-SA 4.0です。
+やめるときは、`zenz.gguf`を消して、ログアウトとログインをします。モデルは[Miwa-Keitaの配布ページ](https://huggingface.co/Miwa-Keita/zenz-v3.2-small-gguf)から直接ダウンロードするもので、アプリやこのリポジトリには入っていません。モデルのライセンスは[CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/deed.ja)です。モデルを人に渡すときは、この条件に従ってください。
 
 - 直前の文章として使うのは、Calliopeが同じ入力欄で確定した文字だけで、40文字までです。入力欄を移ったときと、確定する文字がないときのEnterや矢印などのキーをアプリに渡したときに捨てます。記録には残しません。マウスで入力欄を移したことなどが、アプリからIMEに伝わらないと、前の文字が残ることがあります。
 - 先頭以外の候補には、同じ区切りで辞書が出すものを、すべて残します。
@@ -294,3 +294,8 @@ defaults write com.github.mizzy.inputmethod.Calliope UserDictionaryPath '~/dicti
 ## ライセンス
 
 [MIT](LICENSE)
+
+アプリには、ほかの人が作ったものも入っています。その原文は、アプリの`Contents/Resources/licenses/`に同梱します。
+
+- `mozc/`、`unicode/`: [辞書](#辞書)と絵文字の読み。
+- `rust/`: 変換サーバーに入るRustの部品と、Rustの標準ライブラリ。`make bundle`が、実際に使う部品から[scripts/collect-rust-licenses.swift](scripts/collect-rust-licenses.swift)で集めます。ライセンスの文がない部品があると、`make bundle`は失敗します。そのときは配布元で条件を確かめ、文を`Resources/licenses/rust/<名前>-<版>/`に置きます。置いた部品の版が上がったときも失敗するので、文を見直してからディレクトリの名前を変えます。

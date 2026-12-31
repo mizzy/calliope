@@ -557,7 +557,7 @@ dependencies = [
 [[package]]
 name = "pyxis"
 version = "0.1.0"
-source = "git+https://github.com/mizzy/pyxis?rev=ccea0c5b3cce5ed0e86158927c3b046ace52bc24#ccea0c5b3cce5ed0e86158927c3b046ace52bc24"
+source = "git+https://github.com/mizzy/pyxis?rev=b69a81f552a217580d632301bce08968be859943#b69a81f552a217580d632301bce08968be859943"
 dependencies = [
  "half",
  "memmap2",

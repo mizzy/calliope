@@ -4,6 +4,8 @@ CalliopeはmacOS用の日本語入力メソッドです。これは初期のビ�
 
 **辞書**: [Mozcのオープンソース辞書](https://github.com/google/mozc/tree/83e3c2bc7dd937cdfaeefc12dffce68a1e4a58bb/src/data/dictionary_oss)を変換したものが入っています。かな漢字変換に使います。ライセンスの文（Mozc、IPAdic/NAIST、ICOT、沖縄辞書）は、`Calliope.app/Contents/Resources/licenses/mozc/`にあります。絵文字の読みはMozcの絵文字データ（Unicode CLDR由来）で、Unicode License V3の文は`Calliope.app/Contents/Resources/licenses/unicode/`にあります。
 
+**使っているRustの部品**: 変換サーバーに入っている部品（[Pyxis](https://github.com/mizzy/pyxis)、tokenizers、Onigurumaなど）とRustの標準ライブラリのライセンスの文は、`Calliope.app/Contents/Resources/licenses/rust/`にあります。候補を並べ替えるモデルzenzは入っていません。
+
 **入れ方**: `Calliope.zip`を展開し、`Calliope.app`を`~/Library/Input Methods/`に移します。ログアウトとログインをしてから、システム設定 → キーボード → 入力ソースで「Calliope」を追加します。Apple Silicon専用、macOS 14以降です。
 
 **公証を受けていません。** このアプリはad-hoc署名で、Appleの公証を受けていません。ブラウザーでダウンロードしたものには隔離の印が付き、Gatekeeperが開くのを止めます。このビルドを信頼する場合は、最初のログインの前に隔離の印を外してください。
