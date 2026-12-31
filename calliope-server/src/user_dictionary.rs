@@ -1027,8 +1027,15 @@ mod tests {
             .unwrap();
         });
         assert!(received.recv_timeout(Duration::from_millis(60)).is_err());
-        assert!(shared.try_lock().is_ok());
+        // 同期処理の短いロック取得との競合を待ち、偶然の失敗を避ける。
+        // 待機中ずっとロックを保持する不具合は、取得時に受信済みになることで検出する。
+        let guard = shared.lock().unwrap();
+        assert!(matches!(
+            received.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
         fs::write(&path, "あ\t亜\n").unwrap();
+        drop(guard);
         assert_eq!(
             received.recv_timeout(Duration::from_secs(30)).unwrap(),
             "あ\t亜\n".as_bytes()
