@@ -142,7 +142,8 @@ struct LearningSessionTests {
         ])))
         let update = session.handle(.enter).update
         #expect(update.commit == "箸")
-        let learning = try #require(update.learning)
+        #expect(update.learning.count == 1)
+        let learning = try #require(update.learning.first)
         #expect(learning.reading == "はし")
         #expect(learning.segments.map(\.reading) == ["はし"])
         #expect(learning.segments.map(\.surface) == ["箸"])
