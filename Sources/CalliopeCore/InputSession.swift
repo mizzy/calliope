@@ -492,6 +492,12 @@ struct InputSession {
                 composition.beganWithSecureInput = isSecureInput()
                 composition.state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
             }
+        case (.composing, .left) where composition.hasChunks,
+             (.composing, .right) where composition.hasChunks,
+             (.composing, .up) where composition.hasChunks,
+             (.composing, .down) where composition.hasChunks,
+             (.composing, .forget) where composition.hasChunks:
+            break
         case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
              (.converting, .left), (.converting, .right), (.converting, .transform), (.converting, .forget),
              (.resizing, .space(shift: false)), (.resizing, .up), (.resizing, .down),
@@ -637,9 +643,7 @@ struct InputSession {
     ) -> InputUpdate {
         InputUpdate(
             commit: commit,
-            // insertTextで未確定領域が消えるので、同じ文字列で始まる次の入力も描き直す。
-            refreshMarkedText: scalars(markedText) != scalars(before) || focusedSegmentRange != rangeBefore
-                || (commit != nil && !markedText.isEmpty),
+            refreshMarkedText: scalars(markedText) != scalars(before) || focusedSegmentRange != rangeBefore,
             learning: learning, forget: forget
         )
     }

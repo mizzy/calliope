@@ -197,10 +197,7 @@ struct ContinuationSessionTests {
         #expect(session.candidateGeneration == generation)
     }
 
-    @Test(arguments: [false, true], [
-        Key.enter, .space(shift: true), .left(shift: false), .right(shift: false),
-        .left(shift: true), .right(shift: true), .up, .down, .other, .forget,
-    ])
+    @Test(arguments: [false, true], [Key.enter, .space(shift: true), .other])
     func endingKeysCommitAllChunksWithOrWithoutAnActiveReading(empty: Bool, key: Key) throws {
         var session = try selecting()
         type("kan", into: &session)
@@ -212,6 +209,39 @@ struct ContinuationSessionTests {
         #expect(session.markedText.isEmpty)
         #expect(session.handle(.backspace).update.commit == nil)
         #expect(!session.handle(.backspace).handled)
+    }
+
+    @Test(arguments: [false, true], [
+        Key.left(shift: false), .right(shift: false), .left(shift: true), .right(shift: true), .up, .down, .forget,
+    ])
+    func stackedComposingNavigationAndForgetAreConsumedWithoutChanges(empty: Bool, key: Key) throws {
+        var session = InputSession(correctsTypos: { false }, learnsConversions: { true })
+        type("mae", into: &session)
+        _ = session.handle(.enter)
+        type("kana", into: &session)
+        try convert(&session, reading: "かな", candidates: ["仮名", "加奈"])
+        _ = session.handle(.down)
+        type("ka", into: &session)
+        if empty { _ = session.handle(.escape) }
+        let before = session.markedText
+        let generation = session.candidateGeneration
+        let result = session.handle(key)
+        #expect(result.handled)
+        #expect(result.effect == nil)
+        #expect(result.update.commit == nil)
+        #expect(result.update.learning.isEmpty)
+        #expect(result.update.forget == nil)
+        #expect(!result.update.refreshMarkedText)
+        #expect(session.stateKind == "composing")
+        #expect(session.markedText == before)
+        #expect(session.context == "まえ")
+        #expect(session.candidateGeneration == generation)
+        #expect(session.candidateSelection == nil)
+        #expect(session.focusedSegmentRange == nil)
+        let committed = session.handle(.enter).update
+        #expect(committed.commit == before)
+        #expect(committed.learning.count == 1)
+        #expect(committed.learning.first?.segments.map(\.surface) == ["加奈"])
     }
 
     @Test(arguments: [false, true])
