@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-const SCORE_TIMEOUT: Duration = Duration::from_millis(150);
+const SCORE_TIMEOUT: Duration = Duration::from_millis(400);
 
 pub(super) trait Scorer {
     fn score(
@@ -131,17 +131,11 @@ struct Job {
     reply: mpsc::Sender<Result<Vec<f64>, ScoreError>>,
 }
 
-#[derive(PartialEq, Eq)]
-enum FailureKind {
-    Score,
-    Timeout,
-}
-
 pub(super) struct Reranker {
     jobs: mpsc::Sender<Job>,
     idle: Arc<AtomicBool>,
     timeout: Duration,
-    last_failure: Mutex<Option<FailureKind>>,
+    score_failure_logged: Mutex<bool>,
     record: Arc<dyn Fn(ServerEvent) + Send + Sync>,
 }
 
@@ -188,7 +182,7 @@ impl Reranker {
             jobs,
             idle,
             timeout,
-            last_failure: Mutex::new(None),
+            score_failure_logged: Mutex::new(false),
             record,
         }
     }
@@ -224,7 +218,7 @@ impl Reranker {
             let result = response.recv_timeout(deadline.saturating_duration_since(Instant::now()));
             if Instant::now() >= deadline || matches!(result, Err(mpsc::RecvTimeoutError::Timeout))
             {
-                self.failure(FailureKind::Timeout, ServerEvent::RerankerTimeout);
+                (self.record)(ServerEvent::RerankerTimeout);
                 return None;
             }
             match result {
@@ -249,22 +243,18 @@ impl Reranker {
         });
         match choice {
             Ok(choice) => {
-                *self.last_failure.lock().unwrap() = None;
+                *self.score_failure_logged.lock().unwrap() = false;
                 choice
             }
             Err(reason) => {
-                self.failure(FailureKind::Score, ServerEvent::RerankerScoreFailed(reason));
+                let mut logged = self.score_failure_logged.lock().unwrap();
+                if !*logged {
+                    (self.record)(ServerEvent::RerankerScoreFailed(reason));
+                }
+                *logged = true;
                 None
             }
         }
-    }
-
-    fn failure(&self, kind: FailureKind, event: ServerEvent) {
-        let mut previous = self.last_failure.lock().unwrap();
-        if previous.as_ref() != Some(&kind) {
-            (self.record)(event);
-        }
-        *previous = Some(kind);
     }
 }
 
@@ -637,6 +627,52 @@ mod tests {
             [
                 ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other)),
                 ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other))
+            ]
+        );
+    }
+
+    #[test]
+    fn consecutive_timeouts_are_logged_without_resetting_score_failures() {
+        let (jobs, requests) = mpsc::channel::<Job>();
+        let (record, events) = mpsc::channel();
+        let mut reranker = Reranker {
+            jobs,
+            idle: Arc::new(AtomicBool::new(true)),
+            timeout: WAIT,
+            score_failure_logged: Mutex::new(false),
+            record: Arc::new(move |event| record.send(event).unwrap()),
+        };
+        let fail = |reranker: &Reranker| {
+            std::thread::scope(|scope| {
+                let choice =
+                    scope.spawn(|| reranker.choose("秘密の文脈", "ひみつ", &["秘密甲", "秘密乙"]));
+                let job = requests.recv_timeout(WAIT).unwrap();
+                reranker.idle.store(true, Ordering::Release);
+                job.reply
+                    .send(Err(ScoreError::Failed(io::ErrorKind::Other)))
+                    .unwrap();
+                assert_eq!(choice.join().unwrap(), None);
+            });
+        };
+        fail(&reranker);
+        reranker.timeout = Duration::ZERO;
+        for _ in 0..2 {
+            assert_eq!(
+                reranker.choose("秘密の文脈", "ひみつ", &["秘密甲", "秘密乙"]),
+                None
+            );
+            // 次の要求の前に、期限後の採点が終わった状態にする。
+            requests.try_recv().unwrap();
+            reranker.idle.store(true, Ordering::Release);
+        }
+        reranker.timeout = WAIT;
+        fail(&reranker);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [
+                ServerEvent::RerankerScoreFailed(ScoreError::Failed(io::ErrorKind::Other)),
+                ServerEvent::RerankerTimeout,
+                ServerEvent::RerankerTimeout,
             ]
         );
     }
