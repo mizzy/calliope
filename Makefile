@@ -56,6 +56,7 @@ bundle: build $(DICT)
 	cp "$$(swift build -c release --show-bin-path)/CalliopeIME" "$(APP)/Contents/MacOS/CalliopeIME"
 	cp target/release/calliope-server "$(APP)/Contents/MacOS/calliope-server"
 	cp -R Resources "$(APP)/Contents/Resources"
+	swift scripts/collect-rust-licenses.swift "$(APP)/Contents/Resources/licenses/rust"
 	mkdir -p "$(APP)/Contents/Resources/dict" "$(APP)/Contents/Resources/licenses/mozc"
 	cp "$(DICT)" "$(APP)/Contents/Resources/dict/calliope.dict"
 	cp "$(MOZC_SOURCE_DIR)/LICENSE" "$(MOZC_SOURCE_DIR)/README.txt" "$(APP)/Contents/Resources/licenses/mozc/"
