@@ -102,7 +102,7 @@ JSON-RPCの`convert`で呼びます。
 |`alternatives`|打ち間違いを直した読みの一覧。`swaps`（隣り合う文字の入れ替え）と`others`（ほかの直し方）に、文字列の配列で渡す。合わせて1500個まで。`boundaries`とは一緒に渡せない。省略すると、直さない|
 |`learning`|真偽値。省略するとfalse。trueにすると、覚えた変換を候補の順番に使う。`boundaries`を渡したときは、文節の区切りが、その読み全体で覚えたものと同じになった場合だけ、覚えた表記を先頭に置く。サーバーを`--learning`なしで起動したときも使わない|
 
-`alternatives`を渡すと、サーバーは辞書のコストを比べ、`reading`が不自然で、直した読みのほうが十分に自然なときだけ、その読みで変換します。直したときは、結果の`corrected_reading`に使った読みが入ります。
+`alternatives`を渡すと、サーバーは辞書のコストを比べ、`reading`が不自然で、直した読みのほうが十分に自然なときだけ、その読みで変換します。直したときは、結果の`corrected_reading`に使った読みが入ります。`learning`がtrueで、`reading`に読み全体の学習があるときは、直しません。
 
 結果の`candidates`は文全体の候補（IMEは使っていません）、`segments`は文節ごとの読み（`reading`）、候補（`candidates`）、絵文字（`emoji`）です。
 
