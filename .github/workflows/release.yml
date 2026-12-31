@@ -22,6 +22,12 @@ jobs:
           fi
       - run: make test
       - run: make bundle
+      - name: Check Rust licenses
+        run: |
+          cd out/Calliope.app/Contents/Resources/licenses/rust
+          for file in tokenizers-*/LICENSE onig_sys-*/oniguruma/COPYING pyxis-*/LICENSE rust-standard-library/COPYRIGHT-library.html; do
+            test -s "$file"
+          done
       - run: test -x out/Calliope.app/Contents/MacOS/calliope-server
       - run: |
           printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"convert","params":{"reading":"にほんご"}}' | out/Calliope.app/Contents/MacOS/calliope-server out/Calliope.app/Contents/Resources/dict/calliope.dict | grep -q '日本語'
