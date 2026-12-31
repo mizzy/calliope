@@ -315,32 +315,38 @@ struct InputSession {
         }
     }
 
-    private enum Chunk: Equatable {
-        case converted(SegmentSelection, beganWithSecureInput: Bool)
-        case reading(TypedReading, beganWithSecureInput: Bool)
+    private enum Chunk {
+        case converted(SegmentSelection, beganWithSecureInput: Bool, rejectedCorrection: String?)
+        case reading(TypedReading, beganWithSecureInput: Bool, rejectedCorrection: String?)
 
         var markedText: String {
             switch self {
-            case .converted(let selection, _): return selection.markedText
-            case .reading(let reading, _): return reading.text
+            case .converted(let selection, _, _): return selection.markedText
+            case .reading(let reading, _, _): return reading.text
             }
         }
 
         var beganWithSecureInput: Bool {
             switch self {
-            case .converted(_, let secure), .reading(_, let secure): return secure
+            case .converted(_, let secure, _), .reading(_, let secure, _): return secure
+            }
+        }
+
+        var rejectedCorrection: String? {
+            switch self {
+            case .converted(_, _, let rejected), .reading(_, _, let rejected): return rejected
             }
         }
 
         var learnParams: LearnParams? {
-            guard case .converted(let selection, false) = self else { return nil }
+            guard case .converted(let selection, false, _) = self else { return nil }
             return selection.learnParams
         }
 
         var restoredState: State {
             switch self {
-            case .converted(let selection, _): return .selecting(selection)
-            case .reading(let reading, _): return .composing(RomajiConverter(composed: reading))
+            case .converted(let selection, _, _): return .selecting(selection)
+            case .reading(let reading, _, _): return .composing(RomajiConverter(composed: reading))
             }
         }
     }
@@ -369,13 +375,15 @@ struct InputSession {
             case .composing(let current):
                 converter = current
             case .converting(let reading, _, _):
-                chunks.append(.reading(reading, beganWithSecureInput: beganWithSecureInput))
+                chunks.append(.reading(
+                    reading, beganWithSecureInput: beganWithSecureInput, rejectedCorrection: rejectedCorrection
+                ))
                 converter = RomajiConverter()
-                beganWithSecureInput = false
             case .selecting(let selection), .resizing(let selection, _, _):
-                chunks.append(.converted(selection, beganWithSecureInput: beganWithSecureInput))
+                chunks.append(.converted(
+                    selection, beganWithSecureInput: beganWithSecureInput, rejectedCorrection: rejectedCorrection
+                ))
                 converter = RomajiConverter()
-                beganWithSecureInput = false
             }
             let before = converter.markedText
             converter.append(character)
@@ -387,7 +395,7 @@ struct InputSession {
             guard let chunk = chunks.popLast() else { return }
             state = chunk.restoredState
             beganWithSecureInput = chunk.beganWithSecureInput
-            rejectedCorrection = nil
+            rejectedCorrection = chunk.rejectedCorrection
         }
 
         mutating func takeDisplayedText() -> String? {
@@ -405,7 +413,7 @@ struct InputSession {
     private var composition = Composition() {
         didSet {
             if case .selecting(let before) = oldValue.state, case .selecting(let after) = composition.state,
-               before == after, oldValue.chunks == composition.chunks { return }
+               before == after { return }
             candidateGeneration = UUID()
         }
     }
