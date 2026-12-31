@@ -67,8 +67,8 @@ install: bundle
 	mkdir -p "$(INSTALL_DIR)"
 	rm -rf "$(INSTALL_DIR)/Calliope.app"
 	mv "$(APP)" "$(INSTALL_DIR)/Calliope.app"
-	pkill -x CalliopeIME || true
 	"$(LSREGISTER)" -f "$(INSTALL_DIR)/Calliope.app"
+	swift scripts/start-ime.swift "$(INSTALL_DIR)/Calliope.app"
 
 uninstall:
 	pkill -x CalliopeIME || true
