@@ -80,6 +80,123 @@ fn learn_params() -> Value {
     json!({"reading": "あい", "segments": [{"reading": "あい", "surface": "試作乙", "changed": true}]})
 }
 
+fn typo_learn_params() -> Value {
+    json!({"reading": "あいうえ", "segments": [
+        {"reading": "あい", "surface": "試作乙", "changed": true},
+        {"reading": "うえ", "surface": "うえ", "changed": false},
+    ]})
+}
+
+fn typo_convert_params() -> Value {
+    json!({"reading": "あいうえ", "learning": true, "alternatives": {"swaps": ["あい"], "others": []}})
+}
+
+#[test]
+fn typo_correction_preserves_the_whole_learned_reading_and_surface() {
+    let dir = TestDirectory::new();
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("learn", typo_learn_params()),
+            ("convert", typo_convert_params()),
+        ],
+    );
+    assert_eq!(replies[0]["result"], json!({}));
+    assert!(replies[1]["result"].get("corrected_reading").is_none());
+    assert_eq!(replies[1]["result"]["candidates"][0], "試作乙うえ");
+    assert!(log.is_empty());
+}
+
+#[test]
+fn typo_correction_still_applies_when_only_another_reading_is_learned() {
+    let dir = TestDirectory::new();
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("convert", typo_convert_params()),
+            ("learn", learn_params()),
+            ("convert", typo_convert_params()),
+        ],
+    );
+    assert_eq!(replies[1]["result"], json!({}));
+    for index in [0, 2] {
+        assert_eq!(replies[index]["result"]["corrected_reading"], "あい");
+    }
+    assert_eq!(replies[0]["result"]["candidates"][0], "試作甲");
+    assert_eq!(replies[2]["result"]["candidates"][0], "試作乙");
+    assert!(log.is_empty());
+}
+
+#[test]
+fn typo_correction_still_applies_to_learned_readings_when_learning_is_disabled() {
+    let dir = TestDirectory::new();
+    let mut disabled = typo_convert_params();
+    disabled["learning"] = json!(false);
+    let mut omitted = typo_convert_params();
+    omitted.as_object_mut().unwrap().remove("learning");
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("learn", typo_learn_params()),
+            ("convert", disabled),
+            ("convert", omitted),
+        ],
+    );
+    assert_eq!(replies[0]["result"], json!({}));
+    for reply in &replies[1..] {
+        assert_eq!(reply["result"]["corrected_reading"], "あい");
+        assert_eq!(reply["result"]["candidates"][0], "試作甲");
+    }
+    assert!(log.is_empty());
+}
+
+#[test]
+fn typo_correction_resumes_after_forgetting_or_clearing_whole_learning() {
+    let dir = TestDirectory::new();
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("learn", typo_learn_params()),
+            ("convert", typo_convert_params()),
+            (
+                "forget",
+                json!({"reading": "あいうえ", "segment_reading": "あい", "surface": "試作乙"}),
+            ),
+            ("convert", typo_convert_params()),
+            ("learn", typo_learn_params()),
+            ("convert", typo_convert_params()),
+            ("clear_learning", json!({})),
+            ("convert", typo_convert_params()),
+        ],
+    );
+    for index in [0, 2, 4, 6] {
+        assert_eq!(replies[index]["result"], json!({}));
+    }
+    for index in [1, 5] {
+        assert!(replies[index]["result"].get("corrected_reading").is_none());
+        assert_eq!(replies[index]["result"]["candidates"][0], "試作乙うえ");
+    }
+    for index in [3, 7] {
+        assert_eq!(replies[index]["result"]["corrected_reading"], "あい");
+        assert_eq!(replies[index]["result"]["candidates"][0], "試作甲");
+    }
+    assert!(log.is_empty());
+}
+
+#[test]
+fn typo_correction_still_applies_when_only_word_learning_exists() {
+    let dir = TestDirectory::new();
+    fs::write(
+        dir.0.join("秘密の学習.tsv"),
+        "word\tあいうえ\t試作乙うえ\t1\t1\n",
+    )
+    .unwrap();
+    let (replies, log) = dir.exchange(true, &[("convert", typo_convert_params())]);
+    assert_eq!(replies[0]["result"]["corrected_reading"], "あい");
+    assert_eq!(replies[0]["result"]["candidates"][0], "試作甲");
+    assert!(log.is_empty());
+}
+
 #[test]
 fn learn_increments_the_whole_count_for_unchanged_segments() {
     let dir = TestDirectory::new();
