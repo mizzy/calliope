@@ -839,6 +839,31 @@ fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
     *candidates = surfaces;
 }
 
+fn restore_segmented_whole(
+    mut result: Conversion,
+    whole: Option<&LearnedWhole>,
+    limit: usize,
+) -> Conversion {
+    let Some(whole) = whole.filter(|whole| {
+        result
+            .segments
+            .iter()
+            .map(|segment| segment.reading.as_str())
+            .eq(whole.segments.iter().map(|(reading, _)| reading.as_str()))
+    }) else {
+        return result;
+    };
+    for (segment, (_, surface)) in result.segments.iter_mut().zip(&whole.segments) {
+        put_first(&mut segment.candidates, vec![surface.clone()]);
+        if limit == 1 {
+            segment.candidates.truncate(limit);
+        }
+    }
+    put_first(&mut result.candidates, vec![whole.surface.clone()]);
+    result.candidates.truncate(limit);
+    result
+}
+
 pub struct BestCost {
     pub cost: i64,
     pub uses_user: bool,
@@ -891,8 +916,8 @@ pub fn convert_with_learning(
     context: &str,
     score: impl FnOnce(&[&str]) -> Option<Vec<f64>>,
 ) -> Conversion {
-    let learning = learning.filter(|_| request.automatic);
     let saved = learning.and_then(|learning| learning.whole.get(request.reading));
+    let learning = learning.filter(|_| request.automatic);
     convert_using(dictionary, user, request, saved, |lattice, paths, whole| {
         let indices = eligible_path_indices(lattice, paths);
         let candidates: Vec<_> = indices
@@ -972,12 +997,15 @@ fn convert_using(
     let mut paths = lattice.nbest(request.limit);
     let original_count = paths.len();
     let whole = whole.filter(|_| {
-        !whole_user_reading
+        user.lookup(request.reading).next().is_none()
             && !paths[0]
                 .nodes
                 .iter()
                 .any(|&index| lattice.nodes[index].is_user)
     });
+    // 区切り指定時は採点や分割に使わず、結果の読みが一致するときだけ表記を戻す。
+    let segmented_whole = whole.filter(|_| !request.automatic);
+    let whole = whole.filter(|_| request.automatic);
     let whole_index = whole.map(|entry| {
         paths
             .iter()
@@ -1064,7 +1092,7 @@ fn convert_using(
                 }
             }
         }
-        return result;
+        return restore_segmented_whole(result, segmented_whole, request.limit);
     }
     let normal_context = has_user_nodes.then(|| {
         let context_request = ConversionRequest {
@@ -1144,10 +1172,14 @@ fn convert_using(
             .map(|candidate| candidate.surface)
             .collect()
     };
-    Conversion {
-        candidates,
-        segments,
-    }
+    restore_segmented_whole(
+        Conversion {
+            candidates,
+            segments,
+        },
+        segmented_whole,
+        request.limit,
+    )
 }
 
 #[cfg(test)]

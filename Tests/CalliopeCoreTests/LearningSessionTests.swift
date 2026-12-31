@@ -126,6 +126,30 @@ struct LearningSessionTests {
     }
 
     @Test
+    func joiningSegmentsAndCommittingTheRestoredFirstCandidateKeepsItsSurface() throws {
+        var session = InputSession(correctsTypos: { false }, learnsConversions: { true })
+        type("hasi", into: &session)
+        guard case .requestConversion(let first, _, _, _, _) = try #require(session.handle(.space(shift: false)).effect) else { return }
+        _ = session.receiveConversion(id: first, result: .success(ConversionResult(segments: [
+            ConversionSegment(reading: "は", candidates: ["は"]),
+            ConversionSegment(reading: "し", candidates: ["し"]),
+        ])))
+        guard case .requestConversion(let resized, let reading, let segmentation, _, _) = try #require(session.handle(.right(shift: true)).effect) else { return }
+        #expect(reading == "はし")
+        #expect(segmentation == .exact([]))
+        _ = session.receiveConversion(id: resized, result: .success(ConversionResult(segments: [
+            ConversionSegment(reading: "はし", candidates: ["箸", "はし"]),
+        ])))
+        let update = session.handle(.enter).update
+        #expect(update.commit == "箸")
+        let learning = try #require(update.learning)
+        #expect(learning.reading == "はし")
+        #expect(learning.segments.map(\.reading) == ["はし"])
+        #expect(learning.segments.map(\.surface) == ["箸"])
+        #expect(learning.segments.map(\.changed) == [false])
+    }
+
+    @Test
     func correctedConversionLearnsTheCorrectedReading() throws {
         var session = InputSession(correctsTypos: { true }, learnsConversions: { true })
         type("onegiashimasu", into: &session)
