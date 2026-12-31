@@ -3,19 +3,19 @@ import Testing
 @testable import CalliopeCore
 
 struct LearningSessionTests {
-    @Test(arguments: [Key.enter, .character("a"), .other, .space(shift: true)])
+    @Test(arguments: [Key.enter, .other, .space(shift: true)])
     func learnsOnlyWhenAChangedSelectionIsCommitted(key: Key) throws {
         var session = try selecting()
         _ = session.handle(.down)
         let result = session.handle(key)
-        let learning = try #require(result.update.learning)
+        let learning = try #require(result.update.learning.first)
         #expect(learning.reading == "はしをかう")
         #expect(learning.segments.map(\.reading) == ["はしを", "かう"])
         #expect(learning.segments.map(\.surface) == ["箸を", "買う"])
         #expect(learning.segments.map(\.changed) == [true, false])
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
         var unchanged = try selecting()
-        #expect(unchanged.handle(key).update.learning == nil)
+        #expect(unchanged.handle(key).update.learning.isEmpty)
     }
 
     @Test
@@ -23,18 +23,18 @@ struct LearningSessionTests {
         var session = try selecting()
         _ = session.handle(.down)
         _ = session.handle(.up)
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
         session = try selecting()
         _ = session.handle(.down)
-        #expect(session.handle(.escape).update.learning == nil)
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.escape).update.learning.isEmpty)
+        #expect(session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test(arguments: [false, true], [false, true])
     func learningRequiresPreferenceAndNonSecureInput(enabled: Bool, secure: Bool) throws {
         var session = try selecting(enabled: { enabled }, secure: { secure })
         _ = session.handle(.down)
-        #expect((session.handle(.enter).update.learning != nil) == (enabled && !secure))
+        #expect((!session.handle(.enter).update.learning.isEmpty) == (enabled && !secure))
     }
 
     @Test
@@ -44,12 +44,12 @@ struct LearningSessionTests {
         var session = try selecting(enabled: { enabled }, secure: { secure })
         _ = session.handle(.down)
         secure = true
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
         secure = false
         session = try selecting(enabled: { enabled }, secure: { secure })
         _ = session.handle(.down)
         enabled = false
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -67,7 +67,7 @@ struct LearningSessionTests {
             ])))
         }
         secure = false
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
         type("hasiwokau", into: &session)
         guard case .requestConversion(let next, _, _, _, _) = try #require(session.handle(.space(shift: false)).effect) else { return }
         _ = session.receiveConversion(id: next, result: .success(ConversionResult(segments: [
@@ -75,7 +75,7 @@ struct LearningSessionTests {
             ConversionSegment(reading: "かう", candidates: ["買う"]),
         ])))
         _ = session.handle(.down)
-        #expect(session.handle(.enter).update.learning != nil)
+        #expect(!session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test(arguments: ScriptTransform.allCases)
@@ -86,7 +86,7 @@ struct LearningSessionTests {
         #expect(reads == 0)
         _ = session.handle(.transform(transform))
         #expect(reads == 1)
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test
@@ -96,19 +96,19 @@ struct LearningSessionTests {
         _ = session.handle(.right(shift: false))
         _ = session.handle(.down)
         #expect(session.candidateSelection?.selectedCandidate == "🛒")
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
         for transform in ScriptTransform.allCases {
             session = try selecting()
             _ = session.handle(.down)
             _ = session.handle(.right(shift: false))
             _ = session.handle(.transform(transform))
-            #expect(session.handle(.enter).update.learning == nil)
+            #expect(session.handle(.enter).update.learning.isEmpty)
         }
         session = try selecting()
         _ = session.handle(.transform(.katakana))
         let original = try #require(session.candidateSelection).transformRowCount
         _ = session.selectCandidate(at: original, generation: session.candidateGeneration)
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test
@@ -120,7 +120,7 @@ struct LearningSessionTests {
             ConversionSegment(reading: "はし", candidates: ["箸"]),
             ConversionSegment(reading: "をかう", candidates: ["を買う"]),
         ])))
-        let learning = try #require(session.handle(.enter).update.learning)
+        let learning = try #require(session.handle(.enter).update.learning.first)
         #expect(learning.segments.map(\.reading) == ["はし", "をかう"])
         #expect(learning.segments.map(\.changed) == [false, false])
     }
@@ -135,7 +135,7 @@ struct LearningSessionTests {
             ConversionSegment(reading: "おねがいします", candidates: ["お願いします", "御願いします"]),
         ], correctedReading: "おねがいします")))
         _ = session.handle(.down)
-        #expect(session.handle(.enter).update.learning?.reading == "おねがいします")
+        #expect(session.handle(.enter).update.learning.first?.reading == "おねがいします")
     }
 
     @Test(arguments: [false, true])
@@ -147,7 +147,7 @@ struct LearningSessionTests {
         let result = session.handle(key)
         #expect(result.handled)
         #expect(result.update.commit == nil)
-        #expect(result.update.learning == nil)
+        #expect(result.update.learning.isEmpty)
         let forget = try #require(result.update.forget)
         #expect(forget.reading == "はしをかう")
         #expect(forget.segmentReading == "かう")
@@ -192,7 +192,7 @@ struct LearningSessionTests {
         #expect(result.handled)
         #expect(result.effect == nil)
         #expect(result.update.forget == nil)
-        #expect(result.update.learning == nil)
+        #expect(result.update.learning.isEmpty)
         #expect(result.update.commit == nil)
         #expect(session.markedText == "ABC")
         #expect(session.stateKind == "composing")
@@ -224,7 +224,7 @@ struct LearningSessionTests {
         let result = session.handle(.forget)
         #expect(!result.handled)
         #expect(result.update.commit == "はし")
-        #expect(result.update.learning == nil)
+        #expect(result.update.learning.isEmpty)
         #expect(result.update.forget == nil)
         #expect(result.effect == nil)
         #expect(session.markedText.isEmpty)
@@ -243,7 +243,7 @@ struct LearningSessionTests {
             ConversionSegment(reading: "はしを", candidates: ["橋を"]),
             ConversionSegment(reading: "かう", candidates: ["買う"]),
         ])))
-        #expect(session.handle(.enter).update.learning == nil)
+        #expect(session.handle(.enter).update.learning.isEmpty)
     }
 
     @Test(arguments: [false, true])
@@ -262,9 +262,9 @@ struct LearningSessionTests {
         if selectInitial { _ = session.selectCandidate(at: 1, generation: session.candidateGeneration) }
         let learning = session.handle(.enter).update.learning
         if selectInitial {
-            #expect(learning == nil)
+            #expect(learning.isEmpty)
         } else {
-            let learned = try #require(learning)
+            let learned = try #require(learning.first)
             #expect(learned.segments.map(\.reading) == ["はしを", "かう"])
             #expect(learned.segments.map(\.surface) == ["箸を", "買う"])
             #expect(learned.segments.map(\.changed) == [false, false])
@@ -279,7 +279,7 @@ struct LearningSessionTests {
         if fail { _ = session.receiveConversion(id: id, result: .failure(.timeout)) }
         let update = session.handle(.enter).update
         #expect(update.commit == "箸を買う")
-        let learning = try #require(update.learning)
+        let learning = try #require(update.learning.first)
         #expect(learning.segments.map(\.reading) == ["はしを", "かう"])
         #expect(learning.segments.map(\.surface) == ["箸を", "買う"])
         #expect(learning.segments.map(\.changed) == [true, false])
@@ -297,7 +297,7 @@ struct LearningSessionTests {
             ConversionSegment(reading: "か", candidates: ["飼"]),
             ConversionSegment(reading: "う", candidates: ["う"]),
         ])))
-        let learning = try #require(session.handle(.enter).update.learning)
+        let learning = try #require(session.handle(.enter).update.learning.first)
         #expect(learning.segments.map(\.surface) == ["箸を", "飼", "う"])
         #expect(learning.segments.map(\.changed) == [true, false, false])
     }

@@ -64,10 +64,10 @@ public enum InputEffect: Equatable, Sendable {
 public struct InputUpdate: Sendable {
     public let commit: String?
     public let refreshMarkedText: Bool
-    public let learning: LearnParams?
+    public let learning: [LearnParams]
     public let forget: ForgetParams?
 
-    init(commit: String?, refreshMarkedText: Bool, learning: LearnParams? = nil, forget: ForgetParams? = nil) {
+    init(commit: String?, refreshMarkedText: Bool, learning: [LearnParams] = [], forget: ForgetParams? = nil) {
         self.commit = commit
         self.refreshMarkedText = refreshMarkedText
         self.learning = learning
@@ -298,11 +298,114 @@ struct InputSession {
         case converting(reading: TypedReading, alternatives: [TypedReading], requestID: Int)
         case selecting(SegmentSelection)
         case resizing(previous: SegmentSelection, requestID: Int, focusedLength: Int)
+
+        var markedText: String {
+            switch self {
+            case .composing(let converter): return converter.markedText
+            case .converting(let reading, _, _): return reading.text
+            case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
+            }
+        }
+
+        var segmentSelection: SegmentSelection? {
+            switch self {
+            case .selecting(let selection), .resizing(let selection, _, _): return selection
+            default: return nil
+            }
+        }
     }
 
-    private var state = State.composing(RomajiConverter()) {
+    private enum Chunk: Equatable {
+        case converted(SegmentSelection, beganWithSecureInput: Bool)
+        case reading(TypedReading, beganWithSecureInput: Bool)
+
+        var markedText: String {
+            switch self {
+            case .converted(let selection, _): return selection.markedText
+            case .reading(let reading, _): return reading.text
+            }
+        }
+
+        var beganWithSecureInput: Bool {
+            switch self {
+            case .converted(_, let secure), .reading(_, let secure): return secure
+            }
+        }
+
+        var learnParams: LearnParams? {
+            guard case .converted(let selection, false) = self else { return nil }
+            return selection.learnParams
+        }
+
+        var restoredState: State {
+            switch self {
+            case .converted(let selection, _): return .selecting(selection)
+            case .reading(let reading, _): return .composing(RomajiConverter(composed: reading))
+            }
+        }
+    }
+
+    /// 積んだ部分と編集中の部分を一緒に表示・確定・破棄する。
+    private struct Composition {
+        var state = State.composing(RomajiConverter())
+        private(set) var chunks: [Chunk] = []
+        var beganWithSecureInput = false
+        var rejectedCorrection: String?
+
+        var prefixText: String { chunks.map(\.markedText).joined() }
+        var markedText: String { prefixText + state.markedText }
+        var hasChunks: Bool { !chunks.isEmpty }
+        var learnParams: [LearnParams] {
+            var learning = chunks.compactMap(\.learnParams)
+            if !beganWithSecureInput, let current = state.segmentSelection?.learnParams {
+                learning.append(current)
+            }
+            return learning
+        }
+
+        mutating func append(_ character: Character) {
+            var converter: RomajiConverter
+            switch state {
+            case .composing(let current):
+                converter = current
+            case .converting(let reading, _, _):
+                chunks.append(.reading(reading, beganWithSecureInput: beganWithSecureInput))
+                converter = RomajiConverter()
+                beganWithSecureInput = false
+            case .selecting(let selection), .resizing(let selection, _, _):
+                chunks.append(.converted(selection, beganWithSecureInput: beganWithSecureInput))
+                converter = RomajiConverter()
+                beganWithSecureInput = false
+            }
+            let before = converter.markedText
+            converter.append(character)
+            if scalars(converter.markedText) != scalars(before) { rejectedCorrection = nil }
+            state = .composing(converter)
+        }
+
+        mutating func restoreLastChunk() {
+            guard let chunk = chunks.popLast() else { return }
+            state = chunk.restoredState
+            beganWithSecureInput = chunk.beganWithSecureInput
+            rejectedCorrection = nil
+        }
+
+        mutating func takeDisplayedText() -> String? {
+            let current: String
+            switch state {
+            case .composing(var converter): current = converter.flush().text
+            default: current = state.markedText
+            }
+            let text = prefixText + current
+            self = Self()
+            return text.isEmpty ? nil : text
+        }
+    }
+
+    private var composition = Composition() {
         didSet {
-            if case .selecting(let before) = oldValue, case .selecting(let after) = state, before == after { return }
+            if case .selecting(let before) = oldValue.state, case .selecting(let after) = composition.state,
+               before == after, oldValue.chunks == composition.chunks { return }
             candidateGeneration = UUID()
         }
     }
@@ -310,8 +413,6 @@ struct InputSession {
     private let correctsTypos: () -> Bool
     private let learnsConversions: () -> Bool
     private let isSecureInput: () -> Bool
-    private var beganWithSecureInput = false
-    private var rejectedCorrection: String?
     private(set) var context = ""
 
     /// 遅れて届く候補クリックの対象。移動や伸縮後に同じ表示へ戻っても再利用しない。
@@ -319,7 +420,7 @@ struct InputSession {
 
     /// 診断用の状態名。入力内容や候補は含めない。
     var stateKind: String {
-        switch state {
+        switch composition.state {
         case .composing: return "composing"
         case .converting: return "converting"
         case .selecting: return "selecting"
@@ -327,34 +428,25 @@ struct InputSession {
         }
     }
 
-    var markedText: String {
-        switch state {
-        case .composing(let converter): return converter.markedText
-        case .converting(let reading, _, _): return reading.text
-        case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
-        }
-    }
+    var markedText: String { composition.markedText }
 
     var keepsAlphabet: Bool {
-        if case .composing(let converter) = state { return converter.keepsAlphabet }
+        if case .composing(let converter) = composition.state { return converter.keepsAlphabet }
         return false
     }
 
     var candidateSelection: CandidateSelection? {
-        segmentSelection?.candidateSelection
+        composition.state.segmentSelection?.candidateSelection
     }
 
     /// 未確定文字列の中の注目文節の範囲。AppKitへ渡すUTF-16単位。
     var focusedSegmentRange: NSRange? {
-        segmentSelection?.focusedRange
+        guard var range = composition.state.segmentSelection?.focusedRange else { return nil }
+        range.location += composition.prefixText.utf16.count
+        return range
     }
 
-    private var segmentSelection: SegmentSelection? {
-        switch state {
-        case .selecting(let selection), .resizing(let selection, _, _): return selection
-        default: return nil
-        }
-    }
+    private var conversionContext: String { String((context + composition.prefixText).suffix(40)) }
 
     init(
         correctsTypos: @escaping () -> Bool, learnsConversions: @escaping () -> Bool = { false },
@@ -368,31 +460,29 @@ struct InputSession {
     mutating func handle(_ key: Key) -> KeyResult {
         let before = markedText
         let rangeBefore = focusedSegmentRange
-        let learningBefore = segmentSelection?.learnParams
+        let learningBefore = composition.learnParams
         var handled = true
         var commit: String? = nil
         var effect: InputEffect? = nil
         var forget: ForgetParams? = nil
-        switch (state, key) {
-        case (.composing(var converter), .character(let character)):
-            converter.append(character)
-            if scalars(converter.markedText) != scalars(before) { rejectedCorrection = nil }
-            state = .composing(converter)
+        switch (composition.state, key) {
+        case (_, .character(let character)):
+            composition.append(character)
         case (.composing(var converter), .space) where converter.keepsAlphabet:
             converter.append(" ")
-            state = .composing(converter)
+            composition.state = .composing(converter)
         case (.composing(let converter), .space(shift: false)):
-            if before.isEmpty {
-                handled = false
+            if converter.markedText.isEmpty {
+                handled = composition.hasChunks
             } else {
                 effect = beginConversion(converter)
             }
         case (.composing(var converter), .transform(let transform)):
-            if before.isEmpty {
-                handled = false
+            if converter.markedText.isEmpty {
+                handled = composition.hasChunks
             } else {
-                beganWithSecureInput = isSecureInput()
-                state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
+                composition.beganWithSecureInput = isSecureInput()
+                composition.state = .selecting(SegmentSelection(reading: converter.flush(), transform: transform))
             }
         case (.converting, .space(shift: false)), (.converting, .up), (.converting, .down),
              (.converting, .left), (.converting, .right), (.converting, .transform), (.converting, .forget),
@@ -401,67 +491,66 @@ struct InputSession {
             break
         case (.selecting(var selection), .transform(let transform)):
             selection.transform(transform)
-            state = .selecting(selection)
+            composition.state = .selecting(selection)
         case (.selecting(var selection), .space(shift: false)),
              (.selecting(var selection), .down):
             selection.moveCandidate(by: 1)
-            state = .selecting(selection)
+            composition.state = .selecting(selection)
         case (.selecting(var selection), .up):
             selection.moveCandidate(by: -1)
-            state = .selecting(selection)
+            composition.state = .selecting(selection)
         case (.selecting(var selection), .left(shift: false)),
              (.selecting(var selection), .right(shift: false)):
             selection.moveFocus(by: key == .left(shift: false) ? -1 : 1)
-            state = .selecting(selection)
+            composition.state = .selecting(selection)
         case (.selecting(let selection), .left(shift: true)),
              (.selecting(let selection), .right(shift: true)):
             let offset = key == .left(shift: true) ? -1 : 1
             if let resized = selection.resize(by: offset) {
                 nextRequestID += 1
-                state = .resizing(
+                composition.state = .resizing(
                     previous: selection, requestID: nextRequestID, focusedLength: resized.focusedLength
                 )
                 effect = .requestConversion(
-                    id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation, context: context
+                    id: nextRequestID, reading: selection.reading.text, segmentation: resized.segmentation, context: conversionContext
                 )
             }
         case (.selecting(let selection), .forget):
             let converter = RomajiConverter(composed: selection.source.original)
             if converter.keepsAlphabet {
-                state = .composing(converter)
+                composition.state = .composing(converter)
             } else {
                 forget = selection.forgetParams
                 effect = beginConversion(converter)
             }
         case (_, .space(shift: true)):
-            commit = (takeDisplayedText() ?? "") + Self.fullWidthSpace
-        case (_, .character(let character)):
-            commit = takeDisplayedText()
-            var converter = RomajiConverter()
-            converter.append(character)
-            state = .composing(converter)
+            commit = (composition.takeDisplayedText() ?? "") + Self.fullWidthSpace
         case (.converting(let reading, _, _), .escape), (.converting(let reading, _, _), .backspace):
             // 仮名はローマ字に戻さず、末尾の1文字削除と末尾への追加入力を受け付ける。末尾に残った英小文字は次の入力とつながる。
-            state = .composing(RomajiConverter(composed: reading))
+            composition.state = .composing(RomajiConverter(composed: reading))
         case (.selecting(let selection), .escape), (.selecting(let selection), .backspace),
              (.resizing(let selection, _, _), .escape), (.resizing(let selection, _, _), .backspace):
             switch selection.source {
             case .original(let reading):
-                state = .composing(RomajiConverter(composed: reading))
+                composition.state = .composing(RomajiConverter(composed: reading))
             case .corrected(_, let original):
-                rejectedCorrection = original.text
-                state = .composing(RomajiConverter(composed: original))
+                composition.rejectedCorrection = original.text
+                composition.state = .composing(RomajiConverter(composed: original))
             }
+        case (.composing(let converter), .backspace) where converter.markedText.isEmpty && composition.hasChunks,
+             (.composing(let converter), .escape) where converter.markedText.isEmpty && composition.hasChunks:
+            composition.restoreLastChunk()
         case (.composing(var converter), .backspace):
+            let readingBefore = converter.markedText
             converter.backspace()
-            if scalars(converter.markedText) != scalars(before) { rejectedCorrection = nil }
-            state = .composing(converter)
+            if scalars(converter.markedText) != scalars(readingBefore) { composition.rejectedCorrection = nil }
+            composition.state = .composing(converter)
             handled = !before.isEmpty
         case (.composing, .escape):
-            state = .composing(RomajiConverter())
+            composition.state = .composing(RomajiConverter())
             handled = !before.isEmpty
         case (_, .enter), (_, .other), (_, .forget), (_, .down), (_, .up), (_, .left), (_, .right):
-            commit = takeDisplayedText()
+            commit = composition.takeDisplayedText()
             handled = key == .enter && commit != nil
         }
         // 確定を先に反映し、キーをアプリへ渡すときは文脈を捨てる。
@@ -470,7 +559,7 @@ struct InputSession {
         return KeyResult(
             handled: handled, effect: effect,
             update: update(commit: commit, before: before, rangeBefore: rangeBefore,
-                learning: commit != nil && learnsConversions() && !beganWithSecureInput && !isSecureInput() ? learningBefore : nil, forget: forget)
+                learning: commit != nil && learnsConversions() && !isSecureInput() ? learningBefore : [], forget: forget)
         )
     }
 
@@ -478,22 +567,22 @@ struct InputSession {
         // 待機中だけが要求IDを持つ。取り消しや確定のあとには照合先がない。
         let before = markedText
         let rangeBefore = focusedSegmentRange
-        switch state {
+        switch composition.state {
         case .converting(let reading, let alternatives, let requestID) where id == requestID:
             if case .success(let conversion) = result,
                let source = SelectionReading(original: reading, corrected: conversion.correctedReading, alternatives: alternatives),
                let selection = SegmentSelection(source: source, segments: conversion.segments) {
-                state = .selecting(selection)
+                composition.state = .selecting(selection)
             } else {
-                state = .composing(RomajiConverter(composed: reading))
+                composition.state = .composing(RomajiConverter(composed: reading))
             }
         case .resizing(let previous, let requestID, let focusedLength) where id == requestID:
             if case .success(let conversion) = result,
                conversion.correctedReading == nil,
                let selection = previous.replacingTail(with: conversion.segments, focusedLength: focusedLength) {
-                state = .selecting(selection)
+                composition.state = .selecting(selection)
             } else {
-                state = .selecting(previous)
+                composition.state = .selecting(previous)
             }
         default:
             return nil
@@ -505,10 +594,10 @@ struct InputSession {
         let before = markedText
         let rangeBefore = focusedSegmentRange
         guard generation == candidateGeneration,
-              case .selecting(var selection) = state, selection.selectCandidate(at: index) else {
+              case .selecting(var selection) = composition.state, selection.selectCandidate(at: index) else {
             return nil
         }
-        state = .selecting(selection)
+        composition.state = .selecting(selection)
         return update(before: before, rangeBefore: rangeBefore)
     }
 
@@ -517,37 +606,26 @@ struct InputSession {
     }
 
     mutating func discardComposition() {
-        state = .composing(RomajiConverter())
+        composition = Composition()
         context = ""
     }
 
     private mutating func beginConversion(_ converter: RomajiConverter) -> InputEffect {
-        beganWithSecureInput = isSecureInput()
+        composition.beganWithSecureInput = isSecureInput()
         var converter = converter
         let reading = converter.flush()
-        let alternatives = correctsTypos() && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
+        let alternatives = correctsTypos() && composition.rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
         nextRequestID += 1
-        state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
+        composition.state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
         return .requestConversion(
-            id: nextRequestID, reading: reading.text, segmentation: .automatic, context: context,
+            id: nextRequestID, reading: reading.text, segmentation: .automatic, context: conversionContext,
             alternatives: alternatives.isEmpty ? nil : ConversionAlternatives(alternatives)
         )
     }
 
-    private mutating func takeDisplayedText() -> String? {
-        defer { state = .composing(RomajiConverter()) }
-        switch state {
-        case .composing(var converter):
-            let text = converter.flush().text
-            return text.isEmpty ? nil : text
-        case .converting(let reading, _, _): return reading.text
-        case .selecting(let selection), .resizing(let selection, _, _): return selection.markedText
-        }
-    }
-
     private func update(
         commit: String? = nil, before: String, rangeBefore: NSRange?,
-        learning: LearnParams? = nil, forget: ForgetParams? = nil
+        learning: [LearnParams] = [], forget: ForgetParams? = nil
     ) -> InputUpdate {
         InputUpdate(
             commit: commit,

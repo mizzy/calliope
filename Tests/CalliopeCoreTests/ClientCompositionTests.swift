@@ -322,7 +322,7 @@ struct ClientCompositionTests {
     }
 
     @Test(arguments: ["converting", "selecting", "resizing"])
-    func validCompositionKeepsInsertBeforeSetMarkedText(state: String) throws {
+    func validCompositionAppendsMarkedTextWithoutInserting(state: String) throws {
         let composition = ClientComposition(correctsTypos: { false }, learnsConversions: { false }, isSecureInput: { false }, onLearn: { _ in }, onForget: { _ in })
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
@@ -330,7 +330,7 @@ struct ClientCompositionTests {
 
         _ = composition.handle(.character("s"), client: client)
 
-        #expect(client.calls == [.markedRange, .insert("ま"), .setMarked("s", nil), .markedRange])
+        #expect(client.calls == [.markedRange, .setMarked("まs", nil), .markedRange])
         #expect(client.text == "まs")
     }
 
@@ -626,8 +626,8 @@ struct ClientCompositionTests {
         #expect(offsets == [offset])
     }
 
-    @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "commit_and_start"])
-    func movementTrackingResetsForNewComposition(reset: String) throws {
+    @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "continue"])
+    func movementTrackingResetsOnlyWhenTheWholeCompositionEnds(reset: String) throws {
         var offsets: [Int] = []
         let composition = ClientComposition(correctsTypos: { false }, learnsConversions: { false }, isSecureInput: { false }, onLearn: { _ in }, onForget: { _ in }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
@@ -652,7 +652,7 @@ struct ClientCompositionTests {
         type("ma", into: composition, client: client)
         client.rangeOverride = NSRange(location: client.committedText.utf16.count + 2, length: composition.markedText.utf16.count)
         _ = composition.handle(.space(shift: false), client: client)
-        #expect(offsets == [1, 2])
+        #expect(offsets == (reset == "continue" ? [1] : [1, 2]))
     }
 
     @Test

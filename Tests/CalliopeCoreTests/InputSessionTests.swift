@@ -470,15 +470,15 @@ struct InputSessionTests {
     }
 
     @Test
-    func printableDuringConversionCommitsReadingAndStartsNewComposition() {
+    func printableDuringConversionKeepsReadingAndStartsTheNextReading() {
         var session = InputSession(correctsTypos: { false })
         type("kana", into: &session)
         _ = session.handle(.space(shift: false))
         let result = session.handle(.character("k"))
         #expect(result.handled)
-        #expect(result.update.commit == "かな")
+        #expect(result.update.commit == nil)
         #expect(result.update.refreshMarkedText)
-        #expect(session.markedText == "k")
+        #expect(session.markedText == "かなk")
     }
 
     @Test(arguments: [("", ""), ("ka", "か"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])

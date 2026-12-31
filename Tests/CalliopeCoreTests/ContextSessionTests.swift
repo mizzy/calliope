@@ -59,7 +59,7 @@ struct ContextSessionTests {
     }
 
     @Test
-    func implicitCommitsAndFullWidthSpacesAppendContext() throws {
+    func continuedTypingPreservesContextUntilFullWidthSpaceCommitsEverything() throws {
         var session = InputSession(correctsTypos: { false })
         try commit("前", into: &session)
         type("a", into: &session)
@@ -68,9 +68,9 @@ struct ContextSessionTests {
         _ = session.receiveConversion(id: id, result: .success(ConversionResult(segments: [
             ConversionSegment(reading: "あ", candidates: ["亜"]),
         ])))
-        #expect(session.handle(.character("i")).update.commit == "亜")
-        #expect(session.context == "前亜")
-        #expect(session.handle(.space(shift: true)).update.commit == "い　")
+        #expect(session.handle(.character("i")).update.commit == nil)
+        #expect(session.context == "前")
+        #expect(session.handle(.space(shift: true)).update.commit == "亜い　")
         #expect(session.context == "前亜い　")
     }
 
