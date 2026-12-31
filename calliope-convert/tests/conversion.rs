@@ -2,7 +2,8 @@ mod common;
 
 use calliope_convert::Segmentation::Automatic;
 use calliope_convert::{
-    Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, convert, convert_with,
+    Conversion, ConversionRequest, MAX_READING_SCALARS, Segmentation, best_cost, convert,
+    convert_with,
 };
 use calliope_dict::Dictionary;
 use calliope_dict::user_dict::UserDictionary;
@@ -76,6 +77,22 @@ fn run(dict: &Dictionary, reading: &str, boundaries: Option<&[usize]>, limit: us
         )
         .unwrap(),
     )
+}
+
+#[test]
+fn best_cost_includes_word_connections_bos_eos_and_user_nodes() {
+    let dict = dictionary(
+        "あ\t1\t2\t100\t亜\nい\t3\t1\t200\t伊\nあい\t1\t1\t500\t愛\n",
+        &[(0, 1, 10), (2, 3, -40), (1, 0, 20)],
+    );
+    let empty = UserDictionary::default();
+    assert_eq!(best_cost(&dict, &empty, "あい"), Ok(290));
+    assert_eq!(best_cost(&dict, &empty, "う"), Ok(1_000_030));
+    assert_eq!(best_cost(&dict, &empty, ""), Ok(0));
+    assert!(best_cost(&dict, &empty, &"あ".repeat(201)).is_err());
+    let user =
+        UserDictionary::new([calliope_dict::user_dict::UserEntry::new("あい", "私語").unwrap()]);
+    assert_eq!(best_cost(&dict, &user, "あい"), Ok(30));
 }
 
 #[test]

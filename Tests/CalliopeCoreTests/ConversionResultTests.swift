@@ -3,6 +3,14 @@ import Testing
 @testable import CalliopeCore
 
 struct ConversionResultTests {
+    @Test(arguments: ["1", "[]", "{}", "true"])
+    func rejectsMalformedCorrectedReading(value: String) {
+        let data = Data("{\"segments\":[],\"corrected_reading\":\(value)}".utf8)
+        #expect(throws: DecodingError.self) {
+            try JSONDecoder().decode(ConversionReply.self, from: data)
+        }
+    }
+
     @Test
     func decodesRealServerSegments() throws {
         let response = try JSONRPCCodec.decodeResponse(Data(#"{"jsonrpc":"2.0","id":1,"result":{"candidates":["愛","亜伊"],"segments":[{"reading":"あい","candidates":["愛","あい"],"emoji":[]}]}}"#.utf8))

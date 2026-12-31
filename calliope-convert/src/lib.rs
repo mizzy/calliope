@@ -745,6 +745,26 @@ fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
     *candidates = surfaces;
 }
 
+pub fn best_cost(
+    dictionary: &Dictionary,
+    user: &UserDictionary,
+    reading: &str,
+) -> Result<i64, InvalidRequest> {
+    let request = ConversionRequest::new(reading, Segmentation::Automatic, 1)?;
+    if reading.is_empty() {
+        return Ok(0);
+    }
+    let lattice = Lattice::new(dictionary, user, &request);
+    Ok(lattice.ending[reading.len()]
+        .iter()
+        .map(|&index| {
+            let node = &lattice.nodes[index];
+            node.best_cost + connection(dictionary, node.rid, 0)
+        })
+        .min()
+        .expect("全位置に未知語があるため接続できる"))
+}
+
 pub fn convert(
     dictionary: &Dictionary,
     user: &UserDictionary,

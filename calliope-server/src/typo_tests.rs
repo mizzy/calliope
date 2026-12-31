@@ -1,0 +1,275 @@
+use super::*;
+
+fn response(params: Value, dictionary: &Dictionary) -> Value {
+    serde_json::from_str(&raw_response(params, Some(dictionary))).unwrap()
+}
+
+fn raw_response(params: Value, dictionary: Option<&Dictionary>) -> String {
+    handle_line(
+        json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": params})
+            .to_string()
+            .as_bytes(),
+        dictionary,
+        &Mutex::new(UserDictionaryFile::new(None, None)),
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn typo_correction_returns_selected_reading_and_converts_it() {
+    let dictionary = tests::dictionary();
+    let corrected = response(
+        json!({"reading": "あいうえ", "alternatives": {"swaps": ["あい"], "others": []}}),
+        &dictionary,
+    );
+    let original = response(json!({"reading": "あい"}), &dictionary);
+    assert_eq!(corrected["result"]["corrected_reading"], "あい");
+    assert_eq!(
+        corrected["result"]["segments"],
+        original["result"]["segments"]
+    );
+    assert_eq!(
+        corrected["result"]["candidates"],
+        original["result"]["candidates"]
+    );
+}
+
+#[test]
+fn typo_invalid_alternatives_are_invalid_params_even_without_dictionary() {
+    let dictionary = tests::dictionary();
+    let mut invalid = vec![
+        Value::Null,
+        json!([]),
+        json!(true),
+        json!("かな"),
+        json!({}),
+        json!({"swaps": []}),
+        json!({"others": []}),
+        json!({"swaps": "かな", "others": []}),
+        json!({"swaps": [], "others": [1]}),
+        json!({"swaps": [null], "others": []}),
+        json!({"swaps": [""], "others": []}),
+        json!({"swaps": [], "others": ["あ".repeat(201)]}),
+    ];
+    invalid.push(json!({"swaps": vec!["あ"; 750], "others": vec!["い"; 751]}));
+    for alternatives in invalid {
+        for dictionary in [None, Some(&dictionary)] {
+            let reply: Value = serde_json::from_str(&raw_response(
+                json!({"reading": "あいうえ", "alternatives": alternatives}),
+                dictionary,
+            ))
+            .unwrap();
+            assert_eq!(reply["error"]["code"], -32602);
+        }
+    }
+    for resegment_tail in [false, true] {
+        let reply = response(
+            json!({
+                "reading": "あいうえ", "boundaries": [], "resegment_tail": resegment_tail,
+                "alternatives": {"swaps": [], "others": []},
+            }),
+            &dictionary,
+        );
+        assert_eq!(reply["error"]["code"], -32602);
+    }
+}
+
+#[test]
+fn typo_absent_or_unused_alternatives_preserve_response_bytes() {
+    let dictionary = tests::dictionary();
+    let original = raw_response(json!({"reading": "あい"}), Some(&dictionary));
+    assert_eq!(
+        original,
+        r#"{"id":1,"jsonrpc":"2.0","result":{"candidates":["試作甲","試作乙","あい"],"segments":[{"candidates":["試作甲","試作乙","あい"],"emoji":[],"reading":"あい"}]}}"#
+    );
+    for alternatives in [
+        json!({"swaps": [], "others": []}),
+        json!({"swaps": ["うえ"], "others": ["かき"]}),
+    ] {
+        assert_eq!(
+            raw_response(
+                json!({"reading": "あい", "alternatives": alternatives}),
+                Some(&dictionary)
+            ),
+            original
+        );
+    }
+}
+
+fn dictionary(words: &str) -> Dictionary {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "calliope-typo-{}-{}",
+        std::process::id(),
+        NEXT_ID.fetch_add(1, Ordering::Relaxed),
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    for index in 0..10 {
+        std::fs::write(dir.join(format!("dictionary{index:02}.txt")), "").unwrap();
+    }
+    std::fs::write(dir.join("dictionary00.txt"), words).unwrap();
+    std::fs::write(dir.join("emoji_data.tsv"), "").unwrap();
+    std::fs::write(dir.join("connection_single_column.txt"), "2\n0\n0\n0\n0\n").unwrap();
+    std::fs::write(
+        dir.join("id.def"),
+        "0 BOS/EOS,*,*,*,*,*,*\n1 名詞,一般,*,*,*,*,*\n",
+    )
+    .unwrap();
+    let path = dir.join("test.dict");
+    calliope_dict::build(&dir, &path).unwrap();
+    let dictionary = Dictionary::load(path).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+    dictionary
+}
+
+#[test]
+fn typo_threshold_and_penalty_boundaries() {
+    for (original, swap, other, expected) in [
+        (4799, -100, -100, None),
+        (4800, 1799, 10000, Some("かきくけ")),
+        (4800, 1800, 10000, None),
+        (4800, 1801, 10000, None),
+        (7000, 10000, 1999, Some("さしすせ")),
+        (7000, 10000, 2000, None),
+        (7000, 10000, 2001, None),
+        (7000, 2000, 1, Some("かきくけ")),
+        (7000, 2000, -1, Some("さしすせ")),
+        (7000, 2000, 0, Some("かきくけ")),
+    ] {
+        let dictionary = dictionary(&format!(
+            "あいうえ\t1\t1\t{original}\t原文\nかきくけ\t1\t1\t{swap}\t入替\nさしすせ\t1\t1\t{other}\t他\n"
+        ));
+        let reply = response(
+            json!({
+                "reading": "あいうえ", "alternatives": {"swaps": ["かきくけ"], "others": ["さしすせ"]},
+            }),
+            &dictionary,
+        );
+        assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
+    }
+}
+
+#[test]
+fn typo_ascii_uses_raw_cost_even_when_original_is_cheaper() {
+    let dictionary = dictionary(
+        "ありg\t1\t1\t-100\t元\nあいうえ\t1\t1\t9001\t入替\nかきくけ\t1\t1\t9000\t他\nさしすせ\t1\t1\t9000\t同点\n",
+    );
+    let reply = response(
+        json!({
+            "reading": "ありg", "alternatives": {"swaps": ["あいうえ"], "others": ["かきくけ"]},
+        }),
+        &dictionary,
+    );
+    assert!(reply["result"].get("corrected_reading").is_none());
+    for swaps in [json!(["あいうえ"]), json!(["あいうえ", "かきくけ"])] {
+        let reply = response(
+            json!({
+                "reading": "ありgた", "alternatives": {"swaps": swaps, "others": ["かきくけ", "さしすせ"]},
+            }),
+            &dictionary,
+        );
+        assert_eq!(reply["result"]["corrected_reading"], "かきくけ");
+    }
+    let reply = response(
+        json!({
+            "reading": "ありg", "alternatives": {"swaps": [], "others": []},
+        }),
+        &dictionary,
+    );
+    assert!(reply["result"].get("corrected_reading").is_none());
+}
+
+#[test]
+fn typo_ascii_ignores_threshold_and_penalties_and_ties_keep_input_order() {
+    let dictionary = dictionary(
+        "ありgた\t1\t1\t-100\t元\nあいうえ\t1\t1\t9000\t入替\nかきくけ\t1\t1\t9000\t他\nさしすせ\t1\t1\t9000\t同点\n",
+    );
+    for reading in ["ありgた", "ありGた"] {
+        let reply = response(
+            json!({
+                "reading": reading, "alternatives": {"swaps": ["あいうえ"], "others": ["かきくけ", "さしすせ"]},
+            }),
+            &dictionary,
+        );
+        assert_eq!(reply["result"]["corrected_reading"], "あいうえ");
+    }
+    let reply = response(
+        json!({
+            "reading": "ありgた", "alternatives": {"swaps": [], "others": ["さしすせ", "かきくけ"]},
+        }),
+        &dictionary,
+    );
+    assert_eq!(reply["result"]["corrected_reading"], "さしすせ");
+}
+
+#[test]
+fn typo_user_readings_are_protected_and_user_nodes_affect_alternative_costs() {
+    let dictionary = dictionary("");
+    let path = std::env::temp_dir().join(format!("calliope-typo-user-{}.tsv", std::process::id()));
+    std::fs::write(&path, "あいうえ\t登録語\nかきくけ\t登録語\n").unwrap();
+    let user = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
+    for (reading, expected) in [("あいうえ", None), ("あいうえお", Some("かきくけ"))] {
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": {
+            "reading": reading, "alternatives": {"swaps": [], "others": ["かきくけ", "さしすせ"]},
+        }});
+        let reply: Value = serde_json::from_str(
+            &handle_line(
+                request.to_string().as_bytes(),
+                Some(&dictionary),
+                &user,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn typo_accepts_maximum_count_and_scalar_length() {
+    let dictionary = tests::dictionary();
+    let reply = response(
+        json!({
+            "reading": "あい", "alternatives": {"swaps": vec!["あ".repeat(200); 750], "others": vec!["い"; 750]},
+        }),
+        &dictionary,
+    );
+    assert!(reply.get("result").is_some());
+}
+
+#[test]
+#[ignore = "実辞書が必要です。make testで実行してください。"]
+fn typo_real_dictionary_corrects_typos_and_preserves_correct_sentences() {
+    let path = std::env::var_os("CALLIOPE_DICTIONARY_PATH").expect("make testで実行してください。");
+    let dictionary = Dictionary::load(path).unwrap();
+    for (reading, swaps, expected) in [
+        (
+            "おねぎあします",
+            vec!["おねがいします"],
+            Some("おねがいします"),
+        ),
+        ("ありgたおう", vec!["ありがとう"], Some("ありがとう")),
+        (
+            "おはようございます",
+            vec!["おはおうございます", "おはようごあいます"],
+            None,
+        ),
+        (
+            "しりょうをおくります",
+            vec!["しりょうをおくりまう", "しりょうおおくります"],
+            None,
+        ),
+    ] {
+        let reply = response(
+            json!({"reading": reading, "alternatives": {"swaps": swaps, "others": ["ありがとう"]}}),
+            &dictionary,
+        );
+        assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
+    }
+}

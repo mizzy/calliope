@@ -4,7 +4,7 @@ import Testing
 struct InputSessionTests {
     @Test
     func variantCandidatesStayDistinctAndRefreshMarkedText() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kami", into: &session)
         _ = session.handle(.space(shift: false))
         _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: [
@@ -24,7 +24,7 @@ struct InputSessionTests {
     @Test
     func candidateSelectionsCompareScalarValues() {
         let selections = ["\u{FA19}", "\u{795E}"].map { surface in
-            var session = InputSession()
+            var session = InputSession(correctsTypos: false)
             type("kami", into: &session)
             _ = session.handle(.space(shift: false))
             _ = session.receiveConversion(id: 1, result: .success(ConversionResult(segments: [
@@ -37,7 +37,7 @@ struct InputSessionTests {
 
     @Test
     func functionKeysTransformAndCommitComposition() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kyouha", into: &session)
         for (keyCode, expected) in [(UInt16(98), "キョウハ"), (109, "kyouha"), (109, "KYOUHA"), (97, "きょうは")] {
             let result = session.handle(Key(keyCode: keyCode, characters: nil, charactersIgnoringModifiers: nil,
@@ -60,7 +60,7 @@ struct InputSessionTests {
         ("n", .halfWidthAlphanumeric, "n"),
     ])
     func transformStartsSelectionAndCommitsDisplay(input: String, transform: ScriptTransform, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let result = session.handle(.transform(transform))
         #expect(result.handled)
@@ -82,7 +82,7 @@ struct InputSessionTests {
         ("Claude", .halfWidthAlphanumeric, .left(shift: true), "Claude"),
     ])
     func unconvertedTransformSelectionCannotResize(input: String, transform: ScriptTransform, key: Key, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         _ = session.handle(.transform(transform))
         let selection = session.candidateSelection
@@ -104,7 +104,7 @@ struct InputSessionTests {
 
     @Test
     func transformsKeepTypedKeysAfterAlphabetRestoresSymbolWidth() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("(Claude", into: &session)
         for (transform, expected) in [
             (ScriptTransform.halfWidthAlphanumeric, "(Claude"),
@@ -120,7 +120,7 @@ struct InputSessionTests {
 
     @Test
     func alphanumericTransformKeepsTypedSymbolAfterDeletingUppercase() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("(C", into: &session)
         _ = session.handle(.backspace)
         #expect(session.markedText == "（")
@@ -132,7 +132,7 @@ struct InputSessionTests {
 
     @Test(arguments: [("tchi", "っち"), ("kany", "かんy")])
     func alphanumericTransformKeepsTypedSokuonAndFlushedN(input: String, reading: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let result = session.handle(.transform(.halfWidthAlphanumeric))
         #expect(result.handled)
@@ -144,7 +144,7 @@ struct InputSessionTests {
 
     @Test(arguments: [Key.escape, .backspace])
     func transformedReadingRestoresTypedKeys(key: Key) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kyouha", into: &session)
         _ = session.handle(.transform(.katakana))
         let cancelled = session.handle(key)
@@ -161,7 +161,7 @@ struct InputSessionTests {
 
     @Test
     func idleTransformPassesThrough() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         let result = session.handle(.transform(.katakana))
         #expect(!result.handled)
         #expect(result.effect == nil)
@@ -173,7 +173,7 @@ struct InputSessionTests {
 
     @Test
     func alphabetTransformIncludesFullWidthSpace() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("Claude", into: &session)
         _ = session.handle(.space(shift: false))
         type("Code", into: &session)
@@ -188,7 +188,7 @@ struct InputSessionTests {
 
     @Test(arguments: [Key.space(shift: false), .down])
     func transformedSelectionKeepsCandidateNavigation(key: Key) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kyouha", into: &session)
         _ = session.handle(.transform(.katakana))
         #expect(session.candidateSelection?.candidates == ["きょうは", "キョウハ", "ｷｮｳﾊ", "ｋｙｏｕｈａ", "kyouha"])
@@ -211,7 +211,7 @@ struct InputSessionTests {
         (.fullWidthAlphanumeric, 3, ["ｋｙｏｕｈａ", "ＫＹＯＵＨＡ", "Ｋｙｏｕｈａ", "ｋｙｏｕｈａ", "ＫＹＯＵＨＡ"]),
     ])
     func alphanumericCyclesOnlyWhenItsRowIsAlreadySelected(transform: ScriptTransform, index: Int, expected: [String]) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kyouha", into: &session)
         _ = session.handle(.transform(.katakana))
         for candidate in expected {
@@ -232,7 +232,7 @@ struct InputSessionTests {
 
     @Test
     func transformKeepsFiveRowsWithDuplicateText() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("123", into: &session)
         _ = session.handle(.transform(.katakana))
         #expect(session.candidateSelection?.candidates == ["123", "123", "123", "１２３", "123"])
@@ -242,7 +242,7 @@ struct InputSessionTests {
 
     @Test(arguments: [(0, "きょうは"), (1, "キョウハ"), (2, "ｷｮｳﾊ"), (3, "ｋｙｏｕｈａ"), (4, "kyouha")])
     func mouseSelectsTransformRow(index: Int, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kyouha", into: &session)
         _ = session.handle(.transform(.katakana))
         let update = session.selectCandidate(at: index, generation: session.candidateGeneration)
@@ -255,7 +255,7 @@ struct InputSessionTests {
 
     @Test
     func enterCommitsFullWidthSymbolWithoutConversion() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         let typed = session.handle(.character("?"))
         #expect(typed.handled)
         #expect(typed.update.commit == nil)
@@ -266,7 +266,7 @@ struct InputSessionTests {
 
     @Test
     func charactersStayMarkedUntilEnter() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         for character in "kana" {
             let result = session.handle(.character(character))
             #expect(result.handled)
@@ -285,7 +285,7 @@ struct InputSessionTests {
 
     @Test
     func backspaceRemovesPendingThenKana() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kaky", into: &session)
         for expected in ["かk", "か", ""] {
             let result = session.handle(.backspace)
@@ -299,7 +299,7 @@ struct InputSessionTests {
 
     @Test
     func backspaceRemovesOneComposedCharacter() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kya", into: &session)
         #expect(session.handle(.backspace).handled)
         #expect(session.markedText == "き")
@@ -307,7 +307,7 @@ struct InputSessionTests {
 
     @Test
     func appendAfterBackspaceResumesTrailingRomaji() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("chokp", into: &session)
         #expect(session.markedText == "ちょkp")
         let deleted = session.handle(.backspace)
@@ -329,7 +329,7 @@ struct InputSessionTests {
 
     @Test(arguments: [("kan", "かん"), ("n", "ん"), ("ky", "ky"), ("kony", "こんy")])
     func enterFlushesPending(input: String, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let result = session.handle(.enter)
         #expect(result.handled)
@@ -340,7 +340,7 @@ struct InputSessionTests {
 
     @Test(arguments: ["kana", "ky", "n"])
     func escapeDiscardsComposition(input: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let result = session.handle(.escape)
         #expect(result.handled)
@@ -351,7 +351,7 @@ struct InputSessionTests {
 
     @Test(arguments: [Key.enter, .backspace, .escape, .space(shift: false), .up, .down, .left(shift: false), .right(shift: false), .left(shift: true), .right(shift: true), .other])
     func idleKeysPassThrough(key: Key) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         let result = session.handle(key)
         #expect(!result.handled)
         #expect(result.update.commit == nil)
@@ -362,7 +362,7 @@ struct InputSessionTests {
 
     @Test(arguments: [("ka", "か"), ("ky", "ky"), ("n", "ん"), ("kan", "かん")])
     func plainSpaceFlushesReadingWithoutCommitting(input: String, reading: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let before = session.markedText
         let result = session.handle(.space(shift: false))
@@ -380,7 +380,7 @@ struct InputSessionTests {
         ("kyouhaC", true, "", "きょうはC "),
     ])
     func spaceKeepsAlphabetComposition(input: String, shift: Bool, continuation: String, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let before = session.markedText
         let result = session.handle(.space(shift: shift))
@@ -400,7 +400,7 @@ struct InputSessionTests {
 
     @Test
     func plainSpaceStartsConversionAfterDeletingUppercase() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("aBc", into: &session)
         _ = session.handle(.backspace)
         _ = session.handle(.backspace)
@@ -411,7 +411,7 @@ struct InputSessionTests {
 
     @Test(arguments: [Key.enter, .escape])
     func alphabetCompositionResetsAfterEnterOrEscape(key: Key) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("Claude", into: &session)
         _ = session.handle(key)
         type("ka", into: &session)
@@ -425,7 +425,7 @@ struct InputSessionTests {
         (.backspace, nil, "Claud", true),
     ] as [(Key, String?, String, Bool)])
     func alphabetCompositionPreservesOtherKeyBehavior(key: Key, commit: String?, markedText: String, handled: Bool) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("Claude", into: &session)
         let result = session.handle(key)
         #expect(result.update.commit == commit)
@@ -442,7 +442,7 @@ struct InputSessionTests {
         ],
     ] as [[ConversionSegment]?])
     func cancelledConversionResumesTrailingRomaji(segments: [ConversionSegment]?) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("chok", into: &session)
         #expect(session.markedText == "ちょk")
         let conversion = session.handle(.space(shift: false))
@@ -471,7 +471,7 @@ struct InputSessionTests {
 
     @Test
     func printableDuringConversionCommitsReadingAndStartsNewComposition() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kana", into: &session)
         _ = session.handle(.space(shift: false))
         let result = session.handle(.character("k"))
@@ -483,7 +483,7 @@ struct InputSessionTests {
 
     @Test(arguments: [("", ""), ("ka", "か"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
     func shiftSpaceCommitsFullWidthSpace(input: String, expectedPrefix: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let result = session.handle(.space(shift: true))
         #expect(result.handled)
@@ -496,7 +496,7 @@ struct InputSessionTests {
 
     @Test
     func consecutiveShiftSpacesArePreserved() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         let first = session.handle(.space(shift: true)).update.commit
         let second = session.handle(.space(shift: true)).update.commit
         #expect(first == "\u{3000}")
@@ -513,7 +513,7 @@ struct InputSessionTests {
     func commandLikeModifiersCommitAndPassThrough(keyCode: UInt16, characters: String?, shift: Bool) {
         let key = Key(keyCode: keyCode, characters: characters, charactersIgnoringModifiers: characters,
                       shift: shift, control: false, commandOrOption: true)
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kan", into: &session)
         let result = session.handle(key)
         #expect(!result.handled)
@@ -529,7 +529,7 @@ struct InputSessionTests {
 
     @Test
     func otherKeyCommitsAndPassesThrough() {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kan", into: &session)
         let result = session.handle(.other)
         #expect(!result.handled)
@@ -540,7 +540,7 @@ struct InputSessionTests {
 
     @Test(arguments: [("ka", "か"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
     func commitCompositionFlushesAndClears(input: String, expected: String) {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let update: InputUpdate = session.commitComposition()
         #expect(update.commit == expected)

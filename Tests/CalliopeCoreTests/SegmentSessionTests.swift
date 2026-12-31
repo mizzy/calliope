@@ -129,7 +129,7 @@ struct SegmentSessionTests {
         if isResizing {
             (session, id) = try resizing()
         } else {
-            session = InputSession()
+            session = InputSession(correctsTypos: false)
             type("kyouha", into: &session)
             id = try request(session.handle(.space(shift: false))).id
         }
@@ -148,7 +148,7 @@ struct SegmentSessionTests {
 
     @Test
     func firstConversionFocusesFirstSegmentAndNormalizesEachCandidateList() throws {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type("kanaiesora", into: &session)
         let request = try request(session.handle(.space(shift: false)))
         #expect(request.reading == "かないえそら")
@@ -425,7 +425,7 @@ struct SegmentSessionTests {
             [ConversionSegment(reading: "かな", candidates: ["仮名"]), ConversionSegment(reading: "", candidates: ["空"])],
             [ConversionSegment(reading: "かな", candidates: ["", ""])],
         ] {
-            var session = InputSession()
+            var session = InputSession(correctsTypos: false)
             type("kana", into: &session)
             let first = try request(session.handle(.space(shift: false)))
             #expect(session.receiveConversion(id: first.id, result: .success(ConversionResult(segments: segments))) != nil)
@@ -658,7 +658,7 @@ struct SegmentSessionTests {
     }
 
     private func selecting(input: String = "kanaiesora", segments: [ConversionSegment]? = nil) throws -> InputSession {
-        var session = InputSession()
+        var session = InputSession(correctsTypos: false)
         type(input, into: &session)
         let request = try request(session.handle(.space(shift: false)))
         _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(segments: segments ?? [
@@ -682,7 +682,7 @@ struct SegmentSessionTests {
     private func request(_ result: KeyResult) throws -> (id: Int, reading: String, segmentation: Segmentation, context: String) {
         let effect = try #require(result.effect)
         switch effect {
-        case .requestConversion(let id, let reading, let segmentation, let context):
+        case .requestConversion(let id, let reading, let segmentation, let context, _):
             return (id, reading, segmentation, context)
         }
     }
