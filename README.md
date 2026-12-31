@@ -267,4 +267,4 @@ defaults write com.github.mizzy.inputmethod.Calliope UserDictionaryPath '~/dicti
 アプリには、ほかの人が作ったものも入っています。その原文は、アプリの`Contents/Resources/licenses/`に同梱します。
 
 - `mozc/`、`unicode/`: [辞書](#辞書)と絵文字の読み。
-- `rust/`: 変換サーバーに入るRustの部品と、Rustの標準ライブラリ。`make bundle`が、実際に使う部品から[scripts/collect-rust-licenses.swift](scripts/collect-rust-licenses.swift)で集めます。ライセンスの文がない部品があると、`make bundle`は失敗します。そのときは配布元で条件を確かめ、文を`Resources/licenses/rust/<名前>-<版>/`に置きます。
+- `rust/`: 変換サーバーに入るRustの部品と、Rustの標準ライブラリ。`make bundle`が、実際に使う部品から[scripts/collect-rust-licenses.swift](scripts/collect-rust-licenses.swift)で集めます。ライセンスの文がない部品があると、`make bundle`は失敗します。そのときは配布元で条件を確かめ、文を`Resources/licenses/rust/<名前>-<版>/`に置きます。置いた部品の版が上がったときも失敗するので、文を見直してからディレクトリの名前を変えます。

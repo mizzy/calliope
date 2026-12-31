@@ -107,15 +107,28 @@ do {
         }
     }
 
+    let packages = metadata.packages.filter { visited.contains($0.id) && $0.source != nil }
+    let packageNames = Set(packages.map { "\($0.name)-\($0.version)" })
+    // 依存の更新時に、手で補ったライセンスの見直し漏れを防ぐ。
+    if fileManager.fileExists(atPath: output.path) {
+        let stale = try fileManager.contentsOfDirectory(
+            at: output, includingPropertiesForKeys: [.isDirectoryKey]
+        ).filter {
+            try $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true
+                && !packageNames.contains($0.lastPathComponent)
+        }.map(\.lastPathComponent)
+        guard stale.isEmpty else {
+            throw LicenseError(description: "使われていないライセンスのディレクトリがあります：\(stale.sorted().joined(separator: ", "))")
+        }
+    }
+
     let prefixes = ["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE"]
     let sourceExtensions: Set<String> = [
         "rs", "c", "h", "cc", "hh", "cpp", "hpp", "cxx", "hxx", "m", "mm", "s", "asm",
         "swift", "py", "rb", "sh", "js", "jsx", "ts", "tsx", "go", "java", "kt", "cs",
     ]
     var missing: [String] = []
-    for package in metadata.packages.sorted(by: { $0.id < $1.id })
-        where visited.contains(package.id) && package.source != nil
-    {
+    for package in packages.sorted(by: { $0.id < $1.id }) {
         let name = "\(package.name)-\(package.version)"
         let root = URL(fileURLWithPath: package.manifestPath).deletingLastPathComponent().resolvingSymlinksInPath()
         let destination = output.appendingPathComponent(name, isDirectory: true)
