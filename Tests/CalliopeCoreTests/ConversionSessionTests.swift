@@ -4,7 +4,7 @@ import Testing
 struct ConversionSessionTests {
     @Test(arguments: [("kana", "かな"), ("n", "ん"), ("kan", "かん"), ("ky", "ky"), ("kony", "こんy")])
     func spaceRequestsConversionAndKeepsFlushedReading(input: String, reading: String) throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type(input, into: &session)
         let before = session.markedText
         let result = session.handle(.space(shift: false))
@@ -148,7 +148,7 @@ struct ConversionSessionTests {
 
     @Test(arguments: [Key.up, .down, .left(shift: false), .right(shift: false), .left(shift: true), .right(shift: true), .other])
     func composingArrowsAndOtherCommitAndPassThrough(key: Key) {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type("kan", into: &session)
         expectResult(session.handle(key), handled: false, commit: "かん", refresh: true)
         #expect(session.markedText.isEmpty)
@@ -306,7 +306,7 @@ struct ConversionSessionTests {
 
     @Test
     func stateKindFollowsSessionTransitionsWithoutExposingInput() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         #expect(session.stateKind == "composing")
         type("kana", into: &session)
         #expect(session.stateKind == "composing")
@@ -332,7 +332,7 @@ struct ConversionSessionTests {
     }
 
     private func waiting(input: String = "kana") throws -> (InputSession, Int) {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type(input, into: &session)
         let request = try conversionRequest(session.handle(.space(shift: false)))
         return (session, request.id)

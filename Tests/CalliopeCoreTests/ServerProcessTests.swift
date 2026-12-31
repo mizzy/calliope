@@ -118,7 +118,7 @@ struct ServerProcessTests {
             fixture.send(timeout: 30)
             let ready = try await fixture.waitForReply(timeout: .seconds(30))
             try #require(ready == .success)
-            var session = InputSession(correctsTypos: false)
+            var session = InputSession(correctsTypos: { false })
             for character in input { _ = session.handle(.character(character)) }
             #expect(session.markedText == expectedReading)
             let effect = try #require(session.handle(.space(shift: false)).effect)
@@ -186,6 +186,9 @@ struct ServerProcessTests {
         ("arigtaou", "ありgたおう", "ありがとう"),
         ("ohayougozaimasu", "おはようございます", Optional<String>.none),
         ("shiryouwookurimasu", "しりょうをおくります", Optional<String>.none),
+        ("10punmattekudasai", "10ぷんまってください", Optional<String>.none),
+        ("kaigiha15jikaradesu", "かいぎは15じからです", Optional<String>.none),
+        ("2026nen12gatsu31nichi", "2026ねん12がつ31にち", Optional<String>.none),
     ])
     func realServerTypoConversionUsesAllGeneratedAlternatives(
         input: String, original: String, corrected: String?
@@ -194,12 +197,16 @@ struct ServerProcessTests {
         let dictionary = try #require(ProcessInfo.processInfo.environment["CALLIOPE_DICTIONARY_PATH"])
         try await withServer(executableURL: URL(fileURLWithPath: executable), arguments: [dictionary]) { fixture in
             try await fixture.waitForStart()
-            var session = InputSession(correctsTypos: true)
+            var session = InputSession(correctsTypos: { true })
             for character in input { _ = session.handle(.character(character)) }
             #expect(session.markedText == original)
             let effect = try #require(session.handle(.space(shift: false)).effect)
             guard case .requestConversion(let id, let reading, let segmentation, let context, let alternatives) = effect else { return }
-            try #require(alternatives != nil)
+            if input.contains(where: { $0.isASCII && $0.isNumber }) {
+                #expect(alternatives == nil)
+            } else {
+                try #require(alternatives != nil)
+            }
             let replies = AsyncStream<Result<ConversionReply, ServerError>>.makeStream()
             fixture.server.send(method: "convert", params: ConversionParams(
                 reading: reading, limit: 10, segmentation: segmentation, context: context, alternatives: alternatives

@@ -265,7 +265,7 @@ struct InputSession {
         }
     }
     private var nextRequestID = 0
-    var correctsTypos: Bool
+    private let correctsTypos: () -> Bool
     private var rejectedCorrection: String?
     private(set) var context = ""
 
@@ -311,7 +311,7 @@ struct InputSession {
         }
     }
 
-    init(correctsTypos: Bool) {
+    init(correctsTypos: @escaping () -> Bool) {
         self.correctsTypos = correctsTypos
     }
 
@@ -334,7 +334,7 @@ struct InputSession {
                 handled = false
             } else {
                 let reading = converter.flush()
-                let alternatives = correctsTypos && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
+                let alternatives = correctsTypos() && rejectedCorrection != reading.text ? typoAlternatives(for: reading) : []
                 nextRequestID += 1
                 state = .converting(reading: reading, alternatives: alternatives, requestID: nextRequestID)
                 effect = .requestConversion(
@@ -404,7 +404,6 @@ struct InputSession {
             state = .composing(converter)
             handled = !before.isEmpty
         case (.composing, .escape):
-            rejectedCorrection = nil
             state = .composing(RomajiConverter())
             handled = !before.isEmpty
         case (_, .enter), (_, .other), (_, .down), (_, .up), (_, .left), (_, .right):
@@ -464,15 +463,11 @@ struct InputSession {
 
     mutating func discardComposition() {
         state = .composing(RomajiConverter())
-        rejectedCorrection = nil
         context = ""
     }
 
     private mutating func takeDisplayedText() -> String? {
-        defer {
-            state = .composing(RomajiConverter())
-            rejectedCorrection = nil
-        }
+        defer { state = .composing(RomajiConverter()) }
         switch state {
         case .composing(var converter):
             let text = converter.flush().text

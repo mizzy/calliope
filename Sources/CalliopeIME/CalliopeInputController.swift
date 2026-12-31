@@ -6,7 +6,7 @@ import os
 
 @objc(CalliopeInputController)
 class CalliopeInputController: IMKInputController {
-    private var correctsTypos: Bool { UserDefaults.standard.object(forKey: "CorrectTypos") as? Bool ?? true }
+    private let correctsTypos = { UserDefaults.standard.object(forKey: "CorrectTypos") as? Bool ?? true }
     private lazy var composition = ClientComposition(correctsTypos: correctsTypos, onMarkedRangeMoved: { offset in
         inputLogger.notice("event=marked_range_moved offset=\(offset, privacy: .public)")
     }) { [weak self] state, entry in
@@ -22,14 +22,13 @@ class CalliopeInputController: IMKInputController {
         menu.addItem(item)
         let correction = NSMenuItem(title: "打ち間違いを直す", action: #selector(toggleCorrectTypos(_:)), keyEquivalent: "")
         correction.target = self
-        correction.state = correctsTypos ? .on : .off
+        correction.state = correctsTypos() ? .on : .off
         menu.addItem(correction)
         return menu
     }
 
-    @objc private func toggleCorrectTypos(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(!correctsTypos, forKey: "CorrectTypos")
-        sender.state = correctsTypos ? .on : .off
+    @objc private func toggleCorrectTypos(_ sender: Any?) {
+        UserDefaults.standard.set(!correctsTypos(), forKey: "CorrectTypos")
     }
 
     @objc private func openUserDictionary(_ sender: Any?) {
@@ -49,7 +48,6 @@ class CalliopeInputController: IMKInputController {
             commandOrOption: !event.modifierFlags.intersection([.command, .option]).isEmpty
         )
         let kind = keyKind(key)
-        composition.correctsTypos = correctsTypos
         let stateBefore = composition.stateKind
         let indexBefore = composition.candidateSelection?.index ?? -1
         let result = composition.handle(key, client: TextInputClient(input: client))

@@ -211,7 +211,11 @@ fn typo_user_readings_are_protected_and_user_nodes_affect_alternative_costs() {
     let path = std::env::temp_dir().join(format!("calliope-typo-user-{}.tsv", std::process::id()));
     std::fs::write(&path, "あいうえ\t登録語\nかきくけ\t登録語\n").unwrap();
     let user = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
-    for (reading, expected) in [("あいうえ", None), ("あいうえお", Some("かきくけ"))] {
+    for (reading, expected) in [
+        ("あいうえ", None),
+        ("あいうえお", None),
+        ("あいうえg", Some("かきくけ")),
+    ] {
         let request = json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": {
             "reading": reading, "alternatives": {"swaps": [], "others": ["かきくけ", "さしすせ"]},
         }});
@@ -228,6 +232,78 @@ fn typo_user_readings_are_protected_and_user_nodes_affect_alternative_costs() {
         .unwrap();
         assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
     }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn typo_user_word_followed_by_ha_is_protected_but_ascii_can_be_corrected() {
+    let dictionary = dictionary("は\t1\t1\t300\tは\nあいは\t1\t1\t0\t別の語\n");
+    let path =
+        std::env::temp_dir().join(format!("calliope-typo-user-ha-{}.tsv", std::process::id()));
+    std::fs::write(&path, "あいう\t登録語\n").unwrap();
+    let user = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
+    for (reading, expected) in [("あいうは", None), ("あいうはg", Some("あいは"))] {
+        let params =
+            json!({"reading": reading, "alternatives": {"swaps": ["あいは"], "others": []}});
+        assert_eq!(
+            response(params.clone(), &dictionary)["result"]["corrected_reading"],
+            "あいは"
+        );
+        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": params});
+        let reply: Value = serde_json::from_str(
+            &handle_line(
+                request.to_string().as_bytes(),
+                Some(&dictionary),
+                &user,
+                None,
+                None,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
+        if expected.is_none() {
+            assert_eq!(reply["result"]["candidates"][0], "登録語は");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn typo_whole_user_reading_stays_protected_when_its_node_is_not_cheapest() {
+    let dictionary = dictionary("あいうえ\t0\t0\t5000\t通常\nかきくけ\t1\t1\t0\t別の語\n");
+    let path = std::env::temp_dir().join(format!(
+        "calliope-typo-whole-user-{}.tsv",
+        std::process::id()
+    ));
+    std::fs::write(&path, "あいうえ\t登録語\n").unwrap();
+    let user = Mutex::new(UserDictionaryFile::new(Some(path.clone()), None));
+    let local = user.lock().unwrap().dictionary();
+    assert!(
+        !calliope_convert::best_cost(&dictionary, &local, "あいうえ")
+            .unwrap()
+            .uses_user
+    );
+    let params =
+        json!({"reading": "あいうえ", "alternatives": {"swaps": ["かきくけ"], "others": []}});
+    assert_eq!(
+        response(params.clone(), &dictionary)["result"]["corrected_reading"],
+        "かきくけ"
+    );
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "convert", "params": params});
+    let reply: Value = serde_json::from_str(
+        &handle_line(
+            request.to_string().as_bytes(),
+            Some(&dictionary),
+            &user,
+            None,
+            None,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(reply["result"].get("corrected_reading").is_none());
+    assert_eq!(reply["result"]["candidates"][0], "登録語");
     std::fs::remove_file(path).unwrap();
 }
 
@@ -271,5 +347,21 @@ fn typo_real_dictionary_corrects_typos_and_preserves_correct_sentences() {
             &dictionary,
         );
         assert_eq!(reply["result"]["corrected_reading"].as_str(), expected);
+    }
+    for reading in [
+        "10ぷんまってください",
+        "かいぎは15じからです",
+        "2026ねん12がつ31にち",
+    ] {
+        let reply = response(json!({"reading": reading}), &dictionary);
+        assert!(reply["result"].get("corrected_reading").is_none());
+        let segments = reply["result"]["segments"].as_array().unwrap();
+        assert_eq!(
+            segments
+                .iter()
+                .map(|segment| segment["reading"].as_str().unwrap())
+                .collect::<String>(),
+            reading
+        );
     }
 }

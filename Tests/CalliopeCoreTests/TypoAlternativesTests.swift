@@ -29,14 +29,45 @@ struct TypoAlternativesTests {
         #expect(typoAlternatives(for: value).isEmpty)
     }
 
-    @Test(arguments: ["onegia12,.!?shimasu", "12,.!?aiue", "aiue12,.!?"])
-    func preservesDigitsAndPunctuation(input: String) {
-        let alternatives = typoAlternatives(for: reading(input))
+    @Test(arguments: Array("0123456789").map { "aiue\($0)ka" } + [
+        "10punmattekudasai", "kaigiha15jikaradesu", "2026nen12gatsu31nichi",
+    ])
+    func skipsAsciiDigits(input: String) {
+        #expect(typoAlternatives(for: reading(input)).isEmpty)
+    }
+
+    @Test(arguments: ["aiueltsy", String(repeating: "qrtps", count: 8)])
+    func skipsMoreThanThreeRemainingAsciiLetters(input: String) {
+        let original = reading(input)
+        #expect(original.text.filter { $0.isASCII && $0.isLetter }.count > 3)
+        #expect(typoAlternatives(for: original).isEmpty)
+    }
+
+    @Test
+    func stillCorrectsThreeRemainingAsciiLetters() {
+        let original = reading("aiuelty")
+        #expect(original.text.filter { $0.isASCII && $0.isLetter }.count == 3)
+        #expect(typoAlternatives(for: original).contains { $0.text == "あいうえっ" })
+    }
+
+    @Test(arguments: ["onegia,.!?shimasu", ",.!?aiue", "aiue,.!?", "aiue'ka"])
+    func preservesPunctuation(input: String) {
+        let original = reading(input)
+        let alternatives = typoAlternatives(for: original)
+        let punctuation: (String) -> String = { String($0.filter { $0.isPunctuation || $0.isSymbol }) }
         #expect(!alternatives.isEmpty)
         for alternative in alternatives {
-            #expect(alternative.typed.filter { $0.isNumber || ($0.isPunctuation && $0 != "-") }
-                == input.filter { $0.isNumber || ($0.isPunctuation && $0 != "-") })
+            #expect(punctuation(alternative.typed) == punctuation(input))
+            #expect(punctuation(alternative.text) == punctuation(original.text))
         }
+        #expect(!alternatives.contains { $0.text == "あいうえんか" })
+    }
+
+    @Test(arguments: [("ariatou", "arigatou", "ありがとう"), ("hajimemahite", "hajimemashite", "はじめまして")])
+    func insertsMissingConsonants(input: String, typed: String, expected: String) {
+        #expect(typoAlternatives(for: reading(input)).contains {
+            $0.text == expected && $0.typed == typed && $0.typoKind == .other
+        })
     }
 
     @Test(arguments: [

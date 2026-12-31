@@ -48,6 +48,7 @@ pub(super) fn choose<'a>(
     alternatives: &Alternatives<'a>,
 ) -> Option<&'a str> {
     let length = reading.chars().count();
+    // 全文の登録語は、最安経路で使われなくても変換候補の先頭へ置かれる。
     if length < MIN_LENGTH
         || user.lookup(reading).next().is_some()
         || (alternatives.swaps.is_empty() && alternatives.others.is_empty())
@@ -60,11 +61,11 @@ pub(super) fn choose<'a>(
     let original_cost = if has_ascii {
         None
     } else {
-        let cost = best_cost(dictionary, user, reading).expect("検証済みの読み");
-        if cost / (length as i64) < MIN_COST_PER_CHAR {
+        let best = best_cost(dictionary, user, reading).expect("検証済みの読み");
+        if best.uses_user || best.cost / (length as i64) < MIN_COST_PER_CHAR {
             return None;
         }
-        Some(cost)
+        Some(best.cost)
     };
     let (selected, cost) = alternatives
         .swaps
@@ -77,7 +78,9 @@ pub(super) fn choose<'a>(
                 .map(|&reading| (reading, OTHER_PENALTY)),
         )
         .map(|(reading, penalty)| {
-            let cost = best_cost(dictionary, user, reading).expect("検証済みの読み");
+            let cost = best_cost(dictionary, user, reading)
+                .expect("検証済みの読み")
+                .cost;
             (reading, cost + if has_ascii { 0 } else { penalty })
         })
         .min_by_key(|&(_, cost)| cost)?;

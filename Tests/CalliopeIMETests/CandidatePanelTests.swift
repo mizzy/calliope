@@ -6,6 +6,42 @@ import Testing
 @MainActor
 struct CandidatePanelTests {
     @Test
+    func drawsCorrectionAboveTheShiftedCandidateRow() throws {
+        _ = NSApplication.shared
+        let list = CandidateListView(frame: .zero)
+        list.appearance = NSAppearance(named: .aqua)
+        let normalSize = list.update(
+            candidates: ["候補"], selectedIndex: -1, transformRowCount: 0,
+            jisKeyboard: false, generation: UUID(), correctionDisplayText: nil
+        )
+        list.frame.size = normalSize
+        let normal = try bitmap(list)
+        let correctedSize = list.update(
+            candidates: ["候補"], selectedIndex: -1, transformRowCount: 0,
+            jisKeyboard: false, generation: UUID(), correctionDisplayText: "ぎあ → がい"
+        )
+        list.frame.size = correctedSize
+        let corrected = try bitmap(list)
+        let header = Int(correctedSize.height - normalSize.height)
+        #expect(correctedSize.width == normalSize.width)
+        #expect(ink(corrected, rows: 6..<(6 + header)).contains(true))
+        #expect(ink(corrected, rows: (6 + header)..<(34 + header)) == ink(normal, rows: 6..<34))
+        #expect(!ink(corrected, rows: (header + 4)..<(header + 6)).contains(true))
+    }
+
+    private func bitmap(_ view: NSView) throws -> NSBitmapImageRep {
+        let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
+    private func ink(_ bitmap: NSBitmapImageRep, rows: Range<Int>) -> [Bool] {
+        rows.flatMap { y in
+            (0..<bitmap.pixelsWide).map { x in (bitmap.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0 }
+        }
+    }
+
+    @Test
     func correctionHeaderIsNotSelectableAndMovesEveryCandidateRow() {
         _ = NSApplication.shared
         let list = CandidateListView(frame: .zero)

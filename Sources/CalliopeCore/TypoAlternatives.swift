@@ -8,8 +8,10 @@ private let typoNeighbors: [Character: String] = [
 
 func typoAlternatives(for reading: TypedReading) -> [TypedReading] {
     let typed = Array(reading.typed)
+    // 数字の間への挿入が「1位」などの安い経路になり、正しい2桁以上の数字を壊すため除く。
     guard typed.count <= 40, reading.text.count >= 4,
-          !typed.contains(where: { $0.isASCII && $0.isUppercase }) else { return [] }
+          !typed.contains(where: { $0.isASCII && ($0.isUppercase || $0.isNumber) }),
+          reading.text.filter({ $0.isASCII && $0.isLetter }).count <= 3 else { return [] }
 
     func convert(_ typed: [Character]) -> TypedReading {
         var converter = RomajiConverter()
@@ -18,6 +20,15 @@ func typoAlternatives(for reading: TypedReading) -> [TypedReading] {
     }
     guard convert(typed).text.unicodeScalars.elementsEqual(reading.text.unicodeScalars) else { return [] }
 
+    func symbols(_ text: String) -> [Unicode.Scalar] {
+        text.unicodeScalars.filter {
+            switch $0.value {
+            case 0x30...0x39, 0x41...0x5A, 0x61...0x7A, 0x3040...0x309F, 0x30FC: return false
+            default: return true
+            }
+        }
+    }
+    let originalSymbols = symbols(reading.text)
     var seen = Set([reading.text])
     var alternatives: [TypedReading] = []
     func add(_ typed: [Character], kind: TypedReading.TypoKind) {
@@ -25,6 +36,7 @@ func typoAlternatives(for reading: TypedReading) -> [TypedReading] {
         let text = alternative.text
         guard let first = text.first, !["っ", "ん", "ー"].contains(first),
               !text.contains(where: { $0.isASCII && $0.isLetter }),
+              symbols(text) == originalSymbols,
               seen.insert(text).inserted else { return }
         alternative.typoKind = kind
         alternatives.append(alternative)

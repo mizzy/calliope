@@ -129,7 +129,7 @@ struct SegmentSessionTests {
         if isResizing {
             (session, id) = try resizing()
         } else {
-            session = InputSession(correctsTypos: false)
+            session = InputSession(correctsTypos: { false })
             type("kyouha", into: &session)
             id = try request(session.handle(.space(shift: false))).id
         }
@@ -148,7 +148,7 @@ struct SegmentSessionTests {
 
     @Test
     func firstConversionFocusesFirstSegmentAndNormalizesEachCandidateList() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type("kanaiesora", into: &session)
         let request = try request(session.handle(.space(shift: false)))
         #expect(request.reading == "かないえそら")
@@ -425,7 +425,7 @@ struct SegmentSessionTests {
             [ConversionSegment(reading: "かな", candidates: ["仮名"]), ConversionSegment(reading: "", candidates: ["空"])],
             [ConversionSegment(reading: "かな", candidates: ["", ""])],
         ] {
-            var session = InputSession(correctsTypos: false)
+            var session = InputSession(correctsTypos: { false })
             type("kana", into: &session)
             let first = try request(session.handle(.space(shift: false)))
             #expect(session.receiveConversion(id: first.id, result: .success(ConversionResult(segments: segments))) != nil)
@@ -658,7 +658,7 @@ struct SegmentSessionTests {
     }
 
     private func selecting(input: String = "kanaiesora", segments: [ConversionSegment]? = nil) throws -> InputSession {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type(input, into: &session)
         let request = try request(session.handle(.space(shift: false)))
         _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(segments: segments ?? [

@@ -33,7 +33,7 @@ public final class ClientComposition {
     private let onCompositionLost: (String, String) -> Void
 
     public init(
-        correctsTypos: Bool,
+        correctsTypos: @escaping () -> Bool,
         onMarkedRangeMoved: @escaping (Int) -> Void = { _ in },
         onCompositionLost: @escaping (String, String) -> Void = { _, _ in }
     ) {
@@ -47,10 +47,6 @@ public final class ClientComposition {
     public var candidateSelection: CandidateSelection? { session.candidateSelection }
     public var candidateGeneration: UUID { session.candidateGeneration }
     public var focusedSegmentRange: NSRange? { session.focusedSegmentRange }
-    public var correctsTypos: Bool {
-        get { session.correctsTypos }
-        set { session.correctsTypos = newValue }
-    }
 
     public func handle(_ key: Key, client: CompositionClient) -> KeyResult {
         var before = session

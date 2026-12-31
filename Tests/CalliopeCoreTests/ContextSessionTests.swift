@@ -5,7 +5,7 @@ import Testing
 struct ContextSessionTests {
     @Test
     func consecutiveCommitsAreJoinedAndRequestsKeepTheirContext() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         try commit("前の文。", into: &session)
         try commit("次の文。", into: &session)
         #expect(session.context == "前の文。次の文。")
@@ -19,7 +19,7 @@ struct ContextSessionTests {
 
     @Test(arguments: [39, 40, 41])
     func contextKeepsFortyWholeCharacters(length: Int) throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         let characters = ["👨‍👩‍👧‍👦", "か\u{3099}", "🇯🇵"]
         let text = (0..<length).map { characters[$0 % characters.count] }.joined()
         try commit(text, into: &session)
@@ -31,7 +31,7 @@ struct ContextSessionTests {
 
     @Test(arguments: [Key.enter, .left(shift: false), .right(shift: false), .up, .down, .backspace, .other, .space(shift: false)])
     func passingKeysToTheAppClearsContext(key: Key) throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         try commit("文脈", into: &session)
         #expect(!session.handle(key).handled)
         #expect(session.context.isEmpty)
@@ -39,7 +39,7 @@ struct ContextSessionTests {
 
     @Test(arguments: [Key.other, .left(shift: false), .right(shift: false), .up, .down])
     func commitAndPassingTheKeyClearsBothOldAndNewContext(key: Key) throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         try commit("前", into: &session)
         type("ato", into: &session)
         let result = session.handle(key)
@@ -50,7 +50,7 @@ struct ContextSessionTests {
 
     @Test
     func handledEnterKeepsContextAndIdleEnterClearsIt() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         type("mae", into: &session)
         #expect(session.handle(.enter).handled)
         #expect(session.context == "まえ")
@@ -60,7 +60,7 @@ struct ContextSessionTests {
 
     @Test
     func implicitCommitsAndFullWidthSpacesAppendContext() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         try commit("前", into: &session)
         type("a", into: &session)
         let request = try #require(session.handle(.space(shift: false)).effect)
@@ -77,7 +77,7 @@ struct ContextSessionTests {
     @Test(arguments: [false, true])
     func discardingOrExternallyCommittingClearsContext(hasComposition: Bool) throws {
         for discard in [false, true] {
-            var session = InputSession(correctsTypos: false)
+            var session = InputSession(correctsTypos: { false })
             try commit("前", into: &session)
             if hasComposition { type("ato", into: &session) }
             if discard { session.discardComposition() } else { _ = session.commitComposition() }
@@ -88,7 +88,7 @@ struct ContextSessionTests {
 
     @Test
     func resizeRequestsIncludeContextWithoutChangingTheWaitingState() throws {
-        var session = InputSession(correctsTypos: false)
+        var session = InputSession(correctsTypos: { false })
         try commit("前", into: &session)
         type("kana", into: &session)
         let effect = try #require(session.handle(.space(shift: false)).effect)

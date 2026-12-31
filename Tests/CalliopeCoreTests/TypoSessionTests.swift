@@ -3,12 +3,31 @@ import Testing
 @testable import CalliopeCore
 
 struct TypoSessionTests {
+    @Test
+    func readsPreferenceOnlyWhenSpaceStartsConversion() throws {
+        var enabled = false
+        var reads = 0
+        var session = InputSession(correctsTypos: { reads += 1; return enabled })
+        type("onegiashimasu", into: &session)
+        #expect(reads == 0)
+        #expect(try self.request(session.handle(.space(shift: false))).alternatives == nil)
+        #expect(reads == 1)
+        _ = session.handle(.escape)
+        enabled = true
+        #expect(try self.request(session.handle(.space(shift: false))).alternatives != nil)
+        #expect(reads == 2)
+        _ = session.handle(.escape)
+        _ = session.handle(.transform(.hiragana))
+        _ = session.handle(.enter)
+        #expect(reads == 2)
+    }
+
     @Test(arguments: [
         ("onegiashimasu", "おねぎあします", "おねがいします"),
         ("urlwookuru", "うrlをおくる", "うろをおくる"),
     ], [Key.backspace, .escape])
     func correctionAlwaysHasNoticeAndCanBeReverted(input: (String, String, String), key: Key) throws {
-        var session = InputSession(correctsTypos: true)
+        var session = InputSession(correctsTypos: { true })
         type(input.0, into: &session)
         #expect(session.markedText == input.1)
         let request = try self.request(session.handle(.space(shift: false)))
@@ -105,7 +124,7 @@ struct TypoSessionTests {
 
     @Test(arguments: [true, false])
     func rejectsCorrectedReadingsThatWereNotSent(enabled: Bool) throws {
-        var session = InputSession(correctsTypos: enabled)
+        var session = InputSession(correctsTypos: { enabled })
         type("onegiashimasu", into: &session)
         let request = try self.request(session.handle(.space(shift: false)))
         _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(
@@ -118,7 +137,8 @@ struct TypoSessionTests {
 
     @Test
     func disabledAndEmptyAlternativesPreserveRequestBytes() throws {
-        var session = InputSession(correctsTypos: false)
+        var enabled = false
+        var session = InputSession(correctsTypos: { enabled })
         type("onegiashimasu", into: &session)
         let request = try self.request(session.handle(.space(shift: false)))
         #expect(request.alternatives == nil)
@@ -131,14 +151,14 @@ struct TypoSessionTests {
             ))
             #expect(bytes == Data(#"{"context":"","limit":10,"reading":"おねぎあします"}"#.utf8))
         }
-        session.correctsTypos = true
+        enabled = true
         _ = session.handle(.escape)
         #expect(try self.request(session.handle(.space(shift: false))).alternatives != nil)
     }
 
     @Test
     func sendsTwoArraysAndDecodesCorrection() throws {
-        var session = InputSession(correctsTypos: true)
+        var session = InputSession(correctsTypos: { true })
         type("onegiashimasu", into: &session)
         let request = try self.request(session.handle(.space(shift: false)))
         let data = try JSONEncoder().encode(ConversionParams(
@@ -155,14 +175,14 @@ struct TypoSessionTests {
 
     @Test(arguments: ScriptTransform.allCases)
     func directTransformsDoNotRequestCorrection(transform: ScriptTransform) {
-        var session = InputSession(correctsTypos: true)
+        var session = InputSession(correctsTypos: { true })
         type("onegiashimasu", into: &session)
         #expect(session.handle(.transform(transform)).effect == nil)
         #expect(session.candidateSelection?.correctionDisplayText == nil)
     }
 
     private func corrected() throws -> InputSession {
-        var session = InputSession(correctsTypos: true)
+        var session = InputSession(correctsTypos: { true })
         type("onegiashimasu", into: &session)
         let request = try self.request(session.handle(.space(shift: false)))
         _ = session.receiveConversion(id: request.id, result: .success(ConversionResult(segments: [

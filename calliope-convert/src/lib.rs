@@ -745,24 +745,29 @@ fn put_first(candidates: &mut Vec<String>, mut surfaces: Vec<String>) {
     *candidates = surfaces;
 }
 
+pub struct BestCost {
+    pub cost: i64,
+    pub uses_user: bool,
+}
+
 pub fn best_cost(
     dictionary: &Dictionary,
     user: &UserDictionary,
     reading: &str,
-) -> Result<i64, InvalidRequest> {
+) -> Result<BestCost, InvalidRequest> {
     let request = ConversionRequest::new(reading, Segmentation::Automatic, 1)?;
     if reading.is_empty() {
-        return Ok(0);
+        return Ok(BestCost {
+            cost: 0,
+            uses_user: false,
+        });
     }
     let lattice = Lattice::new(dictionary, user, &request);
-    Ok(lattice.ending[reading.len()]
-        .iter()
-        .map(|&index| {
-            let node = &lattice.nodes[index];
-            node.best_cost + connection(dictionary, node.rid, 0)
-        })
-        .min()
-        .expect("全位置に未知語があるため接続できる"))
+    let best = lattice.nbest(1).remove(0);
+    Ok(BestCost {
+        cost: best.cost,
+        uses_user: best.nodes.iter().any(|&index| lattice.nodes[index].is_user),
+    })
 }
 
 pub fn convert(
