@@ -699,7 +699,8 @@ fn slow_git_does_not_block_requests_or_exit_on_stdin_close() {
         "delete_user_word",
         json!({"reading":"あい","surface":"非公開の登録語"}),
     );
-    assert!(start.elapsed() < Duration::from_millis(500));
+    // 負荷による遅延を許容するため5秒とし、偽のgitは目印のファイルがある間は終了しないのでgit待ちの不具合も検出できる。
+    assert!(start.elapsed() < Duration::from_secs(5));
     assert!(server.finish().is_empty());
     fs::remove_file(fixture.root.join("slow")).unwrap();
 }
