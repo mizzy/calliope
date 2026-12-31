@@ -892,8 +892,8 @@ pub fn convert_with_learning(
     score: impl FnOnce(&[&str]) -> Option<Vec<f64>>,
 ) -> Conversion {
     let learning = learning.filter(|_| request.automatic);
-    let whole = learning.and_then(|learning| learning.whole.get(request.reading));
-    convert_using(dictionary, user, request, whole, |lattice, paths, whole| {
+    let saved = learning.and_then(|learning| learning.whole.get(request.reading));
+    convert_using(dictionary, user, request, saved, |lattice, paths, whole| {
         let indices = eligible_path_indices(lattice, paths);
         let candidates: Vec<_> = indices
             .iter()
@@ -937,10 +937,10 @@ pub fn convert_with_learning(
                 |entry| entry.segments.len(),
             );
         if context.is_empty()
-            && learning.is_none_or(|learning| !learning.whole.contains_key(request.reading))
             && selected_segments == 1
             && let Some(&index) = indices.iter().find(|&&index| {
-                !paths[index].nodes.is_empty()
+                saved.is_none_or(|entry| entry.surface == paths[index].surface)
+                    && !paths[index].nodes.is_empty()
                     && paths[index].nodes.iter().all(|&node| remembered(node))
                     && segment_cuts(lattice, request, &paths[index], false).len() == 2
             })

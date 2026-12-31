@@ -21,6 +21,41 @@ fn learned_segment(reading: &str, surface: &str, changed: bool) -> LearnSegment 
 }
 
 #[test]
+fn one_word_learned_once_is_promoted_without_context_despite_a_larger_score_gap() {
+    let dict = dictionary("せいかく\t1\t1\t0\t正確\nせいかく\t1\t1\t100\t精確\n", &[]);
+    let user = UserDictionary::default();
+    let request = ConversionRequest::new("せいかく", Automatic, 2).unwrap();
+    assert_eq!(convert(&dict, &user, &request).candidates, ["正確", "精確"]);
+    let mut learning = Learning::default();
+    learning.learn(
+        &dict,
+        &user,
+        "せいかく",
+        &[learned_segment("せいかく", "精確", true)],
+        1,
+    );
+    assert_eq!(learning.whole["せいかく"].count, 1);
+    assert_eq!(learning.words["せいかく"].surface, "精確");
+    for gap in [5.0, 100.0] {
+        for (context, expected) in [("", "精確"), ("文脈", "正確")] {
+            let result = convert_with_learning(
+                &dict,
+                &user,
+                &request,
+                Some(&learning),
+                context,
+                |candidates| {
+                    assert_eq!(candidates, ["正確", "精確"]);
+                    Some(vec![0.0, -gap])
+                },
+            );
+            assert_eq!(result.candidates[0], expected);
+            assert_eq!(result.segments[0].candidates[0], expected);
+        }
+    }
+}
+
+#[test]
 fn whole_learning_takes_precedence_over_an_isolated_multi_word_candidate() {
     let dict = dictionary("あ\t1\t1\t0\tA\nい\t1\t1\t0\tB\n", &[]);
     let user = UserDictionary::default();
