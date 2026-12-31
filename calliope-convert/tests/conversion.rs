@@ -21,6 +21,83 @@ fn learned_segment(reading: &str, surface: &str, changed: bool) -> LearnSegment 
 }
 
 #[test]
+fn whole_learning_ignores_unselected_surface_changes_only_for_the_same_segmentation() {
+    let dict = dictionary(
+        "はし\t1\t1\t0\t橋\nを\t5\t5\t0\tを\nすこし\t3\t3\t0\t少し\nだけ\t5\t5\t0\tだけ\nみる\t3\t3\t0\t見る\n",
+        &[],
+    );
+    let user = UserDictionary::default();
+    let reading = "はしをすこしだけみる";
+    for (segments, expected_change) in [
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけみる", "少しだけ見る", false),
+            ],
+            false,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", true),
+                learned_segment("すこしだけみる", "少しだけ見る", false),
+            ],
+            true,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけみる", "少しだけ見る", true),
+            ],
+            true,
+        ),
+        (
+            vec![
+                learned_segment("はしを", "はしを", false),
+                learned_segment("すこしだけ", "少しだけ", false),
+                learned_segment("みる", "見る", false),
+            ],
+            true,
+        ),
+    ] {
+        let mut learning = Learning::default();
+        for now in [10, 11] {
+            learning.learn(
+                &dict,
+                &user,
+                reading,
+                &[
+                    learned_segment("はしを", "橋を", true),
+                    learned_segment("すこしだけみる", "少しだけ見る", false),
+                ],
+                now,
+            );
+        }
+        let saved = learning.whole[reading].clone();
+        let words = learning.words.clone();
+        assert_eq!(
+            learning.learn(&dict, &user, reading, &segments, 20),
+            expected_change
+        );
+        if expected_change {
+            let entry = &learning.whole[reading];
+            assert_eq!(entry.surface, "はしを少しだけ見る");
+            assert_eq!(entry.count, 1);
+            assert_eq!(entry.last_selected, 20);
+            assert_eq!(
+                entry.segments,
+                segments
+                    .iter()
+                    .map(|segment| (segment.reading.clone(), segment.surface.clone()))
+                    .collect::<Vec<_>>()
+            );
+        } else {
+            assert_eq!(learning.whole[reading], saved);
+            assert_eq!(learning.words, words);
+        }
+    }
+}
+
+#[test]
 fn forced_segmentation_restores_whole_learning_only_for_matching_readings() {
     let dict = dictionary(
         "あ\t3\t3\t0\tA\nい\t3\t3\t0\tB\nあい\t1\t1\t10\tY\nあい\t1\t1\t1000\tX\n",

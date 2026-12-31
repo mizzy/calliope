@@ -74,6 +74,18 @@ impl Learning {
             .iter()
             .map(|segment| segment.surface.as_str())
             .collect();
+        if segments.iter().all(|segment| !segment.changed)
+            && self.whole.get(reading).is_some_and(|entry| {
+                entry.surface != surface
+                    && entry
+                        .segments
+                        .iter()
+                        .map(|(reading, _)| reading.as_str())
+                        .eq(segments.iter().map(|segment| segment.reading.as_str()))
+            })
+        {
+            return false;
+        }
         let count = self
             .whole
             .get(reading)
