@@ -322,7 +322,7 @@ struct ClientCompositionTests {
     }
 
     @Test(arguments: ["converting", "selecting", "resizing"])
-    func validCompositionKeepsInsertBeforeSetMarkedText(state: String) throws {
+    func validCompositionAppendsMarkedTextWithoutInserting(state: String) throws {
         let composition = ClientComposition(correctsTypos: { false }, learnsConversions: { false }, isSecureInput: { false }, onLearn: { _ in }, onForget: { _ in })
         let client = FakeCompositionClient()
         _ = try prepare(state, composition: composition, client: client)
@@ -330,7 +330,7 @@ struct ClientCompositionTests {
 
         _ = composition.handle(.character("s"), client: client)
 
-        #expect(client.calls == [.markedRange, .insert("ま"), .setMarked("s", nil), .markedRange])
+        #expect(client.calls == [.markedRange, .setMarked("まs", nil), .markedRange])
         #expect(client.text == "まs")
     }
 
@@ -597,6 +597,62 @@ struct ClientCompositionTests {
         #expect(losses == 0)
     }
 
+    @Test
+    func manyStackedChunksKeepTheMarkedRangeAndCommitExactlyOnce() throws {
+        var offsets: [Int] = []
+        var losses: [String] = []
+        let composition = ClientComposition(
+            correctsTypos: { false }, learnsConversions: { false }, isSecureInput: { false },
+            onLearn: { _ in }, onForget: { _ in }, onMarkedRangeMoved: { offsets.append($0) },
+            onCompositionLost: { losses.append("\($0):\($1)") }
+        )
+        let client = FakeCompositionClient()
+        let committedPrefix = "前😀"
+        client.committedText = committedPrefix
+        let surfaces = ["😀", "𠮷", "仮名", "か\u{3099}", "👨‍👩‍👧‍👦"]
+        let ignoredKeys: [Key] = [.left(shift: false), .right(shift: true), .up, .down, .forget]
+        var expected = ""
+        for index in 0..<64 {
+            type("ma", into: composition, client: client)
+            if index > 0 {
+                if index.isMultiple(of: 2) {
+                    _ = composition.handle(.escape, client: client)
+                    #expect(composition.markedText == expected)
+                }
+                let before = composition.markedText
+                let ignored = composition.handle(ignoredKeys[index % ignoredKeys.count], client: client)
+                #expect(ignored.handled)
+                #expect(ignored.update.commit == nil)
+                #expect(!ignored.update.refreshMarkedText)
+                #expect(composition.markedText == before)
+                if index.isMultiple(of: 2) { type("ma", into: composition, client: client) }
+            }
+            let id = try requestID(composition.handle(.space(shift: false), client: client))
+            let surface = surfaces[index % surfaces.count]
+            #expect(composition.receiveConversion(id: id, result: .success(ConversionResult(segments: [
+                ConversionSegment(reading: "ま", candidates: [surface]),
+            ])), client: client) != nil)
+            #expect(composition.focusedSegmentRange == NSRange(location: expected.utf16.count, length: surface.utf16.count))
+            expected += surface
+            #expect(composition.markedText == expected)
+            #expect(client.markedText == expected)
+            #expect(client.committedText == committedPrefix)
+        }
+        let result = composition.handle(.enter, client: client)
+        #expect(result.handled)
+        #expect(result.update.commit == expected)
+        #expect(composition.markedText.isEmpty)
+        #expect(client.markedText.isEmpty)
+        #expect(client.committedText == committedPrefix + expected)
+        let insertions = client.calls.compactMap { call -> String? in
+            if case .insert(let text) = call { return text }
+            return nil
+        }
+        #expect(insertions == [expected])
+        #expect(offsets.isEmpty)
+        #expect(losses.isEmpty)
+    }
+
     @Test(arguments: [3, -1])
     func movementIsReportedOnlyOnceWithoutChangingComposition(offset: Int) throws {
         var offsets: [Int] = []
@@ -626,8 +682,8 @@ struct ClientCompositionTests {
         #expect(offsets == [offset])
     }
 
-    @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "commit_and_start"])
-    func movementTrackingResetsForNewComposition(reset: String) throws {
+    @Test(arguments: ["enter", "escape", "backspace", "loss", "focus", "continue"])
+    func movementTrackingResetsOnlyWhenTheWholeCompositionEnds(reset: String) throws {
         var offsets: [Int] = []
         let composition = ClientComposition(correctsTypos: { false }, learnsConversions: { false }, isSecureInput: { false }, onLearn: { _ in }, onForget: { _ in }, onMarkedRangeMoved: { offsets.append($0) })
         let client = FakeCompositionClient()
@@ -652,7 +708,7 @@ struct ClientCompositionTests {
         type("ma", into: composition, client: client)
         client.rangeOverride = NSRange(location: client.committedText.utf16.count + 2, length: composition.markedText.utf16.count)
         _ = composition.handle(.space(shift: false), client: client)
-        #expect(offsets == [1, 2])
+        #expect(offsets == (reset == "continue" ? [1] : [1, 2]))
     }
 
     @Test

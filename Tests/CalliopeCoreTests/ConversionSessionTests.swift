@@ -112,28 +112,29 @@ struct ConversionSessionTests {
     }
 
     @Test(arguments: [false, true], [Character("k"), "a", ".", "1"])
-    func printableCommitsDisplayedTextAndStartsNewComposition(isSelecting: Bool, character: Character) throws {
+    func printableKeepsDisplayedTextAndStartsTheNextReading(isSelecting: Bool, character: Character) throws {
         var (session, id) = try prepared(isSelecting: isSelecting)
         let result = session.handle(.character(character))
-        expectResult(result, handled: true, commit: isSelecting ? "仮名" : "かな", refresh: true)
+        expectResult(result, handled: true, refresh: true)
         let expected: [Character: String] = ["k": "k", "a": "あ", ".": "。", "1": "1"]
-        #expect(session.markedText == expected[character])
+        let prefix = isSelecting ? "仮名" : "かな"
+        #expect(session.markedText == prefix + expected[character]!)
         #expect(session.candidateSelection == nil)
         expectIgnored(session.receiveConversion(id: id, result: response))
         if character == "k" {
             type("a", into: &session)
-            #expect(session.markedText == "か")
+            #expect(session.markedText == prefix + "か")
         }
     }
 
     @Test(arguments: [false, true])
-    func printableRefreshesNewCompositionEvenWhenTextMatchesPreviousDisplay(isSelecting: Bool) throws {
+    func printableAppendsEvenWhenTextMatchesPreviousDisplay(isSelecting: Bool) throws {
         var (session, id) = try waiting(input: "a")
         if isSelecting {
             _ = session.receiveConversion(id: id, result: .success(ConversionResult(segments: [ConversionSegment(reading: "あ", candidates: ["あ"])])))
         }
-        expectResult(session.handle(.character("a")), handled: true, commit: "あ", refresh: true)
-        #expect(session.markedText == "あ")
+        expectResult(session.handle(.character("a")), handled: true, refresh: true)
+        #expect(session.markedText == "ああ")
     }
 
     @Test(arguments: [false, true])
@@ -225,11 +226,12 @@ struct ConversionSessionTests {
         #expect(request.id != oldID)
         expectIgnored(session.receiveConversion(id: oldID, result: response))
         expectIgnored(session.receiveConversion(id: oldID, result: .failure(.disconnected)))
-        #expect(session.markedText == request.reading)
+        let prefix = key == .character("k") ? "かな" : ""
+        #expect(session.markedText == prefix + request.reading)
         #expect(session.candidateSelection == nil)
         let newResponse = ConversionResult(segments: [ConversionSegment(reading: request.reading, candidates: ["仮名", "加奈"])])
         expectUpdate(session.receiveConversion(id: request.id, result: .success(newResponse)), refresh: true)
-        #expect(session.markedText == "仮名")
+        #expect(session.markedText == prefix + "仮名")
     }
 
     @Test

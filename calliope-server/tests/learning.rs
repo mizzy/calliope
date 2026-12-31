@@ -107,6 +107,50 @@ fn learn_increments_the_whole_count_for_unchanged_segments() {
 }
 
 #[test]
+fn unchanged_later_surface_keeps_the_previously_selected_surface() {
+    let dir = TestDirectory::new();
+    let conversion = json!({"reading": "あい", "learning": true, "boundaries": [], "limit": 1});
+    let (replies, log) = dir.exchange(
+        true,
+        &[
+            ("learn", learn_params()),
+            ("convert", conversion.clone()),
+            (
+                "learn",
+                json!({"reading": "あい", "segments": [{"reading": "あい", "surface": "試作甲", "changed": false}]}),
+            ),
+            ("convert", conversion.clone()),
+            (
+                "convert",
+                json!({"reading": "あい", "learning": false, "boundaries": [], "limit": 1}),
+            ),
+        ],
+    );
+    assert_eq!(replies.len(), 5);
+    for index in [0, 2] {
+        assert_eq!(replies[index]["result"], json!({}));
+    }
+    for index in [1, 3] {
+        assert_eq!(replies[index]["result"]["candidates"], json!(["試作乙"]));
+        assert_eq!(
+            replies[index]["result"]["segments"][0]["candidates"],
+            json!(["試作乙"])
+        );
+    }
+    assert_eq!(replies[4]["result"]["candidates"], json!(["試作甲"]));
+    assert!(log.is_empty());
+    let saved = fs::read_to_string(dir.0.join("秘密の学習.tsv")).unwrap();
+    let whole = saved
+        .lines()
+        .find(|line| line.starts_with("whole\tあい\t"))
+        .unwrap();
+    assert_eq!(whole.split('\t').nth(2), Some("試作乙"));
+    let (reloaded, log) = dir.exchange(true, &[("convert", conversion)]);
+    assert_eq!(reloaded[0]["result"]["candidates"], json!(["試作乙"]));
+    assert!(log.is_empty());
+}
+
+#[test]
 fn segmented_conversion_uses_whole_learning_only_when_enabled_and_configured() {
     let dir = TestDirectory::new();
     dir.exchange(true, &[("learn", learn_params())]);

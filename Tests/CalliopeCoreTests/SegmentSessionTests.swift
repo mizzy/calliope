@@ -397,7 +397,7 @@ struct SegmentSessionTests {
     }
 
     @Test(arguments: [Key.character("k"), .space(shift: true), .other])
-    func selectingCommitsAllDisplayedSegments(key: Key) throws {
+    func selectingContinuesOrCommitsAllDisplayedSegments(key: Key) throws {
         var session = try selecting()
         _ = session.handle(.down)
         _ = session.handle(.right(shift: false))
@@ -408,10 +408,12 @@ struct SegmentSessionTests {
         let result = session.handle(key)
         #expect(result.handled == (key != .other))
         #expect(result.effect == nil)
-        #expect(result.update.commit == (key == .space(shift: true) ? "加奈屋空\u{3000}" : "加奈屋空"))
+        let expectedCommit: String? = key == .character("k") ? nil
+            : (key == .space(shift: true) ? "加奈屋空\u{3000}" : "加奈屋空")
+        #expect(result.update.commit == expectedCommit)
         #expect(result.update.refreshMarkedText)
         #expect(session.stateKind == "composing")
-        #expect(session.markedText == (key == .character("k") ? "k" : ""))
+        #expect(session.markedText == (key == .character("k") ? "加奈屋空k" : ""))
         #expect(session.candidateSelection == nil)
         #expect(session.focusedSegmentRange == nil)
     }
@@ -597,8 +599,8 @@ struct SegmentSessionTests {
             #expect(result.update.commit == nil)
             #expect(session.markedText == "かないえそら")
         case .character:
-            #expect(result.update.commit == "加奈屋空")
-            #expect(session.markedText == "k")
+            #expect(result.update.commit == nil)
+            #expect(session.markedText == "加奈屋空k")
         case .space:
             #expect(result.update.commit == "加奈屋空\u{3000}")
             #expect(session.markedText.isEmpty)

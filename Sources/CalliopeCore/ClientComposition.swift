@@ -136,9 +136,9 @@ public final class ClientComposition {
 
     private func apply(_ update: InputUpdate, client: CompositionClient) {
         if let forget = update.forget { onForget(forget) }
-        if update.commit != nil || session.markedText.isEmpty { resetTracking() }
+        if session.markedText.isEmpty { resetTracking() }
         if let commit = update.commit { client.insertText(commit) }
-        if let learning = update.learning { onLearn(learning) }
+        for learning in update.learning { onLearn(learning) }
         if update.refreshMarkedText {
             let generation = session.candidateGeneration
             client.setMarkedText(session.markedText, focusedSegmentRange: session.focusedSegmentRange)

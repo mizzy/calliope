@@ -66,6 +66,35 @@ struct TypoSessionTests {
         #expect(try self.request(session.handle(.space(shift: false))).alternatives != nil)
     }
 
+    @Test(arguments: ["selecting", "converting", "resizing"])
+    func rejectedCorrectionSurvivesStackingAndRestoringCurrentChunk(state: String) throws {
+        var session = try corrected()
+        _ = session.handle(.escape)
+        let retry = try request(session.handle(.space(shift: false)))
+        #expect(retry.alternatives == nil)
+        if state != "converting" {
+            _ = session.receiveConversion(id: retry.id, result: .success(ConversionResult(segments: [
+                ConversionSegment(reading: retry.reading, candidates: ["元の読み"]),
+            ])))
+            if state == "resizing" { _ = session.handle(.left(shift: true)) }
+        }
+        #expect(session.stateKind == state)
+        let before = session.markedText
+        let selection = session.candidateSelection
+        let appended = session.handle(.character("a"))
+        #expect(appended.update.commit == nil)
+        #expect(session.markedText == before + "あ")
+        _ = session.handle(.backspace)
+        _ = session.handle(.backspace)
+        #expect(session.markedText == before)
+        #expect(session.candidateSelection == selection)
+        #expect(session.stateKind == (state == "converting" ? "composing" : "selecting"))
+        if state != "converting" { _ = session.handle(.escape) }
+        let restored = try request(session.handle(.space(shift: false)))
+        #expect(restored.reading == retry.reading)
+        #expect(restored.alternatives == nil)
+    }
+
     @Test
     func correctionSurvivesFocusMovementCandidateSelectionAndTransforms() throws {
         var session = try corrected()
