@@ -21,6 +21,8 @@ mod typo;
 mod user_dictionary;
 
 #[cfg(test)]
+mod random_tests;
+#[cfg(test)]
 mod typo_tests;
 
 fn main() -> std::process::ExitCode {
